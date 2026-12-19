@@ -21,9 +21,24 @@ This repository uses SHA-256 object IDs, so a genesis ID is 64 hex characters.
 
 An agent key can sign work on a branch but can never accept it onto `main`. A change to either file takes effect for later commits only, so no commit can authorise itself. To revoke a key, remove its line. The only signer option allowed is `namespaces`: `valid-before`, `valid-after` and `cert-authority` are rejected, because commit times are chosen by the committer.
 
-## Where it runs
+## Where the keys come from
 
-CI runs it on every push to `main`. The release workflow runs it on the tagged commit, and also requires an annotated tag signed by a key in `trust/allowed_signers`. Someone who can rewrite `main` can remove both, so run it yourself from a copy you trust.
+[aiaiowe/trust](https://github.com/aiaiowe/trust) is the published list of AIAIOWE keys. Each version has a tag, `keys-v1`, `keys-v2` and so on, signed by a root key. `trust/` here is a copy, so that this history can be checked offline and each commit is judged by the keys of its time.
+
+`keyscheck` verifies the trust repository from its own genesis commit, checks the tag's signature, and fails unless `trust/` lists exactly the same keys:
+
+```sh
+git clone https://github.com/aiaiowe/trust.git ../trust
+go run ./cmd/keyscheck -repo . -registry ../trust -tag keys-v1 \
+  -registry-genesis 7fd191bd8a3c237c9c1ef05b58317c47cda513bc72194501506ada07f676d78a
+```
+
+To change keys, publish the new version there first. Then update `trust/` here, and the tag and commit pinned in `ci.yml`, in one pull request merged with a key that is already trusted here.
+
+
+## Where the checks run
+
+CI runs `trustcheck` on every push to `main`, and `keyscheck` against a pinned version of the keys on every push and pull request. A daily run compares `trust/` with the newest version. The release workflow runs `trustcheck` on the tagged commit, and also requires an annotated tag signed by a key in `trust/allowed_signers`. Someone who can rewrite `main` can remove all of these, so run the checks yourself from a copy you trust.
 
 ## What a pass proves
 
@@ -35,4 +50,5 @@ Every commit after genesis on the first-parent chain up to the head was signed w
 * It does not show that keys are held in hardware, or that the signer touched the device or reviewed the change. That rests on how keys are enrolled.
 * It does not show that the head is the latest one: an older or withheld `main` also passes. Compare the head ID with another source.
 * Genesis, and history before it, is accepted as it is.
+* `keyscheck` cannot tell if GitHub withholds a newer version of the keys. Until `trust/` here is updated, a key revoked in the trust repository still passes `trustcheck`.
 * It says nothing about code quality, or whether a release binary was built from this source.
