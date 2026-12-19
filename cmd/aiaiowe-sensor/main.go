@@ -5,6 +5,7 @@
 //	aiaiowe-sensor managed-settings -config FILE
 //	                                      print Claude Code managed settings
 //	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
+//	aiaiowe-sensor verify-intel DIR       check a threat-intel feed directory
 //	aiaiowe-sensor version
 package main
 
@@ -28,6 +29,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/features"
+	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
@@ -52,6 +54,8 @@ func main() {
 		err = cmdManagedSettings(os.Args[2:])
 	case "verify-evidence":
 		err = cmdVerify(os.Args[2:])
+	case "verify-intel":
+		err = cmdVerifyIntel(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
@@ -64,7 +68,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|managed-settings|verify-evidence|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|managed-settings|verify-evidence|verify-intel|version")
 	os.Exit(2)
 }
 
@@ -93,6 +97,7 @@ func cmdInit(args []string) error {
 	c.EvidenceLog = filepath.Join(*dir, "evidence.jsonl")
 	c.HeartbeatFile = filepath.Join(*dir, "heartbeat")
 	c.EgressSpool = filepath.Join(*dir, "egress.jsonl")
+	c.Intel.Dir = filepath.Join(*dir, "intel")
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -141,6 +146,59 @@ func cmdVerify(args []string) error {
 		return fmt.Errorf("chain broken after %d good records: %w", n, err)
 	}
 	fmt.Printf("ok: %d records, chain intact\n", n)
+	return nil
+}
+
+// cmdVerifyIntel checks a feed directory (the three signed documents) with
+// the built-in root keys, ignoring any saved rollback state.
+func cmdVerifyIntel(args []string) error {
+	if len(args) != 1 {
+		return errors.New("verify-intel DIR")
+	}
+	roots, err := intel.Roots()
+	if err != nil {
+		return err
+	}
+	v, err := intel.Verify(args[0], roots, intel.State{}, time.Now())
+	if err != nil {
+		return err
+	}
+	set := intel.NewSet(&v.Feed, time.Now())
+	fmt.Printf("ok: feed serial %d (%s tier), delegation serial %d, %d indicators matched by this sensor, %d of newer types\n",
+		v.Feed.Serial, v.Feed.Tier, v.Delegation.Serial, set.Active, set.Unmatched)
+	if v.Stale {
+		fmt.Printf("warning: timestamp expired at %s; this may not be the newest feed\n", v.Timestamp.Expires.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// startIntel loads the verified feed on disk and, if a URL is set, keeps it
+// fresh. A feed that fails verification is logged and not used; the sensor
+// still runs on its built-in rules.
+func startIntel(ctx context.Context, c config.Intel, eng *rules.Engine, log *slog.Logger) error {
+	if c.Dir == "" {
+		return nil
+	}
+	roots, err := intel.Roots()
+	if err != nil {
+		return err
+	}
+	m := &intel.Manager{Dir: c.Dir, URL: c.URL, Roots: roots, Log: log,
+		OnUpdate: func(s *intel.Set, v *intel.Verified) {
+			eng.SetIntel(s)
+			log.Info("intel feed loaded", "serial", s.Serial, "tier", s.Tier, "active", s.Active,
+				"newer_types", s.Unmatched, "stale", v.Stale)
+		}}
+	if _, err := m.Load(); err != nil {
+		log.Warn("intel feed on disk failed verification; not used", "err", err)
+	}
+	if c.URL != "" {
+		every := time.Duration(c.RefreshMinutes) * time.Minute
+		if every == 0 {
+			every = 15 * time.Minute
+		}
+		go m.Run(ctx, every)
+	}
 	return nil
 }
 
@@ -202,6 +260,9 @@ func cmdServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := startIntel(ctx, c.Intel, eng, log); err != nil {
+		return err
+	}
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()

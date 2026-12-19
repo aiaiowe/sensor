@@ -1,0 +1,4 @@
+# Hardware root keys that may sign an intel delegation (docs/intel.md).
+# Same key material as trust/allowed_signers, limited to this namespace.
+aiaiowe-root-1 namespaces="aiaiowe-intel-delegation" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIK7SU6B6kaJjT5aeb1bSqYaGQ86DkpLNmZ1ITDiF3pKQAAAAC3NzaDphaWFpb3dl
+aiaiowe-root-2 namespaces="aiaiowe-intel-delegation" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMbrgmMNtPCSmUIDs2OdosOPDK+GT5Rc2pYEpmswqzboAAAAEnNzaDphaWFpb3dlLXJvb3QtMg==

@@ -1,0 +1,77 @@
+# Threat-intelligence feed
+
+Status: v0, 2026-12-19. Code: [`internal/intel`](../internal/intel). Threats: T29 to T35 in [threat-model.md](threat-model.md).
+
+The sensor pulls a signed feed of indicators, like antivirus definitions, and matches it in memory. No lookup leaves the machine at decision time. The feed format, the verifier and the matcher are open source (AGPL-3.0). The **data** in a feed is licensed separately under the AIAIOWE Feed Licence and is never committed to this repository or built into a release binary.
+
+## What v0 matches
+
+| Indicator type | Matched in v0 | Rule ID on a match | Example |
+| :- | :- | :- | :- |
+| `dest` | Yes: a host and all its subdomains, an IP CIDR | `aiw.intel.dest` | `{"host":"evil.example"}` |
+| `package` | Yes: packages named in `npm`, `yarn`, `pnpm`, `bun`, `npx`, `pip`, `uv`, `poetry`, `pipx`, `go get/install`, `cargo` and `gem` install commands | `aiw.intel.package` | `{"ecosystem":"npm","name":"reqeusts-async","versions":["1.0.2"]}` |
+| `mcp_server`, `agent_config`, `injection`, `sequence`, `usage` | Not yet: accepted, counted, kept for later versions | | |
+
+A type this version does not know is also accepted and counted, so an old sensor keeps working with a newer feed.
+
+The indicator sets the action (`record`, `ask` or `deny`) and the severity. A customer can override either rule ID in `rules.overrides`, for example to run intel in `record` mode first. Intel is checked even for hosts on the egress allow-list. A feed can never allow anything. Egress carries only the rule ID; the indicator IDs behind a match stay in local evidence.
+
+## Files
+
+A feed directory holds three JSON documents, each with a detached OpenSSH signature (`ssh-keygen -Y sign`, file `NAME.sig`).
+
+| File | Signed by | Namespace | Changes |
+| :- | :- | :- | :- |
+| `delegation.json` | A hardware root key in [`internal/intel/roots.allowed_signers`](../internal/intel/roots.allowed_signers), with touch **and PIN** | `aiaiowe-intel-delegation` | Rarely: to add, rotate or drop online keys |
+| `timestamp.json` | A timestamp key named in the delegation | `aiaiowe-intel-timestamp` | Every hour; valid for 24 hours |
+| `feed.json` | A feed key named in the delegation | `aiaiowe-intel-feed` | At each release |
+
+The root keys are the keys in `trust/allowed_signers`, limited to the intel namespace. `TestRootsMatchTrust` fails if the two lists drift apart.
+
+```json
+{"type":"aiaiowe.intel.delegation.v0","serial":1,"expires":"2027-12-31T00:00:00Z",
+ "feed_keys":["ssh-ed25519 AAAA..."],"timestamp_keys":["ssh-ed25519 AAAA..."]}
+
+{"type":"aiaiowe.intel.timestamp.v0","serial":42,"delegation_serial":1,
+ "feed_sha256":"<sha256 of feed.json>","expires":"2027-01-11T12:00:00Z"}
+
+{"type":"aiaiowe.intel.feed.v0","serial":42,"issued":"2027-01-10T12:00:00Z","tier":"network",
+ "salt":"<64 hex, optional>","indicators":[
+  {"id":"01JF...","type":"dest","match_form":"plain","match":{"host":"evil.example"},
+   "action":"deny","severity":90,"confidence":80,"atlas":["AML.T0057"],
+   "tenants_bucket":"3-9","source_class":"network","tlp":"GREEN"}]}
+```
+
+Unknown fields are rejected: a signed document means exactly what this version reads. `match_form: "hashed"` replaces the readable value with `sha256(salt || key)`, where the key is `dest:host:<name>`, `dest:ip:<ip>` or `package:<ecosystem>:<name>`. This only hides the list from casual copying: anyone with the feed can test a guess.
+
+## Verification, in order
+
+1. `delegation.json` is signed by a root key, with the FIDO touch and PIN flags set, has not expired, and its serial is not lower than the last accepted one.
+2. `timestamp.json` is signed by a delegated timestamp key, names this delegation's serial, and its feed serial is not lower than the last accepted one. If it has expired, the feed is still used but marked **stale** and a warning is logged.
+3. `feed.json` hashes to the value in the timestamp, is signed by a delegated feed key, has the timestamp's serial, and every indicator validates.
+
+A feed that fails any step is discarded and the previous one stays in use. With no valid feed the sensor runs on its built-in rules alone.
+
+`aiaiowe-sensor verify-intel DIR` runs the same checks on a directory by hand.
+
+## Configuration
+
+```json
+"intel": {"dir": "/var/lib/aiaiowe/intel", "url": "https://<feed host>/v0/", "refresh_minutes": 15}
+```
+
+`init` sets `dir`. With no `url`, place a feed in `dir` by other means (offline install). The URL must be HTTPS, except a loopback mirror. Fetches every 15 minutes, plus up to 10% jitter.
+
+## Publishing (AIAIOWE side)
+
+1. **Delegation (root ceremony).** A founder signs on their own machine with a root hardware key:
+   `ssh-keygen -Y sign -n aiaiowe-intel-delegation -f <root key handle> delegation.json`
+2. **Feed.** The intel pipeline writes `feed.json` and signs it with a feed key (`-n aiaiowe-intel-feed`).
+3. **Timestamp.** Hourly, sign a new `timestamp.json` (`-n aiaiowe-intel-timestamp`).
+4. Publish the six files together, and append the SHA-256 of each `feed.json` to the public transparency log, so that anyone can check every customer received the same feed.
+
+## Not covered yet
+
+* Stale-feed alerts reach the log only; a SIEM event needs a new egress `kind` (T31).
+* A stolen online key can push false `deny` indicators until a new delegation drops it (T32).
+* Matching is a tripwire like the other rules: an obfuscated install command or a host reached by IP literal outside a listed range will get past it.

@@ -81,6 +81,9 @@ func TestLoadErrors(t *testing.T) {
 		{"empty token_env", "{" + validIDs + `,"token_env":""}`, "token_env is required"},
 		{"unknown rule ID", "{" + validIDs + `,"rules":{"overrides":{"aiw.no.such_rule":"deny"}}}`, "unknown rule id"},
 		{"invalid action", "{" + validIDs + `,"rules":{"overrides":{"aiw.bash.destructive":"allow"}}}`, "bad action"},
+		{"intel url without dir", "{" + validIDs + `,"intel":{"url":"https://intel.example/"}}`, "intel.url needs intel.dir"},
+		{"intel url not https", "{" + validIDs + `,"intel":{"dir":"i","url":"http://intel.example/"}}`, "must be https"},
+		{"intel refresh too long", "{" + validIDs + `,"intel":{"dir":"i","refresh_minutes":5000}}`, "refresh_minutes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(writeFile(t, tc.json))

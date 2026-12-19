@@ -29,6 +29,7 @@ Method: assets, trust boundaries and adversaries first, then STRIDE per componen
 * **B2** Sensor to disk: files `0600` in a `0700` state directory.
 * **B3** Sensor to SIEM: network; the SIEM may be a third-party cloud.
 * **B4** Sensor to AIAIOWE SaaS: internet. Only the egress contract crosses it.
+* **B5** AIAIOWE feed server to sensor: internet, inbound data only. The threat-intel feed ([intel.md](intel.md)) is trusted for its signatures, never for where it came from.
 
 ## 3. Adversaries
 
@@ -110,6 +111,18 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T22 | AD4 forges or alters webhook deliveries (S, T) | HTTPS only (loopback HTTP allowed); HMAC-SHA256 signature over timestamp and body; 32-byte minimum secret | Mitigated (`TestWebhookSigned`) |
 | T23 | AD4 reads or alters syslog in transit (I, T) | TLS transport available | Accepted when the customer picks UDP or TCP; docs recommend TLS |
 | T24 | A dead SIEM stalls hook decisions (D) | Bounded async queue; drops are counted and logged | Mitigated (`TestQueueNeverBlocks`) |
+
+### Threat-intel feed (B5)
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T29 | A forged or altered feed makes the sensor block good tools or stop blocking bad ones (S, T) | Three signed documents: a delegation signed by a hardware root key with touch and PIN (`aiaiowe-intel-delegation` namespace), a timestamp and a feed signed by separate online keys. Each key is limited to its namespace and role. Stdlib verifier, checked against OpenSSH output in CI | Mitigated (`TestVerifyRejects`, `TestSSHKeygenInterop`) |
+| T30 | Rollback: an attacker replays an older, validly signed feed that lacks a new indicator (T) | Delegation and feed serials must never go down; the highest accepted serials are kept in `state.json` | Mitigated (`TestManagerRefresh`). Deleting `state.json` needs local write access (AD2/AD3) |
+| T31 | Freeze: an attacker withholds new feeds so the sensor keeps an old one (T, D) | Timestamp valid 24 hours; when it expires the sensor keeps matching with the last good feed and logs a stale-feed warning | Partly mitigated. **Planned:** stale-feed event to the SIEM (needs an egress `kind`) |
+| T32 | A stolen online feed key signs a malicious feed (S, E) | Feed and timestamp keys are separate; the root delegation names them and expires; a new delegation with a higher serial drops a stolen key. Indicators can only `record`, `ask` or `deny`: a feed can never allow anything | Partly mitigated. Worst case is denial of service by false `deny` indicators; customers can override `aiw.intel.*` to `ask` or `record` |
+| T33 | A false-positive `deny` indicator blocks developers at every customer at once (D) | Analyst review before `deny`; customer overrides; revocation by a new feed within one refresh (15 minutes) | Partly mitigated; process controls live in the intel pipeline |
+| T34 | Matching leaks what a developer is doing (I) | The feed is downloaded whole and matched in memory. No per-lookup request leaves the machine. Indicator IDs stay in local evidence; egress carries only the two published rule IDs | Mitigated |
+| T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required | Accepted. A fetch shows a sensor is running, nothing about its use |
 
 ### Build and release (AS6)
 

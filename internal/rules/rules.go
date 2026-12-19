@@ -14,10 +14,13 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/intel"
 )
 
 // Action is what a rule asks the sensor to do.
@@ -65,6 +68,10 @@ const (
 	SecretInToolInput = "aiw.secret.in_tool_input"
 	SecretInPrompt    = "aiw.secret.in_prompt"
 	MCPUnapproved     = "aiw.mcp.unapproved_server"
+	// Threat-intel matches. The indicator decides the action unless the
+	// customer overrides the rule; indicator IDs stay in local evidence.
+	IntelDest    = "aiw.intel.dest"
+	IntelPackage = "aiw.intel.package"
 )
 
 // Registry lists every rule ID with its default action, severity and the
@@ -80,6 +87,8 @@ var Registry = map[string]Def{
 	SecretInToolInput: {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
 	SecretInPrompt:    {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
 	MCPUnapproved:     {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
+	IntelDest:         {ActionAsk, 70, "Network destination matches an AIAIOWE threat-intelligence indicator."},
+	IntelPackage:      {ActionAsk, 70, "Package matches an AIAIOWE threat-intelligence indicator."},
 }
 
 // Def is a rule's static definition.
@@ -104,6 +113,9 @@ type Hit struct {
 	Action   Action
 	Severity int
 	Reason   string
+	// IndicatorIDs lists the intel indicators behind an aiw.intel.* hit.
+	// Local evidence only: egress carries the rule ID alone.
+	IndicatorIDs []string `json:",omitempty"`
 }
 
 // Result is the engine's verdict for one event. DestHosts is local-only
@@ -120,7 +132,12 @@ type Engine struct {
 	cfg       Config
 	overrides map[string]Action
 	protected *regexp.Regexp
+	intel     atomic.Pointer[intel.Set]
 }
+
+// SetIntel swaps in a newly verified threat-intel set. Safe to call while
+// Evaluate runs; nil turns intel matching off.
+func (e *Engine) SetIntel(s *intel.Set) { e.intel.Store(s) }
 
 // New builds an engine. Unknown override IDs or actions are rejected so a
 // typo cannot silently disable a rule.
@@ -233,6 +250,7 @@ func (e *Engine) evalTool(in *hook.Input, r *Result) {
 			}
 		}
 	}
+	e.checkIntel(in, r, str)
 	// Secret values in any outbound-capable tool input.
 	if in.ToolName == "Bash" || in.ToolName == "WebFetch" || strings.HasPrefix(in.ToolName, "mcp__") {
 		if reSecretValue.Match(in.ToolInput) {
@@ -253,6 +271,50 @@ func (e *Engine) hit(r *Result, id string) {
 		a = o
 	}
 	r.Hits = append(r.Hits, Hit{RuleID: id, Action: a, Severity: d.Severity, Reason: d.Reason})
+}
+
+func (e *Engine) checkIntel(in *hook.Input, r *Result, str func(string) string) {
+	set := e.intel.Load()
+	if set == nil {
+		return
+	}
+	for _, h := range r.DestHosts {
+		e.intelHit(r, IntelDest, set.MatchHost(h))
+	}
+	if in.ToolName == "Bash" {
+		for _, p := range intel.PackagesInCommand(str("command")) {
+			e.intelHit(r, IntelPackage, set.MatchPackage(p))
+		}
+	}
+}
+
+// intelHit merges indicator matches into one hit per rule: the strongest
+// action and highest severity win, and every indicator ID is kept.
+func (e *Engine) intelHit(r *Result, id string, hits []intel.Hit) {
+	if len(hits) == 0 {
+		return
+	}
+	var h *Hit
+	for i := range r.Hits {
+		if r.Hits[i].RuleID == id {
+			h = &r.Hits[i]
+		}
+	}
+	if h == nil {
+		r.Hits = append(r.Hits, Hit{RuleID: id, Reason: Registry[id].Reason})
+		h = &r.Hits[len(r.Hits)-1]
+	}
+	for _, m := range hits {
+		a, _ := ParseAction(m.Action)
+		if o, ok := e.overrides[id]; ok {
+			a = o
+		}
+		h.Action = max(h.Action, a)
+		h.Severity = max(h.Severity, m.Severity)
+		if !slices.Contains(h.IndicatorIDs, m.IndicatorID) {
+			h.IndicatorIDs = append(h.IndicatorIDs, m.IndicatorID)
+		}
+	}
 }
 
 func (e *Engine) checkHosts(r *Result, hosts []string) {
