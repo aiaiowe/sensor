@@ -9,7 +9,7 @@ export CGO_ENABLED=0
 export GOTOOLCHAIN=local
 export GOFLAGS=-mod=readonly
 
-.PHONY: all test build dist repro-check deps-check clean
+.PHONY: all test build toolchain-check dist repro-check deps-check clean
 
 all: test build
 
@@ -20,7 +20,12 @@ test:
 build:
 	go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' -o bin/aiaiowe-sensor ./cmd/aiaiowe-sensor
 
-dist:
+# Releases must be built with exactly the Go version on go.mod's go line.
+toolchain-check:
+	@want="go$$(awk '$$1 == "go" { print $$2 }' go.mod)"; got="$$(go env GOVERSION)"; \
+	test "$$got" = "$$want" || { echo "toolchain-check: go.mod requires exactly $$want, found '$$got'" >&2; exit 1; }
+
+dist: toolchain-check
 	mkdir -p dist
 	for p in $(PLATFORMS); do \
 	  os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \

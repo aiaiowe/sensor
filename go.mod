@@ -1,5 +1,3 @@
 module github.com/aiaiowe/sensor
 
-go 1.24
-
-toolchain go1.24.7
+go 1.27.5

@@ -116,7 +116,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
 | T25 | Malicious dependency (the LiteLLM PyPI compromise, March 2026) | Go standard library only: zero third-party modules | Mitigated; CI fails if `go.sum` appears without review |
-| T26 | Tampered CI or release | GitHub Actions pinned by commit SHA; reproducible build checked by building twice; keyless Sigstore signing and GitHub build provenance | Mitigated in workflow; **Planned:** independent rebuilder |
+| T26 | Tampered CI or release | GitHub Actions pinned by commit SHA; exact Go toolchain pinned in `go.mod` and enforced by `make dist`; reproducible build checked by building twice; keyless Sigstore signing and GitHub build provenance | Mitigated in workflow; **Planned:** independent rebuilder |
 | T27 | Single maintainer: one person can release, and one person's loss stalls incident response | Documented release runbook; escrowed signing material where keys exist | **Accepted**, disclosed |
 
 ## 5. Residual risk summary
