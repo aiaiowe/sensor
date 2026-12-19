@@ -81,6 +81,7 @@ func (v *verifier) checkSignature(id string, keys []signer) error {
 	_, err = run(v.tmp,
 		"--no-pager", "--git-dir="+v.gitDir,
 		"-c", "core.commitGraph=false",
+		"-c", "advice.graftFileDeprecated=false", // GIT_GRAFT_FILE triggers the hint
 		"-c", "gpg.ssh.program=ssh-keygen",
 		"-c", "gpg.ssh.allowedSignersFile="+file,
 		"-c", "gpg.openpgp.program="+os.DevNull,

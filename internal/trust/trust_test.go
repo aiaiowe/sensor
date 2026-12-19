@@ -1,6 +1,8 @@
 package trust
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +46,13 @@ func (r repo) gitIn(stdin string, args ...string) string {
 		"-c", "gpg.format=ssh", "-c", "gpg.ssh.program=ssh-keygen",
 		"-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.DevNull}
 	cmd := exec.Command("git", append(base, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	// Inherited GIT_DIR and friends would point these commands at a real repository.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -147,6 +155,39 @@ func TestUnsignedAndUnknownKey(t *testing.T) {
 	r, g = newRepo(t, admin)
 	bad = r.commit(&stranger, "unknown")
 	wantFail(t, r, g, bad, "trusted key")
+	if _, err := Verify(r.dir, g, "HEAD"); err == nil || strings.Contains(err.Error(), "graft") {
+		t.Fatalf("err = %v, want a signature failure without the graft hint", err)
+	}
+}
+
+func TestHelpersIgnoreInheritedGitDir(t *testing.T) {
+	admin := newKey(t)
+	decoy, _ := newRepo(t, admin)
+	snapshot := func() string {
+		t.Helper()
+		var b strings.Builder
+		err := filepath.WalkDir(decoy.dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			fmt.Fprintf(&b, "%q %q\n", path, data)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	before := snapshot()
+
+	t.Setenv("GIT_DIR", filepath.Join(decoy.dir, ".git"))
+	r, _ := newRepo(t, admin)
+	r.git("config", "user.name", "Changed")
+	r.commit(&admin, "one")
+	if after := snapshot(); after != before {
+		t.Fatal("the decoy repository named by GIT_DIR was changed")
+	}
 }
 
 func TestForgedSignatures(t *testing.T) {
