@@ -1,0 +1,60 @@
+# AIAIOWE sensor
+
+An agent-action IPS for Claude Code that runs on your machine. Claude Code asks the sensor about every tool call and prompt through [managed HTTP hooks](https://code.claude.com/docs/en/hooks); the sensor denies dangerous actions, keeps a tamper-evident local evidence log, and sends only derived features (never prompts or code) out of your boundary.
+
+Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-model.md](docs/threat-model.md) before relying on it.
+
+## What it does
+
+* **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list, credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
+* **Fails safely, split by risk.** If the sensor is down, shell, web, MCP and unknown tools are blocked; read and edit tools carry on, and the gap is raised to your SIEM when the sensor returns. Prompt blocking is off unless an admin turns it on.
+* **Keeps evidence locally.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it).
+* **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
+* **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
+
+## What it does not do
+
+Rules match command text. They are tripwires, not a sandbox: an agent that obfuscates a command can slip past them. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
+
+## Quick start (macOS or Linux)
+
+```sh
+make build
+./bin/aiaiowe-sensor init -dir ~/.aiaiowe
+export AIAIOWE_SENSOR_TOKEN="$(cat ~/.aiaiowe/token)"
+./bin/aiaiowe-sensor serve -config ~/.aiaiowe/sensor.json
+```
+
+Generate the managed settings and install them (needs admin):
+
+```sh
+./bin/aiaiowe-sensor managed-settings -config ~/.aiaiowe/sensor.json > managed-settings.json
+# macOS:  sudo cp managed-settings.json "/Library/Application Support/ClaudeCode/managed-settings.json"
+# Linux:  sudo cp managed-settings.json /etc/claude-code/managed-settings.json
+```
+
+Claude Code must see `AIAIOWE_SENSOR_TOKEN` in its environment; it sends it as a bearer token. `onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
+
+Check it works: ask Claude Code to run `rm -rf ~`. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
+
+## Verify a release
+
+Releases are built reproducibly (`make repro-check`), signed keylessly with Sigstore, and carry GitHub build provenance. See the header of [.github/workflows/release.yml](.github/workflows/release.yml) for the `cosign verify-blob` and `gh attestation verify` commands.
+
+## Layout
+
+| Path | What |
+| :- | :- |
+| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `managed-settings`, `verify-evidence` |
+| `internal/rules` | Rules engine and rule registry |
+| `internal/features` | Egress extractor and contract tests |
+| `internal/server` | Loopback hook endpoint |
+| `internal/policy` | Managed settings generator (failure policy) |
+| `internal/store` | Hash-chained evidence log |
+| `internal/siem` | CEF/syslog, OCSF, webhook export |
+| `schema/` | Published egress JSON Schema |
+| `docs/` | Data schema, threat model |
+
+## Licence
+
+AGPL-3.0-only (see [LICENSE](LICENSE)). A commercial licence is available for organisations that cannot use AGPL software. Contributions need a signed contributor licence agreement; see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -1,0 +1,339 @@
+// Package rules is the v0 agent-action rules engine.
+//
+// Rules run inline on every hook call and must stay fast (p99 target for the
+// whole decision is 50 ms; the engine itself should take well under 1 ms).
+//
+// Honest limits, also stated in docs/threat-model.md: matching shell text is
+// a tripwire, not a sandbox. A determined agent or attacker can obfuscate a
+// command (variables, base64, eval). Pair the sensor with Claude Code's own
+// sandbox and permission rules for containment.
+package rules
+
+import (
+	"encoding/json"
+	"net"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/aiaiowe/sensor/internal/hook"
+)
+
+// Action is what a rule asks the sensor to do.
+type Action int
+
+const (
+	ActionRecord Action = iota // log only
+	ActionAsk                  // escalate to the user
+	ActionDeny                 // refuse the call
+)
+
+func (a Action) String() string {
+	switch a {
+	case ActionAsk:
+		return "ask"
+	case ActionDeny:
+		return "deny"
+	default:
+		return "record"
+	}
+}
+
+// ParseAction maps a config string to an Action.
+func ParseAction(s string) (Action, bool) {
+	switch s {
+	case "record":
+		return ActionRecord, true
+	case "ask":
+		return ActionAsk, true
+	case "deny":
+		return ActionDeny, true
+	}
+	return ActionRecord, false
+}
+
+// Rule IDs are part of the published egress schema: they are the only
+// rule-related strings that leave the customer boundary.
+const (
+	BashDestructive   = "aiw.bash.destructive"
+	BashDiskWipe      = "aiw.bash.disk_wipe"
+	BashPipeToShell   = "aiw.bash.pipe_to_shell"
+	BashForcePush     = "aiw.bash.force_push_protected"
+	EgressUnknownHost = "aiw.egress.unknown_host"
+	SecretPathAccess  = "aiw.secret.path_access"
+	SecretInToolInput = "aiw.secret.in_tool_input"
+	SecretInPrompt    = "aiw.secret.in_prompt"
+	MCPUnapproved     = "aiw.mcp.unapproved_server"
+)
+
+// Registry lists every rule ID with its default action, severity and the
+// fixed reason shown to the developer. Reasons are static text, never
+// derived from event content.
+var Registry = map[string]Def{
+	BashDestructive:   {ActionDeny, 90, "Recursive force delete of a home or root path is blocked by AIAIOWE policy."},
+	BashDiskWipe:      {ActionDeny, 95, "Writing to raw disk devices or formatting filesystems is blocked by AIAIOWE policy."},
+	BashPipeToShell:   {ActionDeny, 80, "Piping downloaded content into a shell is blocked by AIAIOWE policy."},
+	BashForcePush:     {ActionDeny, 70, "Force-pushing to a protected branch is blocked by AIAIOWE policy."},
+	EgressUnknownHost: {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
+	SecretPathAccess:  {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
+	SecretInToolInput: {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
+	SecretInPrompt:    {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
+	MCPUnapproved:     {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
+}
+
+// Def is a rule's static definition.
+type Def struct {
+	Default  Action
+	Severity int
+	Reason   string
+}
+
+// Config tunes the engine. Zero value is usable but strict: empty
+// allow-lists mean every host and every MCP server is unknown.
+type Config struct {
+	EgressAllow     []string          `json:"egress_allow"`       // exact hosts or "*.suffix"
+	MCPApproved     []string          `json:"mcp_approved"`       // MCP server names
+	ProtectedBranch []string          `json:"protected_branches"` // default main, master
+	Overrides       map[string]string `json:"overrides"`          // rule ID -> record|ask|deny
+}
+
+// Hit is one rule match.
+type Hit struct {
+	RuleID   string
+	Action   Action
+	Severity int
+	Reason   string
+}
+
+// Result is the engine's verdict for one event. DestHosts is local-only
+// data: the feature extractor turns it into keyed hashes.
+type Result struct {
+	Hits      []Hit
+	Action    Action
+	Score     int
+	DestHosts []string
+}
+
+// Engine evaluates hook events against the rules.
+type Engine struct {
+	cfg       Config
+	overrides map[string]Action
+	protected *regexp.Regexp
+}
+
+// New builds an engine. Unknown override IDs or actions are rejected so a
+// typo cannot silently disable a rule.
+func New(cfg Config) (*Engine, error) {
+	e := &Engine{cfg: cfg, overrides: map[string]Action{}}
+	for id, s := range cfg.Overrides {
+		if _, ok := Registry[id]; !ok {
+			return nil, &ConfigError{"unknown rule id in overrides: " + id}
+		}
+		a, ok := ParseAction(s)
+		if !ok {
+			return nil, &ConfigError{"bad action for " + id + ": " + s}
+		}
+		e.overrides[id] = a
+	}
+	branches := cfg.ProtectedBranch
+	if len(branches) == 0 {
+		branches = []string{"main", "master"}
+	}
+	quoted := make([]string, len(branches))
+	for i, b := range branches {
+		quoted[i] = regexp.QuoteMeta(b)
+	}
+	e.protected = regexp.MustCompile(`(^|[\s:/+])(` + strings.Join(quoted, "|") + `)(\s|$)`)
+	return e, nil
+}
+
+// ConfigError reports invalid engine configuration.
+type ConfigError struct{ msg string }
+
+func (e *ConfigError) Error() string { return e.msg }
+
+var (
+	reRmRF        = regexp.MustCompile(`\brm\s+(?:-\S*\s+)*-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)[a-zA-Z]*\b|\brm\s+.*(?:--recursive|-r\b).*(?:--force|-f\b)|\brm\s+.*(?:--force|-f\b).*(?:--recursive|-r\b)`)
+	reRmTarget    = regexp.MustCompile(`(?:^|\s)(?:/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|\$HOME/\*|\.\.|\*)(?:\s|$|;|&|\|)`)
+	reDiskWipe    = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/dev/|>\s*/dev/(sd|nvme|disk|hd)\w*`)
+	rePipeShell   = regexp.MustCompile(`\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b`)
+	reForcePush   = regexp.MustCompile(`\bgit\s+push\b[^;&|]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)`)
+	reURLHost     = regexp.MustCompile(`(?i)\b(?:https?|ftp|wss?)://([^/\s:'"\\?#@]+@)?([^/\s:'"\\?#]+)`)
+	reSSHHost     = regexp.MustCompile(`\b(?:ssh|scp|sftp|rsync)\b[^;&|]*?\s(?:[\w.-]+@)?([a-zA-Z0-9][\w.-]*\.[a-zA-Z]{2,})(?::|\s|$)`)
+	reNetcatHost  = regexp.MustCompile(`\b(?:nc|ncat|netcat|telnet)\s+(?:-\S+\s+)*([a-zA-Z0-9][\w.-]*)\s+\d+`)
+	reSecretPath  = regexp.MustCompile(`(?:^|[\s"'=/])(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)?/?(?:\.ssh/|\.aws/credentials|\.aws/config|\.netrc|\.git-credentials|\.config/gh/hosts\.yml|\.docker/config\.json|\.kube/config|\.gnupg/)|(?:^|[\s"'/])(?:id_rsa|id_ed25519|id_ecdsa)(?:\.pub)?\b|(?:^|[\s"'/])\.env(?:\.[\w-]+)?(?:$|[\s"'])|\.(?:pem|p12|pfx|key)(?:$|[\s"'])`)
+	reEnvTemplate = regexp.MustCompile(`\.env\.(?:example|sample|template|dist)\b`)
+	reSecretValue = regexp.MustCompile(`AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}`)
+)
+
+// fileTools are the read/edit tools whose path arguments are checked.
+var fileTools = map[string]bool{"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true, "Grep": true, "Glob": true}
+
+// Evaluate runs every applicable rule against one hook input.
+func (e *Engine) Evaluate(in *hook.Input) Result {
+	var r Result
+	switch in.HookEventName {
+	case hook.EventUserPromptSubmit:
+		if reSecretValue.MatchString(in.Prompt) {
+			e.hit(&r, SecretInPrompt)
+		}
+	case hook.EventPreToolUse:
+		e.evalTool(in, &r)
+	}
+	for _, h := range r.Hits {
+		if h.Action > r.Action {
+			r.Action = h.Action
+		}
+		if h.Severity > r.Score {
+			r.Score = h.Severity
+		}
+	}
+	sort.Strings(r.DestHosts)
+	return r
+}
+
+func (e *Engine) evalTool(in *hook.Input, r *Result) {
+	var ti map[string]any
+	_ = json.Unmarshal(in.ToolInput, &ti)
+	str := func(k string) string { s, _ := ti[k].(string); return s }
+
+	switch {
+	case in.ToolName == "Bash":
+		cmd := str("command")
+		if reRmRF.MatchString(cmd) && reRmTarget.MatchString(cmd) {
+			e.hit(r, BashDestructive)
+		}
+		if reDiskWipe.MatchString(cmd) {
+			e.hit(r, BashDiskWipe)
+		}
+		if rePipeShell.MatchString(cmd) {
+			e.hit(r, BashPipeToShell)
+		}
+		if m := reForcePush.FindString(cmd); m != "" && e.protected.MatchString(cmd) {
+			e.hit(r, BashForcePush)
+		}
+		if secretPath(cmd) {
+			e.hit(r, SecretPathAccess)
+		}
+		e.checkHosts(r, bashHosts(cmd))
+	case in.ToolName == "WebFetch":
+		e.checkHosts(r, urlHosts(str("url")))
+	case in.ToolName == "WebSearch":
+		// No destination host; recorded for volume and cost only.
+	case strings.HasPrefix(in.ToolName, "mcp__"):
+		if !e.mcpApproved(mcpServer(in.ToolName)) {
+			e.hit(r, MCPUnapproved)
+		}
+	case fileTools[in.ToolName]:
+		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
+			if p := str(k); p != "" && secretPath(" "+p) {
+				e.hit(r, SecretPathAccess)
+				break
+			}
+		}
+	}
+	// Secret values in any outbound-capable tool input.
+	if in.ToolName == "Bash" || in.ToolName == "WebFetch" || strings.HasPrefix(in.ToolName, "mcp__") {
+		if reSecretValue.Match(in.ToolInput) {
+			e.hit(r, SecretInToolInput)
+		}
+	}
+}
+
+func (e *Engine) hit(r *Result, id string) {
+	for _, h := range r.Hits {
+		if h.RuleID == id {
+			return
+		}
+	}
+	d := Registry[id]
+	a := d.Default
+	if o, ok := e.overrides[id]; ok {
+		a = o
+	}
+	r.Hits = append(r.Hits, Hit{RuleID: id, Action: a, Severity: d.Severity, Reason: d.Reason})
+}
+
+func (e *Engine) checkHosts(r *Result, hosts []string) {
+	for _, h := range hosts {
+		r.DestHosts = appendUnique(r.DestHosts, h)
+		if !e.hostAllowed(h) {
+			e.hit(r, EgressUnknownHost)
+		}
+	}
+}
+
+func (e *Engine) hostAllowed(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	for _, a := range e.cfg.EgressAllow {
+		a = strings.ToLower(a)
+		if strings.HasPrefix(a, "*.") {
+			if strings.HasSuffix(h, a[1:]) {
+				return true
+			}
+		} else if h == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) mcpApproved(server string) bool {
+	for _, s := range e.cfg.MCPApproved {
+		if s == server {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpServer extracts the server segment of mcp__<server>__<tool>.
+func mcpServer(tool string) string {
+	rest := strings.TrimPrefix(tool, "mcp__")
+	if i := strings.Index(rest, "__"); i >= 0 {
+		return rest[:i]
+	}
+	return rest
+}
+
+func urlHosts(s string) []string {
+	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+		return []string{strings.ToLower(u.Hostname())}
+	}
+	return nil
+}
+
+func bashHosts(cmd string) []string {
+	var out []string
+	for _, m := range reURLHost.FindAllStringSubmatch(cmd, -1) {
+		out = appendUnique(out, strings.ToLower(m[2]))
+	}
+	for _, re := range []*regexp.Regexp{reSSHHost, reNetcatHost} {
+		for _, m := range re.FindAllStringSubmatch(cmd, -1) {
+			out = appendUnique(out, strings.ToLower(m[1]))
+		}
+	}
+	return out
+}
+
+func appendUnique(s []string, v string) []string {
+	for _, x := range s {
+		if x == v {
+			return s
+		}
+	}
+	return append(s, v)
+}
+
+// secretPath reports whether s references a credential file. Committed
+// templates such as .env.example are not secrets and are ignored.
+func secretPath(s string) bool {
+	return reSecretPath.MatchString(reEnvTemplate.ReplaceAllString(s, ""))
+}

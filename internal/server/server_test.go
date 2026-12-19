@@ -1,0 +1,223 @@
+package server
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiaiowe/sensor/internal/features"
+	"github.com/aiaiowe/sensor/internal/rules"
+	"github.com/aiaiowe/sensor/internal/siem"
+	"github.com/aiaiowe/sensor/internal/store"
+)
+
+const token = "0123456789abcdef0123456789abcdef"
+
+type rig struct {
+	srv      *Server
+	ts       *httptest.Server
+	dir      string
+	spool    *bytes.Buffer
+	syslogLn net.Listener
+	lines    chan string
+}
+
+func newRig(t *testing.T, promptBlocking bool) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	eng, err := rules.New(rules.Config{EgressAllow: []string{"github.com"}, MCPApproved: []string{"memory"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _ := features.NewExtractor("t_0123456789abcdef", "s_0123456789abcdef", "0.1.0", bytes.Repeat([]byte{1}, 32))
+	ev, err := store.Open(filepath.Join(dir, "evidence.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := make(chan string, 64)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		r := bufio.NewReader(c)
+		for {
+			var n int
+			if _, err := fmtSscan(r, &n); err != nil {
+				return
+			}
+			b := make([]byte, n)
+			if _, err := io.ReadFull(r, b); err != nil {
+				return
+			}
+			lines <- string(b)
+		}
+	}()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	exp, err := siem.New(siem.Config{Syslog: &siem.SyslogConfig{Network: "tcp", Address: ln.Addr().String(), Hostname: "dev1"}}, "0.1.0", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spool := &bytes.Buffer{}
+	s := &Server{Engine: eng, Extractor: x, Evidence: ev, SIEM: exp, Spool: spool,
+		Token: []byte(token), PromptBlocking: promptBlocking, Log: log}
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { ts.Close(); exp.Close(); ev.Close(); ln.Close() })
+	return &rig{srv: s, ts: ts, dir: dir, spool: spool, syslogLn: ln, lines: lines}
+}
+
+// fmtSscan reads an RFC 6587 octet count followed by a space.
+func fmtSscan(r *bufio.Reader, n *int) (int, error) {
+	s, err := r.ReadString(' ')
+	if err != nil {
+		return 0, err
+	}
+	v := 0
+	for _, c := range strings.TrimSpace(s) {
+		v = v*10 + int(c-'0')
+	}
+	*n = v
+	return 1, nil
+}
+
+func (r *rig) post(t *testing.T, path string, body any, tok string) (int, map[string]any) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest("POST", r.ts.URL+path, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var out map[string]any
+	if len(bytes.TrimSpace(raw)) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return resp.StatusCode, out
+}
+
+func preToolUse(tool string, input any) map[string]any {
+	return map[string]any{"session_id": "sess-1", "hook_event_name": "PreToolUse", "tool_name": tool,
+		"tool_input": input, "permission_mode": "default", "cwd": "/repo"}
+}
+
+func TestDenyDestructiveBash(t *testing.T) {
+	r := newRig(t, false)
+	code, out := r.post(t, "/v0/hook/pre-tool-use", preToolUse("Bash", map[string]string{"command": "rm -rf ~"}), token)
+	if code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	hso, _ := out["hookSpecificOutput"].(map[string]any)
+	if hso["permissionDecision"] != "deny" {
+		t.Fatalf("want deny, got %v", out)
+	}
+	select {
+	case line := <-r.lines:
+		if !strings.Contains(line, "CEF:0|AIAIOWE|sensor|") || !strings.Contains(line, "aiw.bash.destructive") {
+			t.Errorf("unexpected syslog line: %s", line)
+		}
+		if strings.Contains(line, "rm -rf") {
+			t.Errorf("raw command leaked to SIEM: %s", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no syslog message")
+	}
+}
+
+func TestBenignCallGetsNoOpinion(t *testing.T) {
+	r := newRig(t, false)
+	code, out := r.post(t, "/v0/hook/pre-tool-use", preToolUse("Bash", map[string]string{"command": "go test ./..."}), token)
+	if code != 200 || out != nil {
+		t.Fatalf("want 200 + empty body (no opinion), got %d %v", code, out)
+	}
+	if !strings.Contains(r.spool.String(), `"kind":"tool_call"`) {
+		t.Errorf("egress spool missing record: %s", r.spool.String())
+	}
+}
+
+func TestAuthAndOriginGuards(t *testing.T) {
+	r := newRig(t, false)
+	if code, _ := r.post(t, "/v0/hook/pre-tool-use", preToolUse("Bash", map[string]string{"command": "ls"}), "wrong"); code != 401 {
+		t.Errorf("bad token: status %d want 401", code)
+	}
+	b, _ := json.Marshal(preToolUse("Bash", map[string]string{"command": "ls"}))
+	req, _ := http.NewRequest("POST", r.ts.URL+"/v0/hook/pre-tool-use", bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Origin", "https://evil.example")
+	resp, _ := http.DefaultClient.Do(req)
+	if resp.StatusCode != 403 {
+		t.Errorf("browser origin: status %d want 403", resp.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", r.ts.URL+"/v0/hook/pre-tool-use", bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Host = "rebind.evil.example"
+	resp, _ = http.DefaultClient.Do(req)
+	if resp.StatusCode != 403 {
+		t.Errorf("rebinding host: status %d want 403", resp.StatusCode)
+	}
+}
+
+func TestPromptBlockingIsOptIn(t *testing.T) {
+	prompt := map[string]any{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "deploy with AKIAABCDEFGHIJKLMNOP"}
+	r := newRig(t, false)
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); out != nil {
+		t.Errorf("prompt blocked with blocking off: %v", out)
+	}
+	if !strings.Contains(r.spool.String(), "aiw.secret.in_prompt") {
+		t.Error("prompt finding not recorded")
+	}
+	if strings.Contains(r.spool.String(), "AKIA") {
+		t.Error("secret leaked to egress spool")
+	}
+	r2 := newRig(t, true)
+	if _, out := r2.post(t, "/v0/hook/user-prompt-submit", prompt, token); out["decision"] != "block" {
+		t.Errorf("prompt not blocked with blocking on: %v", out)
+	}
+}
+
+func TestCoverageGapRaised(t *testing.T) {
+	r := newRig(t, false)
+	now := time.Now()
+	r.srv.Now = func() time.Time { return now }
+	r.srv.Startup(now.Add(-10*time.Minute), 15*time.Second)
+	if !strings.Contains(r.spool.String(), `"kind":"coverage_gap"`) || !strings.Contains(r.spool.String(), `"gap_seconds":600`) {
+		t.Fatalf("coverage gap not emitted: %s", r.spool.String())
+	}
+}
+
+func TestEvidenceChainIntact(t *testing.T) {
+	r := newRig(t, false)
+	for _, c := range []string{"ls", "rm -rf /", "curl https://x.example"} {
+		r.post(t, "/v0/hook/pre-tool-use", preToolUse("Bash", map[string]string{"command": c}), token)
+	}
+	r.srv.Evidence.Sync()
+	f, _ := os.Open(filepath.Join(r.dir, "evidence.jsonl"))
+	defer f.Close()
+	if n, err := store.Verify(f); err != nil || n != 3 {
+		t.Fatalf("evidence verify n=%d err=%v", n, err)
+	}
+}
+
+func TestCheckListen(t *testing.T) {
+	for addr, ok := range map[string]bool{"127.0.0.1:1": true, "[::1]:1": true, "0.0.0.0:1": false, "192.168.1.2:1": false} {
+		if (CheckListen(addr) == nil) != ok {
+			t.Errorf("CheckListen(%s) ok=%v", addr, !ok)
+		}
+	}
+}

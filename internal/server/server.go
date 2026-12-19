@@ -1,0 +1,279 @@
+// Package server is the sensor's loopback HTTP endpoint for Claude Code
+// managed HTTP hooks.
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/user"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/aiaiowe/sensor/internal/features"
+	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/rules"
+	"github.com/aiaiowe/sensor/internal/siem"
+	"github.com/aiaiowe/sensor/internal/store"
+)
+
+// MaxBody caps a hook request. Write/Edit inputs carry file content, so
+// this is generous; anything larger is refused (and, for fail-closed
+// tools, therefore blocked).
+const MaxBody = 16 << 20
+
+// Server handles hook calls.
+type Server struct {
+	Engine         *rules.Engine
+	Extractor      *features.Extractor
+	Evidence       *store.Log
+	SIEM           *siem.Exporter
+	Spool          io.Writer
+	Token          []byte
+	PromptBlocking bool
+	Log            *slog.Logger
+	Now            func() time.Time
+
+	spoolMu      sync.Mutex
+	actor        string
+	egressDrops  atomic.Uint64
+	evidenceErrs atomic.Uint64
+}
+
+// evidenceBody is the full local record. It never leaves the machine.
+type evidenceBody struct {
+	Kind      string       `json:"kind"`
+	Input     *hook.Input  `json:"input,omitempty"`
+	Hits      []rules.Hit  `json:"hits,omitempty"`
+	Decision  string       `json:"decision"`
+	DestHosts []string     `json:"dest_hosts,omitempty"`
+	LatencyUS int64        `json:"latency_us"`
+	Actor     string       `json:"actor,omitempty"`
+	Gap       *gapEvidence `json:"gap,omitempty"`
+}
+
+type gapEvidence struct {
+	LastHeartbeat time.Time `json:"last_heartbeat"`
+	Restarted     time.Time `json:"restarted"`
+}
+
+// Handler returns the HTTP mux.
+func (s *Server) Handler() http.Handler {
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if u, err := user.Current(); err == nil {
+		s.actor = u.Username
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v0/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("POST /v0/hook/pre-tool-use", s.guard(s.handleHook(hook.EventPreToolUse)))
+	mux.HandleFunc("POST /v0/hook/user-prompt-submit", s.guard(s.handleHook(hook.EventUserPromptSubmit)))
+	return mux
+}
+
+// guard rejects anything that is not Claude Code on this machine: wrong
+// token, a browser (Origin header: CSRF), or a non-loopback Host header
+// (DNS rebinding).
+func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != "" || !loopbackHost(r.Host) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if len(s.Token) == 0 || subtle.ConstantTimeCompare([]byte(got), s.Token) != 1 {
+			// Non-2xx: Claude Code treats it as a hook failure, so
+			// fail-closed hooks block and fail-open hooks continue.
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleHook(event string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		var in hook.Input
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
+		if err := dec.Decode(&in); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if in.HookEventName != event {
+			http.Error(w, "event mismatch", http.StatusBadRequest)
+			return
+		}
+		res := s.Engine.Evaluate(&in)
+		decision := "none"
+		var out any
+		switch event {
+		case hook.EventPreToolUse:
+			if res.Action >= rules.ActionAsk {
+				decision = res.Action.String()
+				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
+					HookEventName:            hook.EventPreToolUse,
+					PermissionDecision:       decision,
+					PermissionDecisionReason: reasons(res),
+				}}
+			}
+		case hook.EventUserPromptSubmit:
+			if s.PromptBlocking && len(res.Hits) > 0 {
+				decision = "block"
+				out = hook.BlockOutput{Decision: "block", Reason: reasons(res)}
+			}
+		}
+		latency := time.Since(start)
+		now := s.Now()
+
+		// Write the response first; evidence and egress follow off the
+		// client's critical path but before the handler returns.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if out != nil {
+			_ = json.NewEncoder(w).Encode(out)
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+
+		evHash, err := s.Evidence.Append(evidenceBody{
+			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
+			DestHosts: res.DestHosts, LatencyUS: latency.Microseconds(), Actor: s.actor,
+		}, now)
+		if err != nil {
+			s.evidenceErrs.Add(1)
+			s.Log.Error("evidence append failed", "err", err)
+		}
+		ev := s.Extractor.FromHook(&in, res, decision, s.actor, s.PromptBlocking, latency, evHash, now)
+		s.emit(&ev, res)
+	}
+}
+
+// emit validates the egress record, spools it, and exports to the SIEM.
+func (s *Server) emit(ev *features.Event, res rules.Result) {
+	if err := ev.Validate(); err != nil {
+		s.egressDrops.Add(1)
+		s.Log.Error("egress record failed validation; dropped", "err", err)
+		return
+	}
+	if s.Spool != nil {
+		b, _ := json.Marshal(ev)
+		s.spoolMu.Lock()
+		_, _ = s.Spool.Write(append(b, '\n'))
+		s.spoolMu.Unlock()
+	}
+	if s.SIEM != nil && s.SIEM.Wants(ev) {
+		f := &siem.Finding{Event: *ev, DestHosts: res.DestHosts, Actor: s.actor}
+		for _, h := range res.Hits {
+			f.Reasons = append(f.Reasons, h.Reason)
+		}
+		s.SIEM.Submit(f)
+	}
+}
+
+// Startup records sensor start and any coverage gap since the last
+// heartbeat. Call once before serving.
+func (s *Server) Startup(lastHeartbeat time.Time, threshold time.Duration) {
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	now := s.Now()
+	start := s.Extractor.SensorStart(now)
+	s.emit(&start, rules.Result{})
+	if lastHeartbeat.IsZero() {
+		return
+	}
+	gap := now.Sub(lastHeartbeat)
+	if gap < threshold {
+		return
+	}
+	h, _ := s.Evidence.Append(evidenceBody{Kind: "coverage_gap", Decision: "none",
+		Gap: &gapEvidence{LastHeartbeat: lastHeartbeat.UTC(), Restarted: now.UTC()}}, now)
+	ev := s.Extractor.CoverageGap(gap, now)
+	ev.EvidenceHash = h
+	s.emit(&ev, rules.Result{})
+	s.Log.Warn("coverage gap detected", "seconds", int(gap.Seconds()))
+}
+
+// Stats for the status endpoint and logs.
+func (s *Server) Stats() map[string]uint64 {
+	m := map[string]uint64{"egress_drops": s.egressDrops.Load(), "evidence_errors": s.evidenceErrs.Load()}
+	if s.SIEM != nil {
+		m["siem_drops"] = s.SIEM.Dropped()
+	}
+	return m
+}
+
+func reasons(res rules.Result) string {
+	var parts []string
+	for _, h := range res.Hits {
+		if h.Action >= res.Action {
+			parts = append(parts, h.Reason+" ["+h.RuleID+"]")
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func loopbackHost(hostport string) bool {
+	h := hostport
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		h = host
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// ReadHeartbeat returns the time stored in the heartbeat file.
+func ReadHeartbeat(path string) time.Time {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(n, 0)
+}
+
+// WriteHeartbeat atomically stores now in the heartbeat file.
+func WriteHeartbeat(path string, now time.Time) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(now.Unix(), 10)+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ErrNotLoopback is returned when asked to listen on a routable address.
+var ErrNotLoopback = errors.New("server: listen address must be loopback")
+
+// CheckListen refuses non-loopback listen addresses.
+func CheckListen(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || !ip.IsLoopback() {
+		return ErrNotLoopback
+	}
+	return nil
+}

@@ -1,0 +1,267 @@
+// Command aiaiowe-sensor is the AIAIOWE local sensor.
+//
+//	aiaiowe-sensor init -dir DIR          create config, keys and token
+//	aiaiowe-sensor serve -config FILE     run the hook endpoint
+//	aiaiowe-sensor managed-settings -config FILE
+//	                                      print Claude Code managed settings
+//	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
+//	aiaiowe-sensor version
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/aiaiowe/sensor/internal/config"
+	"github.com/aiaiowe/sensor/internal/features"
+	"github.com/aiaiowe/sensor/internal/policy"
+	"github.com/aiaiowe/sensor/internal/rules"
+	"github.com/aiaiowe/sensor/internal/server"
+	"github.com/aiaiowe/sensor/internal/siem"
+	"github.com/aiaiowe/sensor/internal/store"
+)
+
+// version is set at build time: -ldflags "-X main.version=..."
+var version = "0.0.0-dev"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "init":
+		err = cmdInit(os.Args[2:])
+	case "serve":
+		err = cmdServe(os.Args[2:])
+	case "managed-settings":
+		err = cmdManagedSettings(os.Args[2:])
+	case "verify-evidence":
+		err = cmdVerify(os.Args[2:])
+	case "version":
+		fmt.Println(version)
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aiaiowe-sensor:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|managed-settings|verify-evidence|version")
+	os.Exit(2)
+}
+
+func cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	dir := fs.String("dir", "", "state directory (created 0700)")
+	tenant := fs.String("tenant", "", "tenant id (t_ + 16 lowercase alnum); random if empty")
+	fs.Parse(args)
+	if *dir == "" {
+		return errors.New("init: -dir is required")
+	}
+	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		return err
+	}
+	cfgPath := filepath.Join(*dir, "sensor.json")
+	if _, err := os.Stat(cfgPath); err == nil {
+		return fmt.Errorf("init: %s exists; refusing to overwrite keys", cfgPath)
+	}
+	c := config.Default()
+	c.TenantID = *tenant
+	if c.TenantID == "" {
+		c.TenantID = "t_" + randID()
+	}
+	c.SensorID = "s_" + randID()
+	c.HMACKeyFile = filepath.Join(*dir, "hmac.key")
+	c.EvidenceLog = filepath.Join(*dir, "evidence.jsonl")
+	c.HeartbeatFile = filepath.Join(*dir, "heartbeat")
+	c.EgressSpool = filepath.Join(*dir, "egress.jsonl")
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if err := os.WriteFile(c.HMACKeyFile, []byte(randHex(32)+"\n"), 0o600); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	if err := os.WriteFile(cfgPath, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	tokenPath := filepath.Join(*dir, "token")
+	if err := os.WriteFile(tokenPath, []byte(randHex(32)+"\n"), 0o600); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s\nwrote %s (export as $%s for Claude Code and the sensor)\n", cfgPath, tokenPath, c.TokenEnv)
+	return nil
+}
+
+func cmdManagedSettings(args []string) error {
+	fs := flag.NewFlagSet("managed-settings", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "sensor config")
+	fs.Parse(args)
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	b, err := policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking})
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
+func cmdVerify(args []string) error {
+	if len(args) != 1 {
+		return errors.New("verify-evidence FILE")
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := store.Verify(f)
+	if err != nil {
+		return fmt.Errorf("chain broken after %d good records: %w", n, err)
+	}
+	fmt.Printf("ok: %d records, chain intact\n", n)
+	return nil
+}
+
+func cmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "sensor config")
+	fs.Parse(args)
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if err := server.CheckListen(c.Listen); err != nil {
+		return err
+	}
+	token := strings.TrimSpace(os.Getenv(c.TokenEnv))
+	if len(token) < 32 {
+		return fmt.Errorf("serve: $%s must hold the shared token (>= 32 chars)", c.TokenEnv)
+	}
+	key, err := config.LoadKey(c.HMACKeyFile)
+	if err != nil {
+		return err
+	}
+	eng, err := rules.New(c.Rules)
+	if err != nil {
+		return err
+	}
+	x, err := features.NewExtractor(c.TenantID, c.SensorID, semver(version), key)
+	if err != nil {
+		return err
+	}
+	ev, err := store.Open(c.EvidenceLog)
+	if err != nil {
+		return err
+	}
+	defer ev.Close()
+	spool, err := os.OpenFile(c.EgressSpool, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer spool.Close()
+	exp, err := siem.New(c.SIEM, version, log)
+	if err != nil {
+		return err
+	}
+	defer exp.Close()
+
+	s := &server.Server{Engine: eng, Extractor: x, Evidence: ev, SIEM: exp, Spool: spool,
+		Token: []byte(token), PromptBlocking: c.PromptBlocking, Log: log}
+	h := s.Handler()
+
+	ln, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		return err
+	}
+	s.Startup(server.ReadHeartbeat(c.HeartbeatFile), 15*time.Second)
+	_ = server.WriteHeartbeat(c.HeartbeatFile, time.Now())
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-t.C:
+				if err := ev.Sync(); err != nil {
+					log.Error("evidence sync", "err", err)
+				}
+				if i%5 == 0 {
+					_ = server.WriteHeartbeat(c.HeartbeatFile, now)
+				}
+			}
+		}
+	}()
+
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Info("sensor listening", "addr", c.Listen, "version", version, "prompt_blocking", c.PromptBlocking)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	_ = server.WriteHeartbeat(c.HeartbeatFile, time.Now())
+	log.Info("sensor stopped", "stats", s.Stats())
+	return nil
+}
+
+// semver strips a leading "v" and any git suffix the egress schema rejects.
+func semver(v string) string {
+	v = strings.TrimPrefix(v, "v")
+	if i := strings.IndexAny(v, "+"); i >= 0 {
+		v = v[:i]
+	}
+	return v
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func randID() string {
+	const alpha = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alpha[int(b[i])%len(alpha)]
+	}
+	return string(b)
+}

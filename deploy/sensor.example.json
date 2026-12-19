@@ -1,0 +1,24 @@
+{
+  "listen": "127.0.0.1:47811",
+  "token_env": "AIAIOWE_SENSOR_TOKEN",
+  "tenant_id": "t_replacewithinit00",
+  "sensor_id": "s_replacewithinit00",
+  "hmac_key_file": "/Users/you/.aiaiowe/hmac.key",
+  "evidence_log": "/Users/you/.aiaiowe/evidence.jsonl",
+  "heartbeat_file": "/Users/you/.aiaiowe/heartbeat",
+  "egress_spool": "/Users/you/.aiaiowe/egress.jsonl",
+  "prompt_blocking": false,
+  "rules": {
+    "egress_allow": ["api.anthropic.com", "github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org"],
+    "mcp_approved": [],
+    "protected_branches": ["main", "master"],
+    "overrides": { "aiw.egress.unknown_host": "ask" }
+  },
+  "siem": {
+    "syslog": { "network": "tls", "address": "siem.example.internal:6514" },
+    "ocsf_file": "/Users/you/.aiaiowe/findings.ocsf.jsonl",
+    "min_score": 0,
+    "export_all": false,
+    "include_local_context": false
+  }
+}

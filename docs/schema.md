@@ -1,0 +1,77 @@
+# AIAIOWE data schema v0
+
+Status: draft, Phase 0 deliverable. Owner: AIAIOWE. Last reviewed: 2026-12-19.
+
+AIAIOWE handles data at three tiers. Each tier has one rule about where it may go.
+
+| Tier | What it holds | Where it lives | May leave the customer boundary? |
+| :- | :- | :- | :- |
+| 1. Evidence | Full hook input (prompt, command, file paths, tool input), rule hits, decision | `evidence.jsonl` on the developer's machine | **Never in plaintext.** Later sealed under 2-of-3 threshold keys; only hashes are anchored publicly |
+| 2. Egress | Derived features: enums, counts, buckets, keyed hashes | `egress.jsonl` spool, then the AIAIOWE SaaS | Yes. This is the published egress contract |
+| 3. SIEM | Egress features + static rule text; optionally host and user name | The customer's SIEM | Customer's choice. Raw content is never exported, because many SIEMs are hosted |
+
+## 1. Evidence record (local only)
+
+One JSON object per line, append-only, file mode `0600`.
+
+| Field | Type | Notes |
+| :- | :- | :- |
+| `seq` | uint64 | Starts at 1, no gaps |
+| `time` | RFC 3339 nano, UTC | |
+| `prev_hash` | hex64 | `hash` of the previous record; 64 zeros for the first |
+| `salt` | hex32 | 128 random bits, so the hash can't be used to confirm guessed content |
+| `body` | object | `kind` (`hook` or `coverage_gap`), `input` (the raw hook JSON), `hits`, `decision`, `dest_hosts`, `latency_us`, `actor`, `gap` |
+| `hash` | hex64 | SHA-256 over length-prefixed `"aiaiowe.evidence.v0"`, `seq`, `time`, `prev_hash`, `salt`, `body` |
+
+`aiaiowe-sensor verify-evidence FILE` checks every link. Editing, deleting or reordering a record breaks the chain. Removing records from the end is not detected by the chain alone; hourly Merkle anchoring (evidence vault v0) closes that gap.
+
+## 2. Egress event (leaves the boundary)
+
+Machine-readable contract: [`schema/egress-event.v0.json`](../schema/egress-event.v0.json) (JSON Schema 2020-12, `additionalProperties: false`).
+
+| Field | Type | Why it is safe to send |
+| :- | :- | :- |
+| `schema_version` | const | |
+| `event_id` | UUIDv4 | Random, not derived from content |
+| `tenant_id`, `sensor_id` | opaque id | Assigned at `init` |
+| `sensor_version` | semver | Ties events to a published build |
+| `time` | UTC, whole seconds | Sub-second timing dropped |
+| `kind` | enum | `tool_call`, `prompt`, `coverage_gap`, `sensor_start` |
+| `hook_event` | enum | `PreToolUse`, `UserPromptSubmit` |
+| `tool_name` | enum | Published Claude Code tool names only. MCP tools become `mcp`; anything else becomes `other` |
+| `tool_class` | enum | `shell`, `web_fetch`, `web_search`, `mcp`, `file_read`, `file_write`, `agent`, `other` |
+| `mcp_server_hmac` | hex64 | Keyed hash of the MCP server name |
+| `permission_mode` | enum | Claude Code permission mode |
+| `subagent` | bool | |
+| `decision` | enum | `none` (no opinion), `ask`, `deny`, `block` |
+| `rule_ids` | enum list, ≤16 | Published rule IDs only |
+| `risk_score` | 0–100 | Highest severity of the rules that matched |
+| `input_size_bucket` | 0–40 | `ceil(log2(bytes))`: exact sizes not sent |
+| `dest_host_hmacs` | hex64 list, ≤16 | Keyed hashes of network destinations |
+| `session_hmac`, `actor_hmac` | hex64 | Keyed hashes of session ID and local user |
+| `prompt_blocking` | bool | Whether the org has opted in |
+| `latency_us` | int | Decision latency, for the p99 SLO |
+| `gap_seconds` | int | Coverage-gap length |
+| `evidence_hash` | hex64 | Links a finding to its sealed local record |
+
+### Why keyed hashes
+
+Plain SHA-256 of a hostname or user name can be reversed by hashing a dictionary of likely values. Every identifier is HMAC-SHA256 under a 256-bit key that `init` generates on the customer's machine and that never leaves it. AIAIOWE can count distinct hosts and spot a new one per tenant; it cannot learn which host. Cross-tenant matching (the threat network, Phase 3) will use an oblivious PRF, not these hashes.
+
+### How the contract is enforced
+
+1. **Type:** `features.Event` has no free-text field. Every string field carries a validator tag.
+2. **Runtime:** `Event.Validate()` runs on every record. A failing record is dropped and counted (`egress_drops`), never sent.
+3. **CI:** `TestEgressFieldsAllValidated` fails if a field is added without a validator. `TestNoContentLeaks` pushes canary secrets, hostnames, paths and prompts through the real rules engine and extractor and fails if any canary reaches the wire. `TestPublishedSchemaMatchesCode` fails if the JSON Schema and the Go type drift apart.
+
+## 3. SIEM export
+
+* **CEF over syslog:** RFC 5424 framing; UDP, TCP or TLS (RFC 6587 octet counting on streams). Facility `local4`. `signatureId` is the highest-severity rule ID. Extension keys: `rt`, `act`, `externalId`, `cs1` rule IDs, `cs2` tool, `cs3` tool class, `cs4` session HMAC, `cs5` evidence hash, `cn1` risk score, `cn2` latency, `cn3` gap seconds, `msg` static rule text. `dhost` and `suser` only with `include_local_context`.
+* **OCSF JSON:** Detection Finding, `class_uid` 2004, `type_uid` 200401, OCSF 1.3. `severity_id` from risk score (≥80 critical, ≥60 high, ≥40 medium, ≥20 low). `action_id` 1 allowed, 2 denied, 99 escalated. The full egress record sits in `unmapped`.
+* **Webhook:** OCSF JSON over HTTPS. Header `X-AIAIOWE-Signature: sha256=HEX(HMAC-SHA256(secret, timestamp + "." + body))`, `X-AIAIOWE-Timestamp` in Unix seconds. Receivers should reject timestamps older than 5 minutes.
+
+By default only findings (a rule matched), coverage gaps and sensor starts are exported. `export_all` sends every event.
+
+## Change control
+
+A change to the egress contract is a breaking change to a public promise. It needs a new `schema_version`, a changelog entry, and an update to the JSON Schema, this document and `Validate()` in the same commit. CI enforces the last three.

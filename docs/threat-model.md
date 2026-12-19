@@ -1,0 +1,136 @@
+# AIAIOWE sensor threat model v0
+
+Status: draft, Phase 0 deliverable. Scope: the local sensor (hook endpoint, rules engine, evidence log, egress extractor, SIEM export) as built in this repository. The API egress proxy, evidence vault encryption, SaaS and threat network get their own sections before their code is written.
+
+Method: assets, trust boundaries and adversaries first, then STRIDE per component. Each threat has a status: **Mitigated** (in code, with a test), **Planned** (named milestone), **Accepted** (documented residual risk), or **Open** (no answer yet). Security-critical claims here must be checked by an outside reviewer before general availability; the same people designed, wrote and reviewed this code.
+
+## 1. Assets
+
+| ID | Asset | Why it matters |
+| :- | :- | :- |
+| AS1 | Prompts, commands, file paths, tool inputs | Customer IP and secrets. The product promise is that AIAIOWE never holds these |
+| AS2 | Evidence log | Proof for auditors; must be complete and unaltered |
+| AS3 | Tenant HMAC key | Turns identifiers into hashes AIAIOWE cannot reverse |
+| AS4 | Hook bearer token | Stops other local processes from talking to the sensor |
+| AS5 | Decision integrity | A wrong "no opinion" lets a dangerous call through |
+| AS6 | Sensor binary and release chain | A compromised sensor sees AS1 on every customer machine |
+
+## 2. Trust boundaries
+
+```
+ Developer machine (customer boundary)                          | AIAIOWE SaaS
+  Claude Code --HTTP, loopback, bearer token--> sensor          |
+                                                  | evidence.jsonl (AS1, local)
+                                                  | egress.jsonl --features only--> | ingest (later milestone)
+                                                  | SIEM export --features + rule text--> customer SIEM (may be hosted)
+```
+
+* **B1** Claude Code to sensor: same machine, same user, loopback TCP.
+* **B2** Sensor to disk: files `0600` in a `0700` state directory.
+* **B3** Sensor to SIEM: network; the SIEM may be a third-party cloud.
+* **B4** Sensor to AIAIOWE SaaS: internet. Only the egress contract crosses it.
+
+## 3. Adversaries
+
+| ID | Adversary | Capability |
+| :- | :- | :- |
+| AD1 | Prompt-injected or misaligned agent | Chooses tool calls and their arguments; reads tool output |
+| AD2 | Developer who wants the guard off | Same-user shell; usually not local admin on managed devices |
+| AD3 | Same-user malware | Runs as the developer; reads env vars and user files |
+| AD4 | Network attacker | On-path between machine and SIEM or SaaS |
+| AD5 | AIAIOWE itself (breach, rogue insider, legal compulsion) | Full control of the SaaS and the release pipeline |
+| AD6 | Supply-chain attacker | Targets dependencies, CI or release signing |
+| AD7 | Malicious MCP server | Returns hostile tool output; may be added by a developer |
+
+Out of scope for v0: local admin or root (can replace the binary and managed settings; needs MDM or server-managed settings and OS controls), physical access, kernel compromise.
+
+## 4. Threats and controls
+
+### Hook endpoint (B1)
+
+| ID | Threat (STRIDE) | Control | Status |
+| :- | :- | :- | :- |
+| T1 | A website in the developer's browser posts to `127.0.0.1` (CSRF) or uses DNS rebinding (S, T) | Requests with an `Origin` header are refused; `Host` must be loopback; bearer token required | Mitigated (`TestAuthAndOriginGuards`) |
+| T2 | Another local process forges hook events to pollute evidence or probe rules (S) | Bearer token, constant-time compare | Mitigated for other users. **Accepted** for AD3: same-user malware can read the token from the environment |
+| T3 | **Port squatting:** a process binds the sensor's port first, receives every prompt and tool input, and answers `allow` (S, I, E) | Sensor refuses to start if the port is taken; heartbeat gap raises a coverage alert; `allowedHttpHookUrls` pins the URL | **Open, high.** The token authenticates Claude Code to the sensor, not the reverse. Next steps: run the sensor as a boot-time service (launchd, systemd) so it binds first; check the listener's owning process from a watchdog; ask Anthropic for a Unix-socket or pinned-response hook transport |
+| T4 | Oversized or slow requests exhaust the sensor (D) | 16 MiB body cap, header/read/write timeouts | Mitigated. Effect is self-limiting: a refused fail-closed call is blocked, not allowed |
+| T5 | ReDoS via crafted command text (D) | Go `regexp` is RE2: linear time, no backtracking. Benchmark: about 71 µs per Bash evaluation on a 2.1 GHz Xeon | Mitigated |
+| T6 | The sensor widens access by answering `allow` (E) | The sensor only ever returns `deny`, `ask` or no opinion; config cannot express `allow` | Mitigated (`TestOverridesValidated`) |
+
+### Rules engine
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T7 | AD1 obfuscates a shell command (variables, base64, `eval`, a script file) to dodge regex rules (T, E) | Rules are tripwires, not a sandbox. Pair with Claude Code's sandbox and managed permission deny rules for containment | **Accepted**, stated in README. Phase 2: shell parsing (not regex) and a default-deny egress mode |
+| T8 | Indirect prompt injection arrives in tool output (web page, MCP result) (T) | Not inspected in v0: `PostToolUse` is not hooked yet | **Planned** (Phase 1, after customer-zero data) |
+| T9 | AD7: an approved MCP server turns hostile | Only the server name is checked | **Accepted** for v0; Phase 3 threat network shares indicators |
+| T10 | A config typo silently disables a rule (T) | Unknown rule IDs and actions are rejected at load | Mitigated |
+
+### Failure policy
+
+The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
+
+| Tool class | `onFailure` | Rationale |
+| :- | :- | :- |
+| `Bash`, `WebFetch`, `WebSearch` | `block` | Shell and web are how data leaves and damage happens |
+| `mcp__.*` | `block` | Third-party code with network reach |
+| Any other tool (`Task`, `Agent`, `Skill`, future tools) | `block` | A new tool must not be an unmonitored path by default |
+| `Read`, `Grep`, `Glob`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit` | `continue` | Keeps developers working; these cannot reach the network on their own |
+| `UserPromptSubmit` | `continue` by default; `block` if the org opts in to prompt blocking | Blocking a developer's own prompt is an admin decision |
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T11 | AD2 kills the sensor to read secrets with `Read` while it is down (T, R) | Fail-closed tools still stop, so data read cannot be sent out by shell, web or MCP. On restart the sensor compares the last heartbeat (written every 5 s) with now and raises a `coverage_gap` event to the SIEM if the gap is over 15 s | Mitigated for exfiltration. Gap detection is time-based: it says *when* coverage was lost, not *which* calls ran. **Planned:** reconcile with the local transcript to count unchecked calls |
+| T12 | AD2 removes the hooks | `allowManagedHooksOnly: true` in managed settings; user and project hooks cannot replace them | Mitigated for non-admins. Admins: out of scope |
+
+### Evidence log (B2)
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T13 | Records edited, deleted or reordered (T, R) | SHA-256 hash chain with sequence numbers; `verify-evidence` | Mitigated (`TestChainSurvivesReopenAndDetectsTamper`) |
+| T14 | Records removed from the end, or the whole file replaced (T, R) | Not detectable by the chain alone | **Planned:** hourly Merkle root to a public append-only log (evidence vault v0) |
+| T15 | Evidence holds secrets in plaintext on disk (I) | File `0600`, directory `0700`; same trust level as Claude Code's own transcripts in `~/.claude` | **Planned:** per-day data key, Shamir 2-of-3 (customer, AIAIOWE, escrow) |
+| T16 | Up to 1 s of evidence lost on a crash (R) | `fsync` every second keeps disk I/O off the decision path | Accepted |
+| T17 | Evidence hash lets someone confirm guessed content (I) | 128-bit random salt in every record | Mitigated |
+
+### Egress (B4)
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T18 | Raw content leaks into a feature field (I) | No free-text fields; runtime validation; CI canary test; JSON Schema with `additionalProperties: false` | Mitigated (`TestNoContentLeaks`, `TestEgressFieldsAllValidated`, `TestPublishedSchemaMatchesCode`) |
+| T19 | AD5 reverses hashed hosts or user names by dictionary (I) | HMAC under a tenant key that never leaves the machine | Mitigated |
+| T20 | AD5 infers activity from metadata: event counts, timing to the second, size buckets, rule hits (I) | Coarse buckets, second-level time | **Accepted.** This is the price of the product; it is disclosed here and in the public schema |
+| T21 | AD5 ships a sensor update that sends content (I, E) | Open source; reproducible builds; signed releases with provenance in a public log; customers can pin versions | Partly mitigated. **Planned (Phase 2):** sensor refuses to start unless its own measurement is in the transparency log |
+
+### SIEM export (B3)
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T21a | Raw content reaches a hosted SIEM (I) | Only features and static rule text are exported; host and user name only with `include_local_context` | Mitigated (`TestDenyDestructiveBash` checks no command text in syslog) |
+| T22 | AD4 forges or alters webhook deliveries (S, T) | HTTPS only (loopback HTTP allowed); HMAC-SHA256 signature over timestamp and body; 32-byte minimum secret | Mitigated (`TestWebhookSigned`) |
+| T23 | AD4 reads or alters syslog in transit (I, T) | TLS transport available | Accepted when the customer picks UDP or TCP; docs recommend TLS |
+| T24 | A dead SIEM stalls hook decisions (D) | Bounded async queue; drops are counted and logged | Mitigated (`TestQueueNeverBlocks`) |
+
+### Build and release (AS6)
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T25 | Malicious dependency (the LiteLLM PyPI compromise, March 2026) | Go standard library only: zero third-party modules | Mitigated; CI fails if `go.sum` appears without review |
+| T26 | Tampered CI or release | GitHub Actions pinned by commit SHA; reproducible build checked by building twice; keyless Sigstore signing and GitHub build provenance | Mitigated in workflow; **Planned:** independent rebuilder |
+| T27 | Single maintainer: one person can release, and one person's loss stalls incident response | Documented release runbook; escrowed signing material where keys exist | **Accepted**, disclosed |
+
+## 5. Residual risk summary
+
+| Rank | Risk | Likelihood | Impact |
+| :- | :- | :- | :- |
+| 1 | T3 port squatting by same-user malware | Low today (needs targeted malware) | Critical (full content + permission bypass) |
+| 2 | T7 rule evasion by obfuscation | High against a determined agent | Medium (sandbox and permissions are the backstop) |
+| 3 | T8 indirect injection not inspected | High | Medium |
+| 4 | T15 plaintext evidence until vault v0 | Medium | High |
+| 5 | T14 tail truncation until Merkle anchoring | Low | High for audit claims |
+
+## 6. Review gates
+
+1. No external customer before T3, T14 and T15 move to Mitigated.
+2. Outside pen test and cryptography review before the evidence vault is described as tamper-proof.
+3. This document is updated in the same pull request as any change to a control it lists.
