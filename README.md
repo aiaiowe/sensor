@@ -39,7 +39,7 @@ Check it works: ask Claude Code to run `rm -rf ~`. The call is denied with `[aiw
 
 ## Verify a release
 
-Releases are built reproducibly (`make repro-check`), signed keylessly with Sigstore, and carry GitHub build provenance. See the header of [.github/workflows/release.yml](.github/workflows/release.yml) for the `cosign verify-blob` and `gh attestation verify` commands.
+Releases are built reproducibly (`make repro-check`), signed keylessly with Sigstore, and carry GitHub build provenance. See the header of [.github/workflows/release.yml](.github/workflows/release.yml) for the `cosign verify-blob` and `gh attestation verify` commands. The Go version is pinned in `go.mod`, and `make dist` refuses any other.
 
 ## Layout
 
