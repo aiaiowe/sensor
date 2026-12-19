@@ -74,11 +74,16 @@ func (v *verifier) checkSignature(id string, keys []signer) error {
 	if c.badSignature != "" {
 		return errors.New(c.badSignature)
 	}
+	return v.gitVerify("verify-commit", id, keys)
+}
+
+// gitVerify runs verify-commit or verify-tag on id, accepting only keys.
+func (v *verifier) gitVerify(command, id string, keys []signer) error {
 	file := filepath.Join(v.tmp, "signers")
 	if err := os.WriteFile(file, signersFile(keys), 0o600); err != nil {
 		return err
 	}
-	_, err = run(v.tmp,
+	_, err := run(v.tmp,
 		"--no-pager", "--git-dir="+v.gitDir,
 		"-c", "core.commitGraph=false",
 		"-c", "advice.graftFileDeprecated=false", // GIT_GRAFT_FILE triggers the hint
@@ -86,7 +91,7 @@ func (v *verifier) checkSignature(id string, keys []signer) error {
 		"-c", "gpg.ssh.allowedSignersFile="+file,
 		"-c", "gpg.openpgp.program="+os.DevNull,
 		"-c", "gpg.x509.program="+os.DevNull,
-		"verify-commit", id)
+		command, id)
 	if err != nil {
 		return fmt.Errorf("signature is not valid or not from a trusted key (%w)", err)
 	}

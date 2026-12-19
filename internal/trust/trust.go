@@ -34,52 +34,81 @@ type signers struct {
 // Verify checks the history from genesis (exclusive) to head and returns the
 // number of commits verified.
 func Verify(repo, genesis, head string) (int, error) {
-	format, err := targetGit(repo, "rev-parse", "--show-object-format")
+	v, headID, err := open(repo, head)
 	if err != nil {
 		return 0, err
+	}
+	defer v.close()
+	if genesis, err = v.fullID("-genesis", genesis); err != nil {
+		return 0, err
+	}
+	return v.walk(genesis, headID)
+}
+
+// fullID checks that id is complete, so that it names exactly one object.
+func (v *verifier) fullID(name, id string) (string, error) {
+	id = strings.ToLower(id)
+	if !v.objects.algo.isID(id) {
+		return "", fmt.Errorf("%s must be a full %d-character hex commit ID", name, v.objects.algo.hexLen)
+	}
+	return id, nil
+}
+
+func (v *verifier) close() {
+	if v.objects != nil {
+		v.objects.close()
+	}
+	os.RemoveAll(v.tmp)
+}
+
+// open resolves head in repo, then sets up the private repository that
+// everything else runs in. The caller must close the verifier.
+func open(repo, head string) (_ *verifier, headID string, err error) {
+	format, err := targetGit(repo, "rev-parse", "--show-object-format")
+	if err != nil {
+		return nil, "", err
 	}
 	algo, ok := algorithms[format]
 	if !ok {
-		return 0, fmt.Errorf("unsupported object format %q", format)
-	}
-	genesis = strings.ToLower(genesis)
-	if !algo.isID(genesis) {
-		return 0, fmt.Errorf("-genesis must be a full %d-character hex commit ID", algo.hexLen)
+		return nil, "", fmt.Errorf("unsupported object format %q", format)
 	}
 	shallow, err := targetGit(repo, "rev-parse", "--is-shallow-repository")
 	if err != nil {
-		return 0, err
+		return nil, "", err
 	}
 	if shallow != "false" {
-		return 0, errors.New("repository is shallow: full history is required")
+		return nil, "", errors.New("repository is shallow: full history is required")
 	}
 	common, err := targetGit(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return 0, err
+		return nil, "", err
 	}
 	if head == "" || strings.HasPrefix(head, "-") {
-		return 0, fmt.Errorf("invalid head ref %q", head)
+		return nil, "", fmt.Errorf("invalid head ref %q", head)
 	}
-	headID, err := targetGit(repo, "rev-parse", "--verify", head)
+	headID, err = targetGit(repo, "rev-parse", "--verify", head)
 	if err != nil {
-		return 0, fmt.Errorf("resolve %q: %w", head, err)
+		return nil, "", fmt.Errorf("resolve %q: %w", head, err)
 	}
 
 	tmp, err := os.MkdirTemp("", "trustcheck-")
 	if err != nil {
-		return 0, err
+		return nil, "", err
 	}
-	defer os.RemoveAll(tmp)
 	v := &verifier{tmp: tmp, gitDir: filepath.Join(tmp, "repo.git"), commits: map[string]*commit{}}
-	if err := v.initRepo(format, filepath.Join(common, "objects")); err != nil {
-		return 0, err
+	defer func() {
+		if err != nil {
+			v.close()
+		}
+	}()
+	if err = v.initRepo(format, filepath.Join(common, "objects")); err != nil {
+		return nil, "", err
 	}
 	v.objects, err = v.startObjectReader(algo)
 	if err != nil {
-		return 0, err
+		return nil, "", err
 	}
-	defer v.objects.close()
-	return v.walk(genesis, headID)
+	return v, headID, nil
 }
 
 func (v *verifier) walk(genesis, head string) (int, error) {
@@ -191,7 +220,7 @@ func (v *verifier) signersAt(id string) (signers, error) {
 		return s, err
 	}
 	for _, name := range []string{allowedFile, agentFile} {
-		data, found, err := v.objects.trustFile(c.tree, name)
+		data, found, err := v.objects.file(c.tree, "trust", name)
 		if err != nil {
 			return s, fmt.Errorf("trust/%s: %w", name, err)
 		}

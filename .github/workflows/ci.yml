@@ -23,6 +23,27 @@ jobs:
           cache: false
       - name: verify signed history since genesis
         run: go run ./cmd/trustcheck -repo . -genesis 6deded2f817e5968850f54907b37c6732c8414a16671069a221f1adcc998be45
+  # trust/ must match a signed version of the keys in aiaiowe/trust. Update the
+  # tag, the commit and trust/ together. keys-current.yml looks for newer ones.
+  trusted-keys:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: clone the trust repository
+        run: git clone --quiet https://github.com/aiaiowe/trust.git "$RUNNER_TEMP/trust"
+      - name: compare trust/ with the pinned version of the keys
+        run: |
+          go run ./cmd/keyscheck -repo . -registry "$RUNNER_TEMP/trust" \
+            -registry-genesis 7fd191bd8a3c237c9c1ef05b58317c47cda513bc72194501506ada07f676d78a \
+            -tag keys-v1 \
+            -registry-commit 7fd191bd8a3c237c9c1ef05b58317c47cda513bc72194501506ada07f676d78a
   test:
     runs-on: ubuntu-24.04
     steps:

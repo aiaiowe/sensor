@@ -188,14 +188,14 @@ func parseCommit(algo algorithm, data []byte) (*commit, error) {
 	return c, nil
 }
 
-// trustFile returns the content of trust/<name> in tree, if present.
-func (r *objectReader) trustFile(tree, name string) ([]byte, bool, error) {
-	dir, mode, err := r.treeEntry(tree, "trust")
+// file returns the content of <dirName>/<name> in tree, if present.
+func (r *objectReader) file(tree, dirName, name string) ([]byte, bool, error) {
+	dir, mode, err := r.treeEntry(tree, dirName)
 	if err != nil || mode == "" {
 		return nil, false, err
 	}
 	if mode != "40000" {
-		return nil, false, errors.New("trust is not a directory")
+		return nil, false, fmt.Errorf("%s is not a directory", dirName)
 	}
 	blob, mode, err := r.treeEntry(dir, name)
 	if err != nil || mode == "" {

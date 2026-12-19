@@ -1,0 +1,29 @@
+# Fails when aiaiowe/trust has published a newer version of the keys than the
+# one in trust/, for example after a key is revoked.
+name: keys-current
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  keys-current:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: clone the trust repository
+        run: git clone --quiet https://github.com/aiaiowe/trust.git "$RUNNER_TEMP/trust"
+      - name: compare trust/ with the newest version of the keys
+        run: |
+          tag="$(git -C "$RUNNER_TEMP/trust" tag --list 'keys-v*' --sort=-version:refname | head -n 1)"
+          go run ./cmd/keyscheck -repo . -registry "$RUNNER_TEMP/trust" \
+            -registry-genesis 7fd191bd8a3c237c9c1ef05b58317c47cda513bc72194501506ada07f676d78a \
+            -tag "$tag"
