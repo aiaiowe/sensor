@@ -1,0 +1,2 @@
+# Keys that sign agent commits. They can never accept work onto main.
+devloop-machine-1 namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN2lVCLE9BKjFr5SMnHE1yzjz+KatQTfpp69bQbj7UXV
