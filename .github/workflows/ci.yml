@@ -6,6 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
+  # Only for pushes to main: on a pull request GitHub checks out its own
+  # unsigned test merge, which this must reject. This job reports a bad push;
+  # it cannot undo one.
+  signed-history:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: verify signed history since genesis
+        run: go run ./cmd/trustcheck -repo . -genesis 6deded2f817e5968850f54907b37c6732c8414a16671069a221f1adcc998be45
   test:
     runs-on: ubuntu-24.04
     steps:
