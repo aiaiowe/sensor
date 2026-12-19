@@ -118,6 +118,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T25 | Malicious dependency (the LiteLLM PyPI compromise, March 2026) | Go standard library only: zero third-party modules | Mitigated; CI fails if `go.sum` appears without review |
 | T26 | Tampered CI or release | GitHub Actions pinned by commit SHA; reproducible build checked by building twice; keyless Sigstore signing and GitHub build provenance | Mitigated in workflow; **Planned:** independent rebuilder |
 | T27 | Single maintainer: one person can release, and one person's loss stalls incident response | Documented release runbook; escrowed signing material where keys exist | **Accepted**, disclosed |
+| T28 | Unauthorised commits to `main`: a compromised GitHub account or GitHub itself adds or rewrites history (S, T) | `cmd/trustcheck` verifies SSH signatures along `main` from a pinned genesis commit, against keys the history already trusted; agent keys cannot accept work onto `main` ([trust.md](trust.md)). A stolen trusted key still passes | Partly mitigated: the genesis commit is pinned and anyone can run the check. **Planned:** run it in CI and before every release |
 
 ## 5. Residual risk summary
 

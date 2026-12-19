@@ -46,6 +46,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `managed-settings`, `verify-evidence` |
+| `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
 | `internal/rules` | Rules engine and rule registry |
 | `internal/features` | Egress extractor and contract tests |
 | `internal/server` | Loopback hook endpoint |
