@@ -10,6 +10,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Fails safely, split by risk.** If the sensor is down, shell, web, MCP and unknown tools are blocked; read and edit tools carry on, and the gap is raised to your SIEM when the sensor returns. Prompt blocking is off unless an admin turns it on.
 * **Keeps evidence locally.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it).
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
+* **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
 * **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
 
 ## What it does not do
@@ -45,16 +46,17 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 | Path | What |
 | :- | :- |
-| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `managed-settings`, `verify-evidence` |
+| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `managed-settings`, `verify-evidence`, `verify-intel` |
 | `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
 | `internal/rules` | Rules engine and rule registry |
+| `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |
 | `internal/features` | Egress extractor and contract tests |
 | `internal/server` | Loopback hook endpoint |
 | `internal/policy` | Managed settings generator (failure policy) |
 | `internal/store` | Hash-chained evidence log |
 | `internal/siem` | CEF/syslog, OCSF, webhook export |
 | `schema/` | Published egress JSON Schema |
-| `docs/` | Data schema, threat model |
+| `docs/` | Data schema, threat model, intel feed |
 
 ## Licence
 

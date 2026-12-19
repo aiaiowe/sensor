@@ -1,4 +1,4 @@
-# AIAIOWE data schema v0
+# AIAIOWE data schema
 
 Status: draft, Phase 0 deliverable. Owner: AIAIOWE. Last reviewed: 2026-12-19.
 
@@ -27,7 +27,7 @@ One JSON object per line, append-only, file mode `0600`.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v0.json`](../schema/egress-event.v0.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v1.json`](../schema/egress-event.v1.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -75,3 +75,10 @@ By default only findings (a rule matched), coverage gaps and sensor starts are e
 ## Change control
 
 A change to the egress contract is a breaking change to a public promise. It needs a new `schema_version`, a changelog entry, and an update to the JSON Schema, this document and `Validate()` in the same commit. CI enforces the last three.
+
+## Changelog
+
+| Version | Date | Change |
+| :- | :- | :- |
+| `aiaiowe.egress.v1` | 2026-12-19 | Two rule IDs added to `rule_ids`: `aiw.intel.dest` and `aiw.intel.package` (threat-intel feed matches, see [intel.md](intel.md)). No new fields. The indicator IDs behind a match stay in local evidence. |
+| `aiaiowe.egress.v0` | 2026-12-19 | First published contract. Kept at [`schema/egress-event.v0.json`](../schema/egress-event.v0.json). |

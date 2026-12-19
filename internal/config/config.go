@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 
+	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
 )
@@ -41,6 +42,19 @@ type Config struct {
 
 	Rules rules.Config `json:"rules"`
 	SIEM  siem.Config  `json:"siem"`
+	Intel Intel        `json:"intel"`
+}
+
+// Intel configures the threat-intelligence feed (docs/intel.md).
+type Intel struct {
+	// Dir holds the verified feed and the rollback state. Empty turns
+	// intel matching off.
+	Dir string `json:"dir"`
+	// URL is where the signed feed is published. Empty means the feed is
+	// placed in Dir by other means (offline install, a local mirror).
+	URL string `json:"url"`
+	// RefreshMinutes is the pull interval. Default 15.
+	RefreshMinutes int `json:"refresh_minutes"`
 }
 
 var reID = regexp.MustCompile(`^[a-z]{1,3}_[a-z0-9]{16,32}$`)
@@ -87,6 +101,17 @@ func (c *Config) Validate() error {
 	}
 	if _, err := rules.New(c.Rules); err != nil {
 		return err
+	}
+	if c.Intel.URL != "" {
+		if c.Intel.Dir == "" {
+			return fmt.Errorf("config: intel.url needs intel.dir")
+		}
+		if err := intel.CheckURL(c.Intel.URL); err != nil {
+			return fmt.Errorf("config: %w", err)
+		}
+	}
+	if c.Intel.RefreshMinutes < 0 || c.Intel.RefreshMinutes > 24*60 {
+		return fmt.Errorf("config: intel.refresh_minutes must be 0 (default 15) to 1440")
 	}
 	return nil
 }
