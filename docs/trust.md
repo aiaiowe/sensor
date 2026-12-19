@@ -21,6 +21,10 @@ This repository uses SHA-256 object IDs, so a genesis ID is 64 hex characters.
 
 An agent key can sign work on a branch but can never accept it onto `main`. A change to either file takes effect for later commits only, so no commit can authorise itself. To revoke a key, remove its line. The only signer option allowed is `namespaces`: `valid-before`, `valid-after` and `cert-authority` are rejected, because commit times are chosen by the committer.
 
+## Where it runs
+
+CI runs it on every push to `main`. The release workflow runs it on the tagged commit, and also requires an annotated tag signed by a key in `trust/allowed_signers`. Someone who can rewrite `main` can remove both, so run it yourself from a copy you trust.
+
 ## What a pass proves
 
 Every commit after genesis on the first-parent chain up to the head was signed with an SSH key that the history already trusted for `main`, and every commit merged in was signed with a key trusted for branches. Each object read matches its ID.

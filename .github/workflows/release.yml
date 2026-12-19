@@ -23,10 +23,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
+      - name: verify signed history since genesis
+        run: go run ./cmd/trustcheck -repo . -genesis 6deded2f817e5968850f54907b37c6732c8414a16671069a221f1adcc998be45
+      - name: verify the tag is signed by a key trusted for main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # checkout can leave a lightweight tag; fetch the real tag object
+          gh auth setup-git
+          git fetch --no-tags --force origin "+refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
+          # the signed name must match, or an old tag could be pushed under a new one
+          test "$(git cat-file tag "refs/tags/$GITHUB_REF_NAME" | sed -n '/^$/q;s/^tag //p')" = "$GITHUB_REF_NAME"
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$(git rev-parse HEAD)"
+          git -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$PWD/trust/allowed_signers" \
+            verify-tag "refs/tags/$GITHUB_REF_NAME"
       - run: make deps-check test
       - name: build (reproducible)
         run: make dist VERSION="${GITHUB_REF_NAME#v}"
