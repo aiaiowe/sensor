@@ -96,12 +96,14 @@ as_user "$run" bash -c 'true --token=E2ESECRET123 sk-ant-e2eSECRETabcdef'
 sleep 3   # export is asynchronous
 echo "kprobe events exported:"
 jq -c 'select(.process_kprobe) | .process_kprobe | {policy: .policy_name, fn: .function_name, action, args}' "$log" | cut -c1-300
-ev() { jq -c "select(.process_kprobe.policy_name == \"$1\") | .process_kprobe" "$log"; }
-ev aiaiowe-agent-secrets | grep -q '"/[^"]*/.ssh/id_ed25519"' && pass "secrets event exported" || bad "no secrets event"
-ev aiaiowe-sensor-port | grep -q '47811' && pass "port event exported" || bad "no port event"
-ev aiaiowe-agent-kernel | grep -q 'sys_bpf\|__x64_sys_bpf\|__arm64_sys_bpf' && pass "bpf event exported" || bad "no bpf event"
-ev aiaiowe-agent-tamper | grep -q '/.bashrc' && pass "tamper event exported" || bad "no tamper event"
-ev aiaiowe-agent-connect | grep -q '1.1.1.1' && pass "connect event exported" || bad "no connect event"
+# Not grep -q: it exits at the first match, jq dies of SIGPIPE and pipefail
+# turns a found event into a failure.
+ev() { jq -c "select(.process_kprobe.policy_name == \"$1\") | .process_kprobe" "$log" | grep -c -- "$2" >/dev/null; }
+ev aiaiowe-agent-secrets '"/[^"]*/.ssh/id_ed25519"' && pass "secrets event exported" || bad "no secrets event"
+ev aiaiowe-sensor-port '47811' && pass "port event exported" || bad "no port event"
+ev aiaiowe-agent-kernel 'sys_bpf\|__x64_sys_bpf\|__arm64_sys_bpf' && pass "bpf event exported" || bad "no bpf event"
+ev aiaiowe-agent-tamper '/.bashrc' && pass "tamper event exported" || bad "no tamper event"
+ev aiaiowe-agent-connect '1.1.1.1' && pass "connect event exported" || bad "no connect event"
 
 # 5. Export scope: agent processes yes, the rest of the host no.
 jq -r 'select(.process_exec) | .process_exec.parent.binary + " -> " + .process_exec.process.binary' "$log" | sort | uniq -c
