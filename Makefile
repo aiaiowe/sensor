@@ -19,6 +19,7 @@ test:
 
 build:
 	go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' -o bin/aiaiowe-sensor ./cmd/aiaiowe-sensor
+	go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' -o bin/aiaiowe-run ./cmd/aiaiowe-run
 
 # Releases must be built with exactly the Go version on go.mod's go line.
 toolchain-check:
@@ -32,7 +33,11 @@ dist: toolchain-check
 	  GOOS=$$os GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
 	    -o dist/aiaiowe-sensor_$(VERSION)_$${os}_$${arch}$$ext ./cmd/aiaiowe-sensor || exit 1; \
 	done
-	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* > SHA256SUMS
+	for arch in amd64 arm64; do \
+	  GOOS=linux GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
+	    -o dist/aiaiowe-run_$(VERSION)_linux_$$arch ./cmd/aiaiowe-run || exit 1; \
+	done
+	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* aiaiowe-run_$(VERSION)_* > SHA256SUMS
 
 # Builds twice from separate copies with separate build caches, then
 # compares hashes. REPRO_TMP must be a fresh, dedicated directory.

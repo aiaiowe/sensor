@@ -1,0 +1,37 @@
+# Every non-loopback connection an agent process makes, IPv4 and IPv6, TCP and
+# UDP. Report only: the sensor compares each destination with the WebFetch and
+# Bash hook records and the egress allow-list, and raises the connections no
+# hook accounted for (a shell that resolved its own host, a tool that phones
+# home, an encoded curl the regex rules missed).
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "aiaiowe-agent-connect"
+spec:
+  kprobes:
+  - call: "security_socket_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "socket"
+    - index: 1
+      type: "sockaddr"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchArgs:
+      - index: 1
+        operator: "Family"
+        values:
+        - "AF_INET"
+        - "AF_INET6"
+      - index: 1
+        operator: "NotSAddr"
+        values:
+        - "127.0.0.0/8"
+        - "::1/128"
+      matchActions:
+      - action: Post

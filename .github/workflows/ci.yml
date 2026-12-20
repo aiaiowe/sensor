@@ -64,3 +64,30 @@ jobs:
         run: go test -race -count=1 ./...
       - name: reproducible build check
         run: make repro-check VERSION=0.0.0-ci REPRO_TMP=${{ runner.temp }}/repro
+  # Loads the Tetragon policies into a real kernel and checks that they refuse
+  # and report what docs/ebpf.md says. GitHub's Ubuntu runners have BTF,
+  # kprobes and passwordless sudo; the runner is thrown away afterwards.
+  tetragon-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build sensor and launcher
+        run: make build
+      - name: install Tetragon with the AIAIOWE policies
+        run: sudo deploy/tetragon/install.sh bin
+      - name: end-to-end policy test
+        run: sudo deploy/tetragon/e2e.sh "$USER"
+      - name: Tetragon logs
+        if: failure()
+        run: |
+          uname -r
+          sudo tetra tracingpolicy list || true
+          sudo journalctl -u tetragon --no-pager | tail -80
+          sudo tail -40 /var/log/tetragon/tetragon.log

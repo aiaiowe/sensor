@@ -1,0 +1,87 @@
+# Agent processes may not load kernel code or read other processes' memory.
+#
+# No coding task needs bpf(2) or module loading from inside the agent's tree,
+# and either would let it blind this very layer. ptrace is reported, not
+# refused: debuggers and strace are ordinary development tools.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "aiaiowe-agent-kernel"
+spec:
+  options:
+  - name: "policy-mode"
+    value: "monitor"
+  kprobes:
+  - call: "sys_bpf"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchActions:
+      - action: Override
+        argError: -1   # EPERM
+      - action: Post
+  - call: "sys_finit_module"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchActions:
+      - action: Override
+        argError: -1
+      - action: Post
+  - call: "sys_init_module"
+    syscall: true
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchActions:
+      - action: Override
+        argError: -1
+      - action: Post
+  - call: "sys_ptrace"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+      label: "request"
+    - index: 1
+      type: "int"
+      label: "pid"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchActions:
+      - action: Post
+  - call: "sys_process_vm_readv"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+      label: "pid"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchActions:
+      - action: Post

@@ -1,0 +1,49 @@
+# Writes by agent processes to files that change what the agent, or the next
+# shell, is allowed to do: the confused deputy rewriting its own orders.
+#
+# Report only. Users do ask Claude to edit .bashrc, and Claude Code writes
+# .claude/settings.local.json itself when a user picks "always allow". The
+# sensor decides which writes are expected by comparing the writer (the claude
+# binary, or a child it started) with the hook record for the same moment.
+#
+# security_file_permission runs on every read and write, so the selector is
+# narrowed to agent processes, MAY_WRITE, and one report per file per minute.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "aiaiowe-agent-tamper"
+spec:
+  kprobes:
+  - call: "security_file_permission"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    - index: 1
+      type: "int"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "/.claude/settings.json"
+        - "/.claude/settings.local.json"
+        - "/.mcp.json"
+        - "/.claude.json"
+        - "/.ssh/authorized_keys"
+        - "/.bashrc"
+        - "/.zshrc"
+        - "/.profile"
+      - index: 1
+        operator: "Mask"
+        values:
+        - "2"   # MAY_WRITE
+      matchActions:
+      - action: Post
+        rateLimit: "1m"
+        rateLimitScope: "process"
