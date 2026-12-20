@@ -85,7 +85,9 @@ It then raises what the first ledger does not account for: a `connect` to a host
 
 * Linux with BTF (`/sys/kernel/btf/vmlinux`): Ubuntu 22.04+, Debian 12+, RHEL 9+, Fedora 37+ ship it.
 * Kprobes (`CONFIG_KPROBES`), and `CONFIG_BPF_KPROBE_OVERRIDE` for refusals. Stock distribution kernels have both. Some minimal VM kernels do not (the Firecracker kernel this branch was written on has neither, so the policies were schema-checked here and run for real in CI).
+* `fmod_ret` support (kernel 5.7+ with BTF) to refuse `security_*` calls. Tetragon attaches those through single kprobes, not `kprobe_multi`, so the two refusing policies set `disable-kprobe-multi`.
 * amd64 or arm64; root to install.
+* A policy that fails to load at start-up stops the whole Tetragon daemon, not just that policy. `install.sh` waits for every policy to report enabled and fails loudly otherwise; treat a failed install as no kernel coverage.
 * macOS is not covered by this layer. The equivalent there is Apple's Endpoint Security framework, a separate piece of work.
 
 ## Limits
