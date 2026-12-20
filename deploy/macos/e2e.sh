@@ -41,7 +41,30 @@ GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go -C "$repo" build -o "$tmp/aiaiowe-run" ./cmd
 "$tmp/aiaiowe-sensor" init -dir "$tmp/s" >/dev/null || exit 1
 mkdir -p "$tmp/home/.ssh" "$tmp/bin"
 echo "not a real key" > "$tmp/home/.ssh/id_ed25519"
-cp /bin/bash "$tmp/bin/claude"   # matches the agent pattern by path (.../bin/claude)
+# The stand-in agent is a tiny Go program named claude (it matches the agent
+# pattern by path, .../bin/claude). A copy of an Apple binary will not do:
+# macOS kills copied platform binaries on start (SIGKILL, code signing).
+mkdir -p "$tmp/standin"
+cat >"$tmp/standin/main.go" <<'GO'
+package main
+
+import (
+	"os"
+	"os/exec"
+)
+
+// claude -c CMD runs CMD in a child shell, as Claude Code runs tools.
+func main() {
+	if len(os.Args) > 2 && os.Args[1] == "-c" {
+		c := exec.Command("/bin/sh", "-c", os.Args[2])
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		if c.Run() != nil {
+			os.Exit(1)
+		}
+	}
+}
+GO
+(cd "$tmp/standin" && GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -o "$tmp/bin/claude" main.go) || exit 1
 
 # 3. The reconciler, live, against eslogger. A second eslogger records the
 # raw exec and open events, only so a failure can show what eslogger sent
@@ -59,8 +82,11 @@ PATH="$tmp/bin:$PATH" HOME="$tmp/home" "$tmp/aiaiowe-run" claude -c "/bin/cat '$
 # Without the launcher: an unguarded agent.
 "$tmp/bin/claude" -c true
 sleep 3
-kill "$rec"; wait "$rec" 2>/dev/null
-kill -INT "$raw"; wait "$raw" 2>/dev/null
+# SIGTERM, not SIGINT: background jobs of a script ignore SIGINT.
+kill "$rec" "$raw"
+( sleep 10; kill -9 "$rec" "$raw" 2>/dev/null ) &
+wait "$rec" 2>/dev/null
+wait "$raw" 2>/dev/null
 grep "eslogger totals" "$tmp/kernel.log" | sed 's/^/  /'
 
 ev="$tmp/s/kernel-evidence.jsonl"

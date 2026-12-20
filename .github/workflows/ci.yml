@@ -109,6 +109,7 @@ jobs:
       - name: vet and test on darwin
         run: make test
       - name: live eslogger test
+        timeout-minutes: 5
         run: |
           rc=0
           sudo env PATH="$PATH" GOTOOLCHAIN=local deploy/macos/e2e.sh || rc=$?

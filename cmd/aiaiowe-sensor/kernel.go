@@ -279,7 +279,7 @@ func decodeStream(r io.Reader, ch chan<- []byte, log *slog.Logger) {
 // restarts it if it stops. Its output (which holds every process's
 // arguments and environment) goes only through this pipe; nothing is
 // written to disk. A stop is a coverage gap and is logged as an error. On
-// shutdown eslogger gets SIGINT, so it can write out what it holds, and the
+// shutdown eslogger gets SIGTERM, so it can write out what it holds, and the
 // returned channel closes once its output is read.
 func runESLogger(ctx context.Context, bin string, log *slog.Logger) (<-chan []byte, <-chan struct{}) {
 	ch := make(chan []byte, 65536)
@@ -289,7 +289,9 @@ func runESLogger(ctx context.Context, bin string, log *slog.Logger) (<-chan []by
 		backoff := time.Second
 		for ctx.Err() == nil {
 			cmd := exec.CommandContext(ctx, bin, kernel.ESLoggerEvents...)
-			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+			// SIGTERM, not SIGINT: a reconciler started in the background
+			// of a script inherits SIGINT ignored, and so would eslogger.
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 			cmd.WaitDelay = 2 * time.Second
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
