@@ -53,7 +53,7 @@ Out of scope for v0: local admin or root (can replace the binary and managed set
 | :- | :- | :- | :- |
 | T1 | A website in the developer's browser posts to `127.0.0.1` (CSRF) or uses DNS rebinding (S, T) | Requests with an `Origin` header are refused; `Host` must be loopback; bearer token required | Mitigated (`TestAuthAndOriginGuards`) |
 | T2 | Another local process forges hook events to pollute evidence or probe rules (S) | Bearer token, constant-time compare | Mitigated for other users. **Accepted** for AD3: same-user malware can read the token from the environment |
-| T3 | **Port squatting:** a process binds the sensor's port first, receives every prompt and tool input, and answers `allow` (S, I, E) | Sensor refuses to start if the port is taken; heartbeat gap raises a coverage alert; `allowedHttpHookUrls` pins the URL | **Open, high.** The token authenticates Claude Code to the sensor, not the reverse. Next steps: run the sensor as a boot-time service (launchd, systemd) so it binds first; check the listener's owning process from a watchdog; ask Anthropic for a Unix-socket or pinned-response hook transport |
+| T3 | **Port squatting:** a process binds the sensor's port first, receives every prompt and tool input, and answers `allow` (S, I, E) | Sensor refuses to start if the port is taken; heartbeat gap raises a coverage alert; `allowedHttpHookUrls` pins the URL. **Linux:** Tetragon policy `aiaiowe-sensor-port` refuses `bind` on the port to every binary except the root-owned `/usr/local/bin/aiaiowe-sensor` ([ebpf.md](ebpf.md)) | **Mitigated on Linux with the kernel layer** (`e2e.sh`: a script and a copy of the sensor at another path are both refused). **Open, high** on macOS and on Linux without it. Remaining: a same-user process can still start the real sensor binary with its own config; pin the config to a root-owned path. Ask Anthropic for a Unix-socket or pinned-response hook transport |
 | T4 | Oversized or slow requests exhaust the sensor (D) | 16 MiB body cap, header/read/write timeouts | Mitigated. Effect is self-limiting: a refused fail-closed call is blocked, not allowed |
 | T5 | ReDoS via crafted command text (D) | Go `regexp` is RE2: linear time, no backtracking. Benchmark: about 71 µs per Bash evaluation on a 2.1 GHz Xeon | Mitigated |
 | T6 | The sensor widens access by answering `allow` (E) | The sensor only ever returns `deny`, `ask` or no opinion; config cannot express `allow` | Mitigated (`TestOverridesValidated`) |
@@ -62,7 +62,7 @@ Out of scope for v0: local admin or root (can replace the binary and managed set
 
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
-| T7 | AD1 obfuscates a shell command (variables, base64, `eval`, a script file) to dodge regex rules (T, E) | Rules are tripwires, not a sandbox. Pair with Claude Code's sandbox and managed permission deny rules for containment | **Accepted**, stated in README. Phase 2: shell parsing (not regex) and a default-deny egress mode |
+| T7 | AD1 obfuscates a shell command (variables, base64, `eval`, a script file) to dodge regex rules (T, E) | Rules are tripwires, not a sandbox. Pair with Claude Code's sandbox and managed permission deny rules for containment. **Linux:** the kernel layer refuses credential opens, kernel-code loading and port squatting whatever the spelling, and reports connects and settings writes ([ebpf.md](ebpf.md)) | **Partly mitigated on Linux** for the actions the kernel policies cover. **Accepted** elsewhere, stated in README. Next: reconcile kernel events with hook records to detect the rest. Phase 2: shell parsing (not regex) and a default-deny egress mode |
 | T8 | Indirect prompt injection arrives in tool output (web page, MCP result) (T) | Not inspected in v0: `PostToolUse` is not hooked yet | **Planned** (Phase 1, after customer-zero data) |
 | T9 | AD7: an approved MCP server turns hostile | Only the server name is checked | **Accepted** for v0; Phase 3 threat network shares indicators |
 | T10 | A config typo silently disables a rule (T) | Unknown rule IDs and actions are rejected at load | Mitigated |
@@ -124,6 +124,19 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T34 | Matching leaks what a developer is doing (I) | The feed is downloaded whole and matched in memory. No per-lookup request leaves the machine. Indicator IDs stay in local evidence; egress carries only the two published rule IDs | Mitigated |
 | T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required | Accepted. A fetch shows a sensor is running, nothing about its use |
 
+### Kernel layer (Linux, Tetragon)
+
+Design and policy list: [ebpf.md](ebpf.md). Adds trust boundary **B6**: Tetragon (root daemon and BPF programs) to the sensor, through a root-owned export file.
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T36 | AD2 or AD1 starts Claude Code without the launcher, so no agent-scoped policy applies (T, E) | Launcher and Claude Code starts are exported whatever their ancestry; the sensor flags a Claude Code process with no `aiaiowe-run` ancestor | **Planned** (reconciliation PR); export side in place |
+| T37 | The export file holds command lines and paths (AS1) (I) | Export allow-list limited to agent trees and our policies; redaction of known secret formats and secret flags; file `0600` root; nothing from it crosses B3/B4 until egress fields pass the contract tests | Mitigated (`e2e.sh` checks scope, redaction and mode). Redaction is pattern-based: an unknown secret format is stored locally in clear |
+| T38 | AD1 reaches a protected file under a path the rules do not know (T, I) | Hard links and renames of protected files are refused; symlinks resolve to the real path | Partly mitigated. **Open:** bind mounts inside an unprivileged user namespace. Planned: inode matching or refusing `mount` in agent trees |
+| T39 | Tetragon is stopped, or its policies unloaded (D, T) | Needs root (out of scope for v0) | **Planned:** sensor checks Tetragon's policy list and raises a coverage gap when it changes |
+| T40 | Malicious or tampered Tetragon release (AD6): root code in the kernel on every customer host (E) | Release pinned by SHA-256 per architecture in `install.sh`; an unexpected tarball fails the install | Partly mitigated: the pin is trust-on-first-use, Tetragon tarballs are not signed. **Planned:** build from a pinned source commit, or extract from the cosign-signed image |
+| T41 | A false-positive refusal stops a developer's legitimate work (D) | Agent policies ship in monitor mode; one week of customer-zero review before `enforce`; per-policy mode switch at run time | Mitigated by rollout process |
+
 ### Build and release (AS6)
 
 | ID | Threat | Control | Status |
@@ -137,8 +150,8 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 
 | Rank | Risk | Likelihood | Impact |
 | :- | :- | :- | :- |
-| 1 | T3 port squatting by same-user malware | Low today (needs targeted malware) | Critical (full content + permission bypass) |
-| 2 | T7 rule evasion by obfuscation | High against a determined agent | Medium (sandbox and permissions are the backstop) |
+| 1 | T3 port squatting by same-user malware (macOS, and Linux without the kernel layer) | Low today (needs targeted malware) | Critical (full content + permission bypass) |
+| 2 | T7 rule evasion by obfuscation | High against a determined agent; lower on Linux with the kernel layer | Medium (sandbox and permissions are the backstop) |
 | 3 | T8 indirect injection not inspected | High | Medium |
 | 4 | T15 plaintext evidence until vault v0 | Medium | High |
 | 5 | T14 tail truncation until Merkle anchoring | Low | High for audit claims |

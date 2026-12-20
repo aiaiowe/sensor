@@ -1,0 +1,48 @@
+# Only the sensor binary may bind the sensor's port (threat model T3).
+#
+# Host-wide: it guards the port against every process, not only agents.
+# Enforced from day one: nothing else has a reason to bind 47811, and a squatter
+# would receive every prompt and tool input and could answer "allow".
+#
+# matchBinaries compares the executable's path, so the sensor must be installed
+# root-owned at /usr/local/bin/aiaiowe-sensor; a copy at any other path is refused.
+# Change the port here if sensor.json uses another one.
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "aiaiowe-sensor-port"
+spec:
+  options:
+  # Refusing a security_* call needs fmod_ret, which Tetragon cannot attach
+  # through a kprobe_multi link.
+  - name: "disable-kprobe-multi"
+    value: "1"
+  - name: "policy-mode"
+    value: "enforce"
+  kprobes:
+  - call: "security_socket_bind"
+    syscall: false
+    args:
+    - index: 0
+      type: "socket"
+    - index: 1
+      type: "sockaddr"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Family"
+        values:
+        - "AF_INET"
+        - "AF_INET6"
+      - index: 1
+        operator: "SPort"
+        values:
+        - "47811"
+      matchBinaries:
+      - operator: "NotIn"
+        values:
+        - "/usr/local/bin/aiaiowe-sensor"
+      matchActions:
+      - action: Override
+        argError: -98   # EADDRINUSE: looks like an ordinary port clash to the squatter
+      - action: Post

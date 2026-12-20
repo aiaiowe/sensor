@@ -1,0 +1,4 @@
+{"event_set":["PROCESS_EXEC","PROCESS_EXIT"],"parent_binary_regex":["^/usr/local/libexec/aiaiowe/aiaiowe-run$"]}
+{"event_set":["PROCESS_EXEC","PROCESS_EXIT"],"ancestor_binary_regex":["^/usr/local/libexec/aiaiowe/aiaiowe-run$"]}
+{"event_set":["PROCESS_EXEC"],"binary_regex":["/claude/versions/[^/]+$","/bin/claude$","^/usr/local/libexec/aiaiowe/aiaiowe-run$"]}
+{"event_set":["PROCESS_KPROBE"],"policy_names":["aiaiowe-sensor-port","aiaiowe-agent-secrets","aiaiowe-agent-tamper","aiaiowe-agent-kernel","aiaiowe-agent-connect"]}

@@ -1,0 +1,3 @@
+{"redact":["(?:--password|--token|--api-key|--secret)(?:\\s+|=)(\\S+)"],"redact_str":"<redacted:flag>"}
+{"redact":["(sk-ant-[A-Za-z0-9_-]{8,})","(gh[pousr]_[A-Za-z0-9]{20,})","(github_pat_[A-Za-z0-9_]{20,})","((?:AKIA|ASIA)[A-Z0-9]{16})","(xox[abpr]-[A-Za-z0-9-]{10,})"],"redact_str":"<redacted:key>"}
+{"redact":["(?i)(?:authorization:\\s*bearer\\s+)(\\S+)"],"redact_str":"<redacted:bearer>"}

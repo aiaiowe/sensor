@@ -11,11 +11,12 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Keeps evidence locally.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it).
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
+* **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and report connections and settings writes ([docs/ebpf.md](docs/ebpf.md)).
 * **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
 
 ## What it does not do
 
-Rules match command text. They are tripwires, not a sandbox: an agent that obfuscates a command can slip past them. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
+Rules match command text. They are tripwires, not a sandbox: an agent that obfuscates a command can slip past them. On Linux the kernel layer closes part of that gap for the actions its policies cover. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
 
 ## Quick start (macOS or Linux)
 
@@ -47,6 +48,8 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `managed-settings`, `verify-evidence`, `verify-intel` |
+| `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
+| `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
 | `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
 | `internal/rules` | Rules engine and rule registry |
 | `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |
