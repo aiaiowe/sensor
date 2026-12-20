@@ -1,5 +1,7 @@
 // Package kernel reconciles what Claude Code's hooks said an agent would do
-// with what Tetragon saw its processes do, and reports the difference.
+// with what the kernel saw its processes do, and reports the difference.
+// The kernel record comes from Tetragon on Linux and from Apple's eslogger
+// (Endpoint Security) on macOS.
 //
 // Two ledgers meet on the run ID: the aiaiowe-run launcher puts its own PID
 // in the agent's environment, Claude Code sends it with every hook call, and
@@ -17,12 +19,16 @@ import (
 	"time"
 )
 
-// Proc is the part of a Tetragon process record the reconciler uses.
+// Proc is the part of a Tetragon process record the reconciler uses. The
+// eslogger source (macOS) fills the same fields, plus the code signature.
 type Proc struct {
 	ExecID    string    `json:"exec_id"`
 	PID       int       `json:"pid"`
 	Binary    string    `json:"binary"`
 	StartTime time.Time `json:"start_time"`
+	// macOS only: Endpoint Security reports who signed the binary.
+	SigningID string `json:"-"`
+	TeamID    string `json:"-"`
 }
 
 // Arg is one kprobe argument; at most one field is set.

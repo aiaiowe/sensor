@@ -33,9 +33,10 @@ dist: toolchain-check
 	  GOOS=$$os GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
 	    -o dist/aiaiowe-sensor_$(VERSION)_$${os}_$${arch}$$ext ./cmd/aiaiowe-sensor || exit 1; \
 	done
-	for arch in amd64 arm64; do \
-	  GOOS=linux GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
-	    -o dist/aiaiowe-run_$(VERSION)_linux_$$arch ./cmd/aiaiowe-run || exit 1; \
+	for p in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do \
+	  os=$${p%/*}; arch=$${p#*/}; \
+	  GOOS=$$os GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
+	    -o dist/aiaiowe-run_$(VERSION)_$${os}_$$arch ./cmd/aiaiowe-run || exit 1; \
 	done
 	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* aiaiowe-run_$(VERSION)_* > SHA256SUMS
 

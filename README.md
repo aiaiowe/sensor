@@ -12,6 +12,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
+* **Watches the kernel (macOS).** Apple's `eslogger` (Endpoint Security) feeds the same reconciler: credential reads, settings writes, task-port requests and agents started without the launcher are reported. Detection only for now ([docs/macos.md](docs/macos.md)).
 * **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
 
 ## What it does not do

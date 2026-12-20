@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Kernel reconciler for one user's sensor on macOS: runs eslogger (root,
+  Full Disk Access) and reads that user's hook evidence. install.sh fills in
+  @USER@ and @HOME@ and installs this as
+  /Library/LaunchDaemons/uk.aiaiowe.kernel.@USER@.plist.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>uk.aiaiowe.kernel.@USER@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/aiaiowe-sensor</string>
+    <string>kernel</string>
+    <string>-source</string>
+    <string>eslogger</string>
+    <string>-config</string>
+    <string>@HOME@/.aiaiowe/sensor.json</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardErrorPath</key>
+  <string>/var/log/aiaiowe/kernel-@USER@.log</string>
+  <key>ProcessType</key>
+  <string>Adaptive</string>
+</dict>
+</plist>
