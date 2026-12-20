@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -238,13 +239,23 @@ func TestRunHeaderReachesEvidence(t *testing.T) {
 		}
 		resp.Body.Close()
 	}
-	r.srv.Evidence.Sync()
-	raw, err := os.ReadFile(filepath.Join(r.dir, "evidence.jsonl"))
-	if err != nil {
-		t.Fatal(err)
+	// The handler appends evidence after it has answered, so the client can
+	// get here first. Wait for all three records.
+	var lines []string
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		r.srv.Evidence.Sync()
+		raw, err := os.ReadFile(filepath.Join(r.dir, "evidence.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) >= 3 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	var runs []string
-	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for _, l := range lines {
 		var rec struct {
 			Body struct {
 				Run string `json:"run"`
@@ -255,7 +266,8 @@ func TestRunHeaderReachesEvidence(t *testing.T) {
 		}
 		runs = append(runs, rec.Body.Run)
 	}
-	if strings.Join(runs, ",") != "4242,," {
-		t.Fatalf("runs in evidence = %q, want [4242 \"\" \"\"]", runs)
+	sort.Strings(runs) // appends from back-to-back requests can land in either order
+	if strings.Join(runs, ",") != ",,4242" {
+		t.Fatalf("runs in evidence = %q, want two empty and 4242", runs)
 	}
 }
