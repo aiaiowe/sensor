@@ -16,6 +16,14 @@ A type this version does not know is also accepted and counted, so an old sensor
 
 The indicator sets the action (`record`, `ask` or `deny`) and the severity. A customer can override either rule ID in `rules.overrides`, for example to run intel in `record` mode first. Intel is checked even for hosts on the egress allow-list. A feed can never allow anything. Egress carries only the rule ID; the indicator IDs behind a match stay in local evidence.
 
+## Why the feed is small
+
+The feed is a precision feed by design. A `feed.json` larger than 32 MiB is refused, and AIAIOWE's releases keep a quarter of that in reserve. A feed that size downloads in seconds and matches in memory, so it stays out of the way of a customer's pipelines and production.
+
+We do not claim to remove all risk, and nobody can. The feed aims at the threats being used now, not every record ever filed. Most malicious packages are removed from their registry within days, so last year's spam protects almost nothing. Indicators are ranked by recency, severity, independent corroboration, and whether they target the AI and agent ecosystem. When the budget is tight, the least urgent are left out.
+
+Indicators that AIAIOWE imports from public sources are always `ask`, never `deny`, and carry their own `source_class` (for example `osv-mal`). Only indicators that AIAIOWE has verified itself can deny.
+
 ## Files
 
 A feed directory holds three JSON documents, each with a detached OpenSSH signature (`ssh-keygen -Y sign`, file `NAME.sig`).
