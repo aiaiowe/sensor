@@ -54,7 +54,7 @@ The launcher is an anchor, not a boundary: a user can start `claude` directly. T
 | `10-sensor-port.yaml` | `security_socket_bind` on port 47811 | Whole host, every binary except `/usr/local/bin/aiaiowe-sensor` | Refuse with `EADDRINUSE`, report | **enforce** |
 | `20-agent-secrets.yaml` | `security_file_open`, `security_path_link`, `security_path_rename` on SSH keys, cloud and registry credentials, the sensor's token and HMAC key | Agent tree | Refuse with `EACCES`, report | monitor |
 | `30-agent-tamper.yaml` | `security_file_permission` with `MAY_WRITE` on Claude Code settings, `.mcp.json`, `authorized_keys`, shell rc files | Agent tree | Report, at most once a minute per file per process | report only |
-| `40-agent-kernel.yaml` | `bpf`, `init_module`, `finit_module` (refuse); `ptrace`, `process_vm_readv` (report) | Agent tree | `EPERM`, report | monitor |
+| `40-agent-kernel.yaml` | `security_bpf`, `security_kernel_load_data`, `security_kernel_read_file` (refuse: BPF, module and kexec loads); `ptrace`, `process_vm_readv` (report) | Agent tree | `EPERM`, report | monitor |
 | `50-agent-connect.yaml` | `security_socket_connect`, IPv4 and IPv6, not loopback | Agent tree | Report | report only |
 
 `10-sensor-port.yaml` moves threat model **T3 (port squatting)** from Open to Mitigated on Linux: a process that is not the installed sensor binary cannot bind the port, so it cannot receive prompts or answer `allow`. A copy of the sensor at another path is refused too, because `matchBinaries` compares the executable path.
@@ -101,11 +101,23 @@ Shells and connects wait 15 s before they are judged, because the hook record th
 ## Requirements
 
 * Linux with BTF (`/sys/kernel/btf/vmlinux`): Ubuntu 22.04+, Debian 12+, RHEL 9+, Fedora 37+ ship it.
-* Kprobes (`CONFIG_KPROBES`), and `CONFIG_BPF_KPROBE_OVERRIDE` for refusals. Stock distribution kernels have both. Some minimal VM kernels do not (the Firecracker kernel this branch was written on has neither, so the policies were schema-checked here and run for real in CI).
-* `fmod_ret` support (kernel 5.7+ with BTF) to refuse `security_*` calls. Tetragon attaches those through single kprobes, not `kprobe_multi`, so the two refusing policies set `disable-kprobe-multi`.
+* Kprobes (`CONFIG_KPROBES`) and fentry trampolines (`CONFIG_DYNAMIC_FTRACE_WITH_DIRECT_CALLS`). Stock distribution kernels have both. Some minimal VM kernels do not (the Firecracker kernel this layer was written on has no kprobes, so the policies were schema-checked there and run for real in CI).
+* Refusals use only `security_*` hooks, which Tetragon refuses with `fmod_ret`. They do **not** need `bpf_override_return` (`CONFIG_BPF_KPROBE_OVERRIDE`), which kernels without `CONFIG_FUNCTION_ERROR_INJECTION` lack. `fmod_ret` cannot go through a `kprobe_multi` link, so every refusing policy sets `disable-kprobe-multi`. `TestPoliciesRefuseOnlySecurityHooks` keeps it that way.
 * amd64 or arm64; root to install.
 * A policy that fails to load at start-up stops the whole Tetragon daemon, not just that policy. `install.sh` waits for every policy to report enabled and fails loudly otherwise; treat a failed install as no kernel coverage.
+* **WSL2** is supported: Microsoft's WSL2 kernel (6.18 series, `config-wsl`) has BTF, kprobes, BPF LSM and fentry, but no `CONFIG_FUNCTION_ERROR_INJECTION`, which is why refusals stay on `security_*` hooks. Enable systemd in `/etc/wsl.conf` (`[boot] systemd=true`) so Tetragon runs as a service. A custom WSL kernel (`.wslconfig` `kernel=`) must keep those options. WSL1 has no Linux kernel and is not supported. Not yet run in CI: GitHub has no WSL2 runner, so the first WSL2 run is on customer zero.
+* **Windows (native)** is not covered. See [Windows](#windows).
 * macOS is not covered by this layer. The equivalent there is Apple's Endpoint Security framework, a separate piece of work.
+
+## Windows
+
+Claude Code on native Windows runs Git Bash or PowerShell directly on the Windows kernel, out of reach of this layer. [eBPF for Windows](https://github.com/microsoft/ebpf-for-windows) (v1.8.0, December 2026) is not a substitute yet:
+
+* Its hooks are network ones (XDP, bind, socket connect and accept, sock_ops). Process creation comes from the separate [ntosebpfext](https://github.com/microsoft/ntosebpfext) (v0.8.0). There is no equivalent of file-open or LSM hooks, so no credential-file rule.
+* Programs run in production only as native drivers that are signed and accepted by HVCI; its own binaries are not yet Microsoft-signed, so outside test-signing mode it does not load.
+* Tetragon does not run on it.
+
+Practical route for Windows developers: run Claude Code inside WSL2, where this layer works. A native Windows sensor would use ETW and a minifilter driver, which is a separate product decision.
 
 ## Limits
 
