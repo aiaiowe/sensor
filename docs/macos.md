@@ -83,6 +83,7 @@ alias claude='/usr/local/libexec/aiaiowe/aiaiowe-run claude'
 * **Root and Full Disk Access.** An administrator can unload the daemon or withdraw Full Disk Access (out of scope, as on Linux). The sensor logs an error when `eslogger` stops and restarts it; turning that into a coverage-gap alert is planned with the Linux heartbeat work (T39).
 * **Start-up.** Processes are seeded from `ps` just before `eslogger` starts; an agent that forks in that gap has no known ancestry until its next `exec`.
 * **Launcher bypass.** Detected (by signature, wherever the binary is), not prevented.
+* **Buffering.** `eslogger` buffers its output when writing to a pipe, so on a quiet Mac a finding can lag by a few seconds. Stopped with SIGTERM it loses what it holds; the reconciler stops it with SIGINT, which writes it out (found in CI: SIGTERM lost every test event).
 * **Output format.** `eslogger` is a diagnostic tool, not an API. A macOS update can change its JSON.
 
 ## Next: the system extension
