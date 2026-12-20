@@ -43,7 +43,12 @@ mkdir -p "$tmp/home/.ssh" "$tmp/bin"
 echo "not a real key" > "$tmp/home/.ssh/id_ed25519"
 cp /bin/bash "$tmp/bin/claude"   # matches the agent pattern by path (.../bin/claude)
 
-# 3. The reconciler, live, against eslogger.
+# 3. The reconciler, live, against eslogger. A second eslogger records the
+# raw exec and open events, only so a failure can show what eslogger sent
+# about the test's own files (printed without environments, then deleted:
+# the raw record holds every process's environment).
+/usr/bin/eslogger exec open >"$tmp/raw.json" 2>/dev/null &
+raw=$!
 "$tmp/aiaiowe-sensor" kernel -source eslogger -config "$tmp/s/sensor.json" -launcher "$tmp/aiaiowe-run" 2>"$tmp/kernel.log" &
 rec=$!
 sleep 4
@@ -55,6 +60,8 @@ PATH="$tmp/bin:$PATH" HOME="$tmp/home" "$tmp/aiaiowe-run" claude -c "/bin/cat '$
 "$tmp/bin/claude" -c true
 sleep 3
 kill "$rec"; wait "$rec" 2>/dev/null
+kill -INT "$raw"; wait "$raw" 2>/dev/null
+grep "eslogger totals" "$tmp/kernel.log" | sed 's/^/  /'
 
 ev="$tmp/s/kernel-evidence.jsonl"
 grep '"rule"' "$ev" 2>/dev/null | sed 's/.*"body":/  /'
@@ -63,5 +70,29 @@ grep -q '"rule":"aiw.kernel.unguarded_agent"' "$ev" 2>/dev/null && pass "agent w
 grep -q "eslogger stopped\|eslogger did not start" "$tmp/kernel.log" && bad "eslogger stopped during the run" || pass "eslogger ran throughout"
 grep -q 'SECRET\|not a real key' "$ev" "$tmp/s/kernel-egress.jsonl" 2>/dev/null && bad "content reached the evidence or egress files" || pass "no file content or environment in evidence or egress"
 
+if [ "$fails" -ne 0 ]; then
+  echo "eslogger's own record of the test's events (environments removed):"
+  python3 -I - "$tmp/raw.json" "$tmp" <<'PY' || true
+import json, sys
+raw, tmp = sys.argv[1], sys.argv[2]
+n = 0
+with open(raw, errors="replace") as f:
+    for line in f:
+        if tmp not in line.replace("\\/", "/"):
+            continue
+        try:
+            m = json.loads(line)
+        except ValueError:
+            print("  (unparsable line)", line[:200]); continue
+        for ev in m.get("event", {}).values():
+            if isinstance(ev, dict):
+                ev.pop("env", None)
+        print(" ", json.dumps(m)[:2500]); n += 1
+        if n >= 8:
+            break
+print("  lines in raw record:", sum(1 for _ in open(raw, errors="replace")))
+PY
+fi
+rm -f "$tmp/raw.json"
 echo "Temporary files: $tmp"
 [ "$fails" -eq 0 ] && echo "e2e: all passed" || { echo "e2e: $fails failed"; cat "$tmp/kernel.log"; exit 1; }

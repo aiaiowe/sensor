@@ -99,8 +99,12 @@ func cmdKernel(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// next returns the kernel events read since the last call.
+	// next returns the kernel events read since the last call. done, if
+	// set, closes when the source has delivered its last event after a
+	// shutdown signal; stats logs the source's counters.
 	var next func() []kernel.Event
+	var done <-chan struct{}
+	stats := func(string) {}
 	var where string
 	switch *source {
 	case "tetragon":
@@ -143,7 +147,11 @@ func cmdKernel(args []string) error {
 			} else {
 				log.Warn("could not list running processes; agents started earlier are unknown", "err", err)
 			}
-			msgs, where = runESLogger(ctx, *eslBin, log), *eslBin
+			msgs, done = runESLogger(ctx, *eslBin, log)
+			where = *eslBin
+		}
+		stats = func(msg string) {
+			log.Info(msg, "messages", esl.Seen, "decoded", esl.Decoded, "agent_events", esl.Emitted)
 		}
 		next = func() []kernel.Event {
 			var out []kernel.Event
@@ -199,6 +207,8 @@ func cmdKernel(args []string) error {
 	log.Info("kernel reconciler running", "source", *source, "from", where, "evidence", c.EvidenceLog, "version", version)
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	lastStats := time.Now()
+	stopping := false
 	for {
 		// Hooks first: a hook and the shell it explains often land in the
 		// same second.
@@ -226,12 +236,24 @@ func cmdKernel(args []string) error {
 		if err := ev.Sync(); err != nil {
 			log.Error("evidence sync", "err", err)
 		}
-		if *once {
+		if *once || stopping {
+			stats("eslogger totals")
 			return nil
+		}
+		if time.Since(lastStats) > 5*time.Minute {
+			stats("eslogger stats")
+			lastStats = time.Now()
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			// One last pass for what the source still holds.
+			stopping = true
+			if done != nil {
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+				}
+			}
 		case <-t.C:
 		}
 	}
@@ -256,13 +278,19 @@ func decodeStream(r io.Reader, ch chan<- []byte, log *slog.Logger) {
 // runESLogger runs eslogger for the events the reconciler needs and
 // restarts it if it stops. Its output (which holds every process's
 // arguments and environment) goes only through this pipe; nothing is
-// written to disk. A stop is a coverage gap and is logged as an error.
-func runESLogger(ctx context.Context, bin string, log *slog.Logger) <-chan []byte {
+// written to disk. A stop is a coverage gap and is logged as an error. On
+// shutdown eslogger gets SIGINT, so it can write out what it holds, and the
+// returned channel closes once its output is read.
+func runESLogger(ctx context.Context, bin string, log *slog.Logger) (<-chan []byte, <-chan struct{}) {
 	ch := make(chan []byte, 65536)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		backoff := time.Second
 		for ctx.Err() == nil {
 			cmd := exec.CommandContext(ctx, bin, kernel.ESLoggerEvents...)
+			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+			cmd.WaitDelay = 2 * time.Second
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
 			if err == nil {
@@ -292,5 +320,5 @@ func runESLogger(ctx context.Context, bin string, log *slog.Logger) <-chan []byt
 			}
 		}
 	}()
-	return ch
+	return ch, done
 }

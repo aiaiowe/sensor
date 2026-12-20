@@ -41,6 +41,10 @@ type ESLogger struct {
 	Launcher string
 	Agent    *regexp.Regexp
 
+	// Counters for health logging: messages seen, decoded (past the
+	// pre-filter) and passed on to the reconciler.
+	Seen, Decoded, Emitted int
+
 	procs map[int]*esNode
 	// last tamper report per process and path, for the one-a-minute limit
 	// the Linux policy applies.
@@ -182,6 +186,15 @@ func (l *ESLogger) chain(n *esNode) (Proc, Proc, []Proc, bool) {
 // Parse decodes one eslogger message. It returns ErrSkip for messages that
 // only update the process tree or that concern no agent.
 func (l *ESLogger) Parse(b []byte) (Event, error) {
+	e, err := l.parse(b)
+	if err == nil {
+		l.Emitted++
+	}
+	return e, err
+}
+
+func (l *ESLogger) parse(b []byte) (Event, error) {
+	l.Seen++
 	if !l.wanted(b) {
 		return Event{}, ErrSkip
 	}
@@ -189,6 +202,7 @@ func (l *ESLogger) Parse(b []byte) (Event, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return Event{}, err
 	}
+	l.Decoded++
 	l.n++
 	if l.n%4096 == 0 {
 		l.gc(m.Time)
