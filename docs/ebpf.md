@@ -59,7 +59,7 @@ The launcher is an anchor, not a boundary: a user can start `claude` directly. T
 
 `10-sensor-port.yaml` moves threat model **T3 (port squatting)** from Open to Mitigated on Linux: a process that is not the installed sensor binary cannot bind the port, so it cannot receive prompts or answer `allow`. A copy of the sensor at another path is refused too, because `matchBinaries` compares the executable path.
 
-Monitor mode means Tetragon reports what it *would* have refused. Rollout: one week on customer zero (us) in monitor mode, review every event, then `sudo tetra tracingpolicy set-mode <name> enforce`.
+Monitor mode means Tetragon reports what it *would* have refused. Rollout: one week on customer zero (us) in monitor mode, review every event, then switch with `sudo tetra tracingpolicy set-mode --domain static <name> enforce` (lasts until Tetragon restarts) and make it permanent by changing `policy-mode` in the YAML.
 
 ## What stays on the machine
 

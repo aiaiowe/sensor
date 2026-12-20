@@ -20,7 +20,7 @@ bad() { echo "FAIL $*"; fail=1; }
 as_user() { sudo -u "$user" -H -- "$@"; }
 
 for p in aiaiowe-agent-secrets aiaiowe-agent-kernel; do
-  tetra tracingpolicy set-mode "$p" enforce || bad "set-mode $p enforce"
+  tetra tracingpolicy set-mode --domain static "$p" enforce || bad "set-mode $p enforce"
 done
 
 as_user mkdir -p "$home/.ssh"
@@ -94,6 +94,8 @@ as_user "$run" bash -c 'exec 3<>/dev/tcp/1.1.1.1/53' 2>/dev/null
 as_user "$run" bash -c 'true --token=E2ESECRET123 sk-ant-e2eSECRETabcdef'
 
 sleep 3   # export is asynchronous
+echo "kprobe events exported:"
+jq -c 'select(.process_kprobe) | .process_kprobe | {policy: .policy_name, fn: .function_name, action, args}' "$log" | cut -c1-300
 ev() { jq -c "select(.process_kprobe.policy_name == \"$1\") | .process_kprobe" "$log"; }
 ev aiaiowe-agent-secrets | grep -q '"/[^"]*/.ssh/id_ed25519"' && pass "secrets event exported" || bad "no secrets event"
 ev aiaiowe-sensor-port | grep -q '47811' && pass "port event exported" || bad "no port event"
