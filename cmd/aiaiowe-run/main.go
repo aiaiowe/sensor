@@ -29,11 +29,15 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
 
 const self = "aiaiowe-run"
+
+// RunEnv names the environment variable that carries the run ID.
+const RunEnv = "AIAIOWE_RUN"
 
 func main() {
 	exe, err := os.Executable()
@@ -105,6 +109,10 @@ func run(target, agent string, args []string) int {
 	cmd := exec.Command(target, args...)
 	cmd.Args[0] = agent
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// The run ID is this launcher's PID. Claude Code sends it to the sensor
+	// in a hook header, and the kernel layer sees the same PID as the
+	// ancestor of every agent process: that is how the two ledgers meet.
+	cmd.Env = append(os.Environ(), RunEnv+"="+strconv.Itoa(os.Getpid()))
 
 	// Catch, do not ignore: ignored dispositions survive exec and would reach
 	// the agent. Caught ones are reset to default in the child.

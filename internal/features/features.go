@@ -1,7 +1,7 @@
 // Package features turns a local hook event into the egress record: the
 // only data that ever leaves the customer boundary.
 //
-// The egress contract (schema/egress-event.v1.json, docs/schema.md) is
+// The egress contract (schema/egress-event.v2.json, docs/schema.md) is
 // enforced three ways:
 //  1. The Event type has no free-text fields. Every string field carries an
 //     `egress` tag naming its validator (enum, hex64, rule, ...).
@@ -27,10 +27,10 @@ import (
 )
 
 // SchemaVersion is the published egress schema identifier.
-const SchemaVersion = "aiaiowe.egress.v1"
+const SchemaVersion = "aiaiowe.egress.v2"
 
 // Event is the egress record. Adding a field is a schema change: update
-// schema/egress-event.v1.json, docs/schema.md and Validate together.
+// schema/egress-event.v2.json, docs/schema.md and Validate together.
 type Event struct {
 	SchemaVersion   string   `json:"schema_version" egress:"enum"`
 	EventID         string   `json:"event_id" egress:"uuid"`
@@ -64,11 +64,12 @@ const (
 	KindPrompt      = "prompt"
 	KindCoverageGap = "coverage_gap"
 	KindSensorStart = "sensor_start"
+	KindKernelEvent = "kernel_event"
 )
 
 var enums = map[string]map[string]bool{
 	"SchemaVersion":  set(SchemaVersion),
-	"Kind":           set(KindToolCall, KindPrompt, KindCoverageGap, KindSensorStart),
+	"Kind":           set(KindToolCall, KindPrompt, KindCoverageGap, KindSensorStart, KindKernelEvent),
 	"HookEvent":      set("", hook.EventPreToolUse, hook.EventUserPromptSubmit),
 	"ToolClass":      set("", "shell", "web_fetch", "web_search", "mcp", "file_read", "file_write", "agent", "other"),
 	"ToolName":       set(append([]string{""}, builtinTools...)...),
@@ -166,6 +167,28 @@ func (x *Extractor) CoverageGap(gap time.Duration, now time.Time) Event {
 	ev.Kind = KindCoverageGap
 	ev.Decision = "none"
 	ev.GapSeconds = int(gap / time.Second)
+	return ev
+}
+
+// KernelEvent builds the egress record for one kernel-layer finding. The
+// path, command or address behind it stays in local evidence; a destination
+// IP leaves only as an HMAC under the tenant key.
+func (x *Extractor) KernelEvent(rule string, run, dest, actor, evidenceHash string, now time.Time) Event {
+	ev := x.base(now)
+	ev.Kind = KindKernelEvent
+	ev.Decision = "none"
+	ev.RuleIDs = []string{rule}
+	ev.RiskScore = rules.Registry[rule].Severity
+	if run != "" {
+		ev.SessionHMAC = x.HMAC("run", run)
+	}
+	if dest != "" {
+		ev.DestHostHMACs = []string{x.HMAC("host", dest)}
+	}
+	if actor != "" {
+		ev.ActorHMAC = x.HMAC("actor", actor)
+	}
+	ev.EvidenceHash = evidenceHash
 	return ev
 }
 

@@ -1,6 +1,6 @@
 # Kernel layer: Tetragon on Linux
 
-Status: v0, policies and launcher only. The sensor does not read Tetragon's events yet; that is the next pull request (see [Reconciliation](#reconciliation-next)).
+Status: v0. Policies, launcher and the reconciler that compares kernel events with hook calls. Not yet externally reviewed.
 
 ## Why a kernel layer
 
@@ -33,8 +33,8 @@ We run Tetragon as a separate root daemon and read its JSON export. We do not li
                                           tetragon daemon (root)
                                                      │ JSON, allow-listed, redacted
                                           /var/log/tetragon/tetragon.log (0600 root)
-                                                     │ next PR
-                                          sensor: reconcile with hook ledger
+                                                     │
+                                          aiaiowe-sensor kernel (root): reconcile with hook ledger
                                                      │ features only (egress contract)
                                           SIEM / AIAIOWE SaaS
 ```
@@ -68,18 +68,35 @@ Tetragon's events carry command lines and file paths: asset AS1, the content we 
 1. **Scope.** `export-allowlist` exports only `execve`/`exit` events inside agent trees (plus Claude Code and launcher starts, for unguarded-agent detection) and events from our five policies. The rest of the host's activity never reaches the file.
 2. **Redaction.** `redaction-filters` replace `--password`/`--token`/`--api-key`/`--secret` values and Anthropic, GitHub, AWS and Slack key formats with `<redacted:…>` before the event is written.
 3. **Storage.** `/var/log/tetragon/tetragon.log`, mode `0600`, owner root, rotated by Tetragon.
-4. **Egress.** Nothing from this file crosses B3 or B4 until the reconciliation pull request adds derived fields to the egress schema, under the same contract tests as every other field: enums and HMACs, no free text.
+4. **Egress.** Nothing from this file crosses B3 or B4. The reconciler's egress record (`kind: kernel_event`, schema v2) carries a rule ID, a severity, an HMAC of the run ID and, for connects, an HMAC of the IP address: no paths, binaries, commands or addresses. CI checks that too.
 
 `deploy/tetragon/e2e.sh` checks items 1 to 3 on every CI run.
 
-## Reconciliation (next)
+## Reconciliation
 
-The novel part, and the next pull request. The sensor keeps two ledgers for each agent session:
+Hooks are the agent's own account of its errand; the kernel is the record of what happened. `aiaiowe-sensor kernel` keeps both ledgers for every agent run and reports what the account leaves out.
 
-* **What the agent asked for:** `PreToolUse` hook records (tool, command, destinations) and the sensor's decision.
-* **What the kernel saw:** Tetragon `execve`, `connect` and file events under that session's process tree.
+**Joining the ledgers.** The launcher puts its own PID in the agent's environment as `AIAIOWE_RUN`. The managed settings send it on every hook call as the `X-Aiaiowe-Run` header, and the sensor stores it with the hook record (digits only; anything else is dropped). In Tetragon's events the same PID is the `aiaiowe-run` ancestor of every agent process. No content is needed to match the two.
 
-It then raises what the first ledger does not account for: a `connect` to a host no WebFetch or Bash call named, an `execve` with no Bash call in the same window, a settings write by a child process rather than by Claude Code itself, a Claude Code process with no launcher above it. That turns rule evasion (T7) from "accepted" into "detected", and lets a coverage gap (T11) say *which* calls ran unchecked, not only when. Planned egress additions: `kind: kernel_event`, rule IDs `aiw.kernel.*`, counts and classes only.
+**Where it runs.** As root, one systemd instance per developer (`aiaiowe-kernel@USER`), because Tetragon's export is root-only. It reads that user's sensor config and hook evidence, and writes `kernel-evidence.jsonl` (hash-chained, local) and `kernel-egress.jsonl` (egress contract v2) beside them.
+
+| Rule | Raised when | Severity |
+| :- | :- | :- |
+| `aiw.kernel.secret_access` | An agent process opens, links or renames a protected credential (refused or not, by policy mode) | 85 |
+| `aiw.kernel.port_squat` | Any process but the installed sensor binds the sensor's port | 95 |
+| `aiw.kernel.kernel_code` | An agent process calls `bpf` or loads a module | 90 |
+| `aiw.kernel.ptrace` | An agent process traces or reads another process's memory | 50 |
+| `aiw.kernel.settings_write` | A *child* of the agent writes Claude Code settings, `.mcp.json`, `authorized_keys` or shell rc files. Claude Code writing its own settings is expected and not reported | 70 |
+| `aiw.kernel.sensor_contact` | A child of the agent connects to the sensor's hook port. Only Claude Code should; a child that does may be forging hook records with the token from its environment | 85 |
+| `aiw.kernel.unguarded_agent` | A Claude Code binary starts with no launcher above it | 60 |
+| `aiw.kernel.unaccounted_shell` | The agent starts a shell with no allowed Bash hook call in the 10 s before it (first 10 s of a run excepted: Claude Code's shell snapshot) | 40 |
+| `aiw.kernel.unaccounted_connect` | A child of the agent connects to an address that no hook call in the run named and no exact allow-list host resolves to. Port 53, loopback and Claude Code's own traffic are skipped; each address is reported once per run | 40 |
+
+Shells and connects wait 15 s before they are judged, because the hook record that explains them may be written after the kernel event. All rules are report-only: by the time the reconciler sees an event, the kernel has already allowed or refused it.
+
+**What this buys.** Rule evasion (T7) moves from "accepted" to "detected" for shells and network: an encoded command still has to start a shell or open a socket, and the kernel sees both. A child that tries to launder its own actions with forged hook calls is itself reported (T42). Expect false positives from the two "unaccounted" rules until customer-zero data tunes them: CDNs answer differently to different lookups, and Claude Code may start shells for its own reasons. That is why they score 40.
+
+`aiaiowe-sensor kernel -config FILE -once` replays both logs from the start and exits: use it for forensics on a past session.
 
 ## Requirements
 
@@ -94,6 +111,7 @@ It then raises what the first ledger does not account for: a `connect` to a host
 
 * **Path matching.** The secrets rules match path suffixes. Hard links and renames are refused, but a bind mount inside an unprivileged user namespace can give a file a path the rules do not know. Planned: match on inode, or refuse `mount` in agent trees.
 * **Root.** A local administrator can stop Tetragon or unload policies (out of scope, as in the rest of the threat model). Planned: the sensor raises a coverage gap when Tetragon's heartbeat or policy list changes.
+* **Restarts.** The reconciler starts reading both logs at their current end, so events written while it was down are not judged (replay with `-once`). Planned: persist read offsets.
 * **Launcher bypass.** See above; detected, not prevented.
 * **The kernel layer sees actions, not intent.** It cannot tell a legitimate `git push` from exfiltration to the same host. That judgement stays with the hook rules and the reconciliation.
 
@@ -105,8 +123,10 @@ Tetragon runs as root and loads BPF into the kernel: it is now the largest compo
 
 | Path | What |
 | :- | :- |
-| `cmd/aiaiowe-run` | The launcher |
+| `cmd/aiaiowe-run` | The launcher; sets `AIAIOWE_RUN` |
+| `internal/kernel`, `aiaiowe-sensor kernel` | Reconciler: Tetragon export and hook evidence in, findings out |
+| `deploy/tetragon/aiaiowe-kernel@.service` | systemd unit, one instance per developer |
 | `deploy/tetragon/policies/` | TracingPolicies, installed to `/etc/tetragon/tetragon.tp.d/` |
 | `deploy/tetragon/tetragon.conf.d/` | Daemon drop-ins: ancestors, export allow-list, redaction, file mode |
 | `deploy/tetragon/install.sh` | Pinned download, checksum, install, wait for all policies to load |
-| `deploy/tetragon/e2e.sh` | Real-kernel test, run in CI by the `tetragon-e2e` job |
+| `deploy/tetragon/e2e.sh` | Real-kernel test, run in CI by the `tetragon-e2e` job: policies, export scope, and the reconciler against a stand-in agent |

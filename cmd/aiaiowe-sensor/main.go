@@ -4,6 +4,8 @@
 //	aiaiowe-sensor serve -config FILE     run the hook endpoint
 //	aiaiowe-sensor managed-settings -config FILE
 //	                                      print Claude Code managed settings
+//	aiaiowe-sensor kernel -config FILE    reconcile Tetragon events with hooks
+//	                                      (Linux, root; see docs/ebpf.md)
 //	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
 //	aiaiowe-sensor verify-intel DIR       check a threat-intel feed directory
 //	aiaiowe-sensor version
@@ -52,6 +54,8 @@ func main() {
 		err = cmdServe(os.Args[2:])
 	case "managed-settings":
 		err = cmdManagedSettings(os.Args[2:])
+	case "kernel":
+		err = cmdKernel(os.Args[2:])
 	case "verify-evidence":
 		err = cmdVerify(os.Args[2:])
 	case "verify-intel":
@@ -68,7 +72,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|managed-settings|verify-evidence|verify-intel|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|verify-evidence|verify-intel|version")
 	os.Exit(2)
 }
 

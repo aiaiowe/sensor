@@ -1,5 +1,7 @@
 # Every non-loopback connection an agent process makes, IPv4 and IPv6, TCP and
-# UDP. Report only: the sensor compares each destination with the WebFetch and
+# UDP, and every connection to the sensor's hook port. Only Claude Code itself
+# should call the sensor; a child that does may be posting forged hook records
+# with the token it found in its environment. Report only: the sensor compares each destination with the WebFetch and
 # Bash hook records and the egress allow-list, and raises the connections no
 # hook accounted for (a shell that resolved its own host, a tool that phones
 # home, an encoded curl the regex rules missed).
@@ -33,5 +35,27 @@ spec:
         values:
         - "127.0.0.0/8"
         - "::1/128"
+      matchActions:
+      - action: Post
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/local/libexec/aiaiowe/aiaiowe-run"
+        followChildren: true
+      matchArgs:
+      - index: 1
+        operator: "Family"
+        values:
+        - "AF_INET"
+        - "AF_INET6"
+      - index: 1
+        operator: "SAddr"
+        values:
+        - "127.0.0.0/8"
+        - "::1/128"
+      - index: 1
+        operator: "SPort"
+        values:
+        - "47811"
       matchActions:
       - action: Post

@@ -20,6 +20,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
 	"github.com/aiaiowe/sensor/internal/store"
@@ -57,6 +58,7 @@ type evidenceBody struct {
 	DestHosts []string     `json:"dest_hosts,omitempty"`
 	LatencyUS int64        `json:"latency_us"`
 	Actor     string       `json:"actor,omitempty"`
+	Run       string       `json:"run,omitempty"`
 	Gap       *gapEvidence `json:"gap,omitempty"`
 }
 
@@ -152,6 +154,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
 			DestHosts: res.DestHosts, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			Run: runID(r.Header.Get(policy.RunHeader)),
 		}, now)
 		if err != nil {
 			s.evidenceErrs.Add(1)
@@ -225,6 +228,20 @@ func reasons(res rules.Result) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// runID returns the launcher run ID from the hook header, or "" if it is
+// absent or malformed. It is a PID: decimal, at most 10 digits.
+func runID(v string) string {
+	if v == "" || len(v) > 10 {
+		return ""
+	}
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			return ""
+		}
+	}
+	return v
 }
 
 func loopbackHost(hostport string) bool {

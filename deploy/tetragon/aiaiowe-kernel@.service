@@ -1,0 +1,21 @@
+# Kernel reconciler for one user's sensor: reads Tetragon's export (root
+# only) and that user's hook evidence, writes kernel-evidence.jsonl and
+# kernel-egress.jsonl beside them. Instance name = the user, e.g.
+#   sudo systemctl enable --now aiaiowe-kernel@alice
+[Unit]
+Description=AIAIOWE kernel reconciler for %i
+After=tetragon.service
+Requires=tetragon.service
+
+[Service]
+ExecStart=/usr/local/bin/aiaiowe-sensor kernel -config /home/%i/.aiaiowe/sensor.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/%i/.aiaiowe
+ReadOnlyPaths=/var/log/tetragon
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

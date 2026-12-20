@@ -78,7 +78,7 @@ if ss -ltn 'sport = :47811' | grep -q 47811; then
 else
   bad "the installed sensor could not bind its port"
 fi
-kill "$spid" 2>/dev/null
+# Leave the sensor running: section 6 sends it hook calls.
 
 # 3. Kernel code: bpf(2) refused for agents, even root ones. As root a NULL
 # attr gives EFAULT, so EPERM can only come from the policy.
@@ -116,5 +116,43 @@ else
 fi
 grep -q 'E2ESECRET123\|e2eSECRETabcdef' "$log" && bad "secret argument reached the export file" || pass "secret arguments redacted"
 [ "$(stat -c %a "$log")" = 600 ] && pass "export file is 0600" || bad "export file mode $(stat -c %a "$log")"
+
+# 6. Reconciliation: hook ledger against kernel ledger. A stand-in agent
+# under the launcher (bash playing Claude Code) waits out the start-up grace,
+# makes one Bash hook call and starts the shell it announced, then starts a
+# second shell no hook announced, which connects to an address nobody named.
+# The hook call itself comes from a child (curl), not the agent: that is
+# what a forged hook looks like, and it must be reported too.
+hookcall='curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" -H "X-Aiaiowe-Run: $AIAIOWE_RUN" -H "Content-Type: application/json" \
+  -d "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"e2e\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"true\"}}" \
+  http://127.0.0.1:47811/v0/hook/pre-tool-use'
+agent="sleep 11; $hookcall || echo hook call failed >&2; bash -c true; sleep 20; bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'; sleep 1"
+as_user env TOKEN="$token" "$run" bash -c "$agent" && pass "stand-in agent ran" || bad "stand-in agent failed"
+# An agent started outside the launcher.
+as_user mkdir -p "$home/.local/bin"
+as_user cp /usr/bin/true "$home/.local/bin/claude"
+as_user "$home/.local/bin/claude"
+sleep 3
+kill "$spid" 2>/dev/null
+sleep 1
+
+/usr/local/bin/aiaiowe-sensor kernel -config "$cfg/s/sensor.json" -once 2>"$cfg/kernel.log" || { bad "kernel reconciler failed"; cat "$cfg/kernel.log"; }
+kev="$cfg/s/kernel-evidence.jsonl"
+jq -r '.body.rule + "  run=" + (.body.run // "") + "  " + .body.binary + "  " + .body.detail' "$kev"
+count() { jq -s "[.[] | select(.body.rule == \"$1\")] | length" "$kev"; }
+[ "$(count aiw.kernel.unaccounted_shell)" -eq 1 ] && pass "one unaccounted shell, the announced one explained" || bad "unaccounted shells: $(count aiw.kernel.unaccounted_shell), want 1"
+jq -e -s '[.[] | select(.body.rule == "aiw.kernel.unaccounted_connect" and (.body.detail | startswith("1.1.1.1:443")))] | length == 1' "$kev" >/dev/null \
+  && pass "unaccounted connect to 1.1.1.1:443" || bad "no unaccounted connect finding"
+for r in secret_access port_squat kernel_code unguarded_agent sensor_contact; do
+  [ "$(count aiw.kernel.$r)" -ge 1 ] && pass "finding aiw.kernel.$r" || bad "no aiw.kernel.$r finding"
+done
+/usr/local/bin/aiaiowe-sensor verify-evidence "$kev" >/dev/null && pass "kernel evidence chain intact" || bad "kernel evidence chain broken"
+kegress="$cfg/s/kernel-egress.jsonl"
+if [ -s "$kegress" ] && jq -e -s 'all(.[]; .kind == "kernel_event" and .schema_version == "aiaiowe.egress.v2")' "$kegress" >/dev/null \
+   && ! grep -q -e '/home' -e '\.ssh' -e '1\.1\.1\.1' -e 'python' "$kegress"; then
+  pass "kernel egress has no paths, binaries or addresses"
+else
+  bad "kernel egress missing or leaks content"
+fi
 
 exit "$fail"

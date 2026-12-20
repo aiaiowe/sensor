@@ -50,6 +50,7 @@ install -o root -g root -m 0755 "$bin_dir/aiaiowe-run" /usr/local/libexec/aiaiow
 install -d -m 0755 /etc/tetragon/tetragon.conf.d /etc/tetragon/tetragon.tp.d
 install -m 0644 "$here"/tetragon.conf.d/* /etc/tetragon/tetragon.conf.d/
 install -m 0644 "$here"/policies/*.yaml /etc/tetragon/tetragon.tp.d/
+install -m 0644 "$here"/aiaiowe-kernel@.service /etc/systemd/system/aiaiowe-kernel@.service
 
 if systemctl is-active --quiet tetragon; then
   cp -Rf "$work/tetragon-${TETRAGON_VERSION}-${arch}"/usr/local/* /usr/local/
@@ -73,4 +74,7 @@ Start agents through the launcher so the policies can see them:
   sudo ln -sf /usr/local/libexec/aiaiowe/aiaiowe-run /usr/local/bin/claude
 and make sure /usr/local/bin comes before ~/.local/bin on PATH, or run
   /usr/local/libexec/aiaiowe/aiaiowe-run claude
+Regenerate managed settings (they now send the run ID) and start the
+reconciler for each developer with a sensor in ~/.aiaiowe:
+  sudo systemctl enable --now aiaiowe-kernel@USER
 MSG

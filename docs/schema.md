@@ -27,7 +27,7 @@ One JSON object per line, append-only, file mode `0600`.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v1.json`](../schema/egress-event.v1.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v2.json`](../schema/egress-event.v2.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -36,7 +36,7 @@ Machine-readable contract: [`schema/egress-event.v1.json`](../schema/egress-even
 | `tenant_id`, `sensor_id` | opaque id | Assigned at `init` |
 | `sensor_version` | semver | Ties events to a published build |
 | `time` | UTC, whole seconds | Sub-second timing dropped |
-| `kind` | enum | `tool_call`, `prompt`, `coverage_gap`, `sensor_start` |
+| `kind` | enum | `tool_call`, `prompt`, `coverage_gap`, `sensor_start`, `kernel_event` |
 | `hook_event` | enum | `PreToolUse`, `UserPromptSubmit` |
 | `tool_name` | enum | Published Claude Code tool names only. MCP tools become `mcp`; anything else becomes `other` |
 | `tool_class` | enum | `shell`, `web_fetch`, `web_search`, `mcp`, `file_read`, `file_write`, `agent`, `other` |
@@ -47,8 +47,8 @@ Machine-readable contract: [`schema/egress-event.v1.json`](../schema/egress-even
 | `rule_ids` | enum list, ≤16 | Published rule IDs only |
 | `risk_score` | 0–100 | Highest severity of the rules that matched |
 | `input_size_bucket` | 0–40 | `ceil(log2(bytes))`: exact sizes not sent |
-| `dest_host_hmacs` | hex64 list, ≤16 | Keyed hashes of network destinations |
-| `session_hmac`, `actor_hmac` | hex64 | Keyed hashes of session ID and local user |
+| `dest_host_hmacs` | hex64 list, ≤16 | Keyed hashes of network destinations (host names; for `kernel_event`, the IP address) |
+| `session_hmac`, `actor_hmac` | hex64 | Keyed hashes of session ID and local user (for `kernel_event`, `session_hmac` hashes the launcher run ID) |
 | `prompt_blocking` | bool | Whether the org has opted in |
 | `latency_us` | int | Decision latency, for the p99 SLO |
 | `gap_seconds` | int | Coverage-gap length |
@@ -80,5 +80,6 @@ A change to the egress contract is a breaking change to a public promise. It nee
 
 | Version | Date | Change |
 | :- | :- | :- |
-| `aiaiowe.egress.v1` | 2026-12-19 | Two rule IDs added to `rule_ids`: `aiw.intel.dest` and `aiw.intel.package` (threat-intel feed matches, see [intel.md](intel.md)). No new fields. The indicator IDs behind a match stay in local evidence. |
+| `aiaiowe.egress.v2` | 2026-12-20 | Kind `kernel_event` and nine rule IDs `aiw.kernel.*` for kernel-layer findings ([ebpf.md](ebpf.md)). No new fields. Paths, binaries, commands and addresses behind a finding stay in the local kernel evidence log; a destination IP leaves only as an HMAC. |
+| `aiaiowe.egress.v1` | 2026-12-19 | Two rule IDs added to `rule_ids`: `aiw.intel.dest` and `aiw.intel.package` (threat-intel feed matches, see [intel.md](intel.md)). No new fields. The indicator IDs behind a match stay in local evidence. Kept at [`schema/egress-event.v1.json`](../schema/egress-event.v1.json). |
 | `aiaiowe.egress.v0` | 2026-12-19 | First published contract. Kept at [`schema/egress-event.v0.json`](../schema/egress-event.v0.json). |

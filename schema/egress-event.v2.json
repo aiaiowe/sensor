@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aiaiowe/sensor/schema/egress-event.v2.json",
+  "title": "AIAIOWE egress event v2",
+  "description": "The only record that leaves the customer boundary. No field carries free text. Anything not listed here is refused by the sensor (additionalProperties: false).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "tenant_id",
+    "sensor_id",
+    "sensor_version",
+    "time",
+    "kind",
+    "decision",
+    "risk_score",
+    "input_size_bucket",
+    "latency_us"
+  ],
+  "$defs": {
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "HMAC-SHA256 under a tenant key that never leaves the customer, or a salted evidence hash"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z]{1,3}_[a-z0-9]{16,32}$"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "aiaiowe.egress.v2"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Random UUIDv4; not derived from content"
+    },
+    "tenant_id": {
+      "$ref": "#/$defs/id"
+    },
+    "sensor_id": {
+      "$ref": "#/$defs/id"
+    },
+    "sensor_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]{1,20})?$"
+    },
+    "time": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "UTC, truncated to the second"
+    },
+    "kind": {
+      "enum": [
+        "tool_call",
+        "prompt",
+        "coverage_gap",
+        "sensor_start",
+        "kernel_event"
+      ]
+    },
+    "hook_event": {
+      "enum": [
+        "PreToolUse",
+        "UserPromptSubmit"
+      ]
+    },
+    "tool_class": {
+      "enum": [
+        "shell",
+        "web_fetch",
+        "web_search",
+        "mcp",
+        "file_read",
+        "file_write",
+        "agent",
+        "other"
+      ]
+    },
+    "tool_name": {
+      "enum": [
+        "Bash",
+        "Read",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch",
+        "Task",
+        "Agent",
+        "TodoWrite",
+        "Skill",
+        "mcp",
+        "other"
+      ],
+      "description": "Published Claude Code tool names only; MCP and custom tools collapse to mcp/other"
+    },
+    "mcp_server_hmac": {
+      "$ref": "#/$defs/hex64"
+    },
+    "permission_mode": {
+      "enum": [
+        "default",
+        "plan",
+        "acceptEdits",
+        "auto",
+        "dontAsk",
+        "bypassPermissions",
+        "other"
+      ]
+    },
+    "subagent": {
+      "type": "boolean"
+    },
+    "decision": {
+      "enum": [
+        "none",
+        "ask",
+        "deny",
+        "block"
+      ],
+      "description": "none = sensor gave no opinion; Claude Code's own permission flow applied"
+    },
+    "rule_ids": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "enum": [
+          "aiw.bash.destructive",
+          "aiw.bash.disk_wipe",
+          "aiw.bash.pipe_to_shell",
+          "aiw.bash.force_push_protected",
+          "aiw.egress.unknown_host",
+          "aiw.secret.path_access",
+          "aiw.secret.in_tool_input",
+          "aiw.secret.in_prompt",
+          "aiw.mcp.unapproved_server",
+          "aiw.intel.dest",
+          "aiw.intel.package",
+          "aiw.kernel.secret_access",
+          "aiw.kernel.port_squat",
+          "aiw.kernel.kernel_code",
+          "aiw.kernel.ptrace",
+          "aiw.kernel.settings_write",
+          "aiw.kernel.unguarded_agent",
+          "aiw.kernel.unaccounted_shell",
+          "aiw.kernel.unaccounted_connect",
+          "aiw.kernel.sensor_contact"
+        ]
+      }
+    },
+    "risk_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "input_size_bucket": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 40,
+      "description": "ceil(log2(bytes)); hides exact length"
+    },
+    "dest_host_hmacs": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/hex64"
+      },
+      "description": "HMACs of destination host names; for kind kernel_event, of the destination IP address"
+    },
+    "session_hmac": {
+      "$ref": "#/$defs/hex64",
+      "description": "HMAC of the Claude Code session ID; for kind kernel_event, HMAC of the launcher run ID"
+    },
+    "actor_hmac": {
+      "$ref": "#/$defs/hex64"
+    },
+    "prompt_blocking": {
+      "type": "boolean"
+    },
+    "latency_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "gap_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "evidence_hash": {
+      "$ref": "#/$defs/hex64",
+      "description": "Hash of the salted local evidence record; links SaaS findings to sealed evidence"
+    }
+  }
+}

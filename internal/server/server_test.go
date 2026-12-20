@@ -221,3 +221,41 @@ func TestCheckListen(t *testing.T) {
 		}
 	}
 }
+
+// The launcher's run ID reaches local evidence (so the kernel reconciler
+// can match hooks to process trees) and is checked: anything but a PID is
+// dropped.
+func TestRunHeaderReachesEvidence(t *testing.T) {
+	r := newRig(t, false)
+	for _, run := range []string{"4242", "42; rm -rf /", ""} {
+		b, _ := json.Marshal(preToolUse("Bash", map[string]string{"command": "ls"}))
+		req, _ := http.NewRequest("POST", r.ts.URL+"/v0/hook/pre-tool-use", bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Aiaiowe-Run", run)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	r.srv.Evidence.Sync()
+	raw, err := os.ReadFile(filepath.Join(r.dir, "evidence.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []string
+	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var rec struct {
+			Body struct {
+				Run string `json:"run"`
+			} `json:"body"`
+		}
+		if err := json.Unmarshal([]byte(l), &rec); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, rec.Body.Run)
+	}
+	if strings.Join(runs, ",") != "4242,," {
+		t.Fatalf("runs in evidence = %q, want [4242 \"\" \"\"]", runs)
+	}
+}

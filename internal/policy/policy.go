@@ -33,11 +33,18 @@ const (
 	MatchOther = "^(?!(Bash|WebFetch|WebSearch|Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit)$)(?!mcp__).*"
 )
 
+// RunHeader carries the launcher's run ID on every hook call.
+const RunHeader = "X-Aiaiowe-Run"
+
 // Options for generation.
 type Options struct {
 	Listen         string // host:port, loopback
 	TokenEnv       string
 	PromptBlocking bool
+	// RunEnv is set by the aiaiowe-run launcher; its value is sent as the
+	// X-Aiaiowe-Run header so hook records can be matched with kernel
+	// events. Empty when Claude Code was started without the launcher.
+	RunEnv         string
 	TimeoutSeconds int
 }
 
@@ -60,6 +67,9 @@ func ManagedSettings(o Options) ([]byte, error) {
 	if o.TimeoutSeconds <= 0 {
 		o.TimeoutSeconds = 5
 	}
+	if o.RunEnv == "" {
+		o.RunEnv = "AIAIOWE_RUN"
+	}
 	if !strings.HasPrefix(o.Listen, "127.0.0.1:") && !strings.HasPrefix(o.Listen, "[::1]:") {
 		return nil, fmt.Errorf("policy: sensor must listen on loopback, got %q", o.Listen)
 	}
@@ -67,8 +77,8 @@ func ManagedSettings(o Options) ([]byte, error) {
 	mk := func(path, onFailure string) httpHook {
 		return httpHook{
 			Type: "http", URL: base + path, Timeout: o.TimeoutSeconds,
-			Headers:        map[string]string{"Authorization": "Bearer $" + o.TokenEnv},
-			AllowedEnvVars: []string{o.TokenEnv},
+			Headers:        map[string]string{"Authorization": "Bearer $" + o.TokenEnv, RunHeader: "$" + o.RunEnv},
+			AllowedEnvVars: []string{o.TokenEnv, o.RunEnv},
 			OnFailure:      onFailure,
 		}
 	}
@@ -80,7 +90,7 @@ func ManagedSettings(o Options) ([]byte, error) {
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
 		"allowManagedHooksOnly":  true,
 		"allowedHttpHookUrls":    []string{base + "/*"},
-		"httpHookAllowedEnvVars": []string{o.TokenEnv},
+		"httpHookAllowedEnvVars": []string{o.TokenEnv, o.RunEnv},
 		"hooks": map[string][]matcherGroup{
 			"PreToolUse": {
 				{Matcher: MatchFailClosed, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "block")}},

@@ -72,6 +72,18 @@ const (
 	// customer overrides the rule; indicator IDs stay in local evidence.
 	IntelDest    = "aiw.intel.dest"
 	IntelPackage = "aiw.intel.package"
+	// Kernel layer (internal/kernel, docs/ebpf.md). Report-only: the kernel
+	// has already allowed or refused the action when the sensor sees it, so
+	// an override can only change how they are recorded.
+	KernelSecretAccess       = "aiw.kernel.secret_access"
+	KernelPortSquat          = "aiw.kernel.port_squat"
+	KernelKernelCode         = "aiw.kernel.kernel_code"
+	KernelPtrace             = "aiw.kernel.ptrace"
+	KernelSettingsWrite      = "aiw.kernel.settings_write"
+	KernelUnguardedAgent     = "aiw.kernel.unguarded_agent"
+	KernelUnaccountedShell   = "aiw.kernel.unaccounted_shell"
+	KernelUnaccountedConnect = "aiw.kernel.unaccounted_connect"
+	KernelSensorContact      = "aiw.kernel.sensor_contact"
 )
 
 // Registry lists every rule ID with its default action, severity and the
@@ -89,6 +101,16 @@ var Registry = map[string]Def{
 	MCPUnapproved:     {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
 	IntelDest:         {ActionAsk, 70, "Network destination matches an AIAIOWE threat-intelligence indicator."},
 	IntelPackage:      {ActionAsk, 70, "Package matches an AIAIOWE threat-intelligence indicator."},
+
+	KernelSecretAccess:       {ActionRecord, 85, "An agent process opened, linked or renamed a credential file (kernel layer)."},
+	KernelPortSquat:          {ActionRecord, 95, "A process other than the sensor tried to bind the sensor's port (kernel layer)."},
+	KernelKernelCode:         {ActionRecord, 90, "An agent process tried to load BPF or a kernel module (kernel layer)."},
+	KernelPtrace:             {ActionRecord, 50, "An agent process traced or read the memory of another process (kernel layer)."},
+	KernelSettingsWrite:      {ActionRecord, 70, "A process started by the agent wrote agent settings or shell start-up files (kernel layer)."},
+	KernelUnguardedAgent:     {ActionRecord, 60, "Claude Code started outside the AIAIOWE launcher, so agent-scoped kernel policies do not apply."},
+	KernelUnaccountedShell:   {ActionRecord, 40, "The agent started a shell that no Bash hook call accounts for."},
+	KernelUnaccountedConnect: {ActionRecord, 40, "An agent process connected to an address no hook call or allow-list entry accounts for."},
+	KernelSensorContact:      {ActionRecord, 85, "A process started by the agent connected to the sensor's hook port, which only Claude Code itself should do."},
 }
 
 // Def is a rule's static definition.

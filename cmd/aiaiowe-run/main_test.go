@@ -66,6 +66,9 @@ func TestRunExitStatus(t *testing.T) {
 	if got := run(sh, "sh", []string{"-c", "exit 3"}); got != 3 {
 		t.Errorf("exit code = %d, want 3", got)
 	}
+	if got := run(sh, "sh", []string{"-c", `[ "$AIAIOWE_RUN" = "$PPID" ]`}); got != 0 {
+		t.Errorf("AIAIOWE_RUN is not the launcher's PID (exit %d)", got)
+	}
 	if got := run(sh, "sh", []string{"-c", "kill -TERM $$"}); got != 128+15 {
 		t.Errorf("signalled exit = %d, want 143", got)
 	}
