@@ -3,20 +3,28 @@
 # No coding task needs bpf(2) or module loading from inside the agent's tree,
 # and either would let it blind this very layer. ptrace is reported, not
 # refused: debuggers and strace are ordinary development tools.
+#
+# Refusals hook security_* functions, not syscalls. Tetragon refuses a
+# security_* call with fmod_ret, which needs only BTF; refusing a syscall needs
+# bpf_override_return, which kernels without CONFIG_FUNCTION_ERROR_INJECTION
+# lack (WSL2 among them), and one policy that fails to load stops Tetragon.
 apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
 metadata:
   name: "aiaiowe-agent-kernel"
 spec:
   options:
+  - name: "disable-kprobe-multi"
+    value: "1"
   - name: "policy-mode"
     value: "monitor"
   kprobes:
-  - call: "sys_bpf"
-    syscall: true
+  - call: "security_bpf"
+    syscall: false
     args:
     - index: 0
       type: "int"
+      label: "cmd"
     selectors:
     - matchBinaries:
       - operator: "In"
@@ -27,11 +35,13 @@ spec:
       - action: Override
         argError: -1   # EPERM
       - action: Post
-  - call: "sys_finit_module"
-    syscall: true
+  # init_module(2) passes the module image in memory.
+  - call: "security_kernel_load_data"
+    syscall: false
     args:
     - index: 0
       type: "int"
+      label: "id"
     selectors:
     - matchBinaries:
       - operator: "In"
@@ -42,8 +52,15 @@ spec:
       - action: Override
         argError: -1
       - action: Post
-  - call: "sys_init_module"
-    syscall: true
+  # finit_module(2), kexec and firmware loads read a file.
+  - call: "security_kernel_read_file"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    - index: 1
+      type: "int"
+      label: "id"
     selectors:
     - matchBinaries:
       - operator: "In"

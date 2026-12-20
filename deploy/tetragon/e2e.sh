@@ -101,7 +101,7 @@ jq -c 'select(.process_kprobe) | .process_kprobe | {policy: .policy_name, fn: .f
 ev() { jq -c "select(.process_kprobe.policy_name == \"$1\") | .process_kprobe" "$log" | grep -c -- "$2" >/dev/null; }
 ev aiaiowe-agent-secrets '"/[^"]*/.ssh/id_ed25519"' && pass "secrets event exported" || bad "no secrets event"
 ev aiaiowe-sensor-port '47811' && pass "port event exported" || bad "no port event"
-ev aiaiowe-agent-kernel 'sys_bpf\|__x64_sys_bpf\|__arm64_sys_bpf' && pass "bpf event exported" || bad "no bpf event"
+ev aiaiowe-agent-kernel 'security_bpf' && pass "bpf event exported" || bad "no bpf event"
 ev aiaiowe-agent-tamper '/.bashrc' && pass "tamper event exported" || bad "no tamper event"
 ev aiaiowe-agent-connect '1.1.1.1' && pass "connect event exported" || bad "no connect event"
 
