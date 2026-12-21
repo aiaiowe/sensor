@@ -119,3 +119,32 @@ func TestLoadKey(t *testing.T) {
 		t.Errorf("missing file: err = %v", err)
 	}
 }
+
+func TestRelativePathsResolveAgainstConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sensor.json")
+	// A config written before the upload block existed: key_file falls
+	// back to the default "upload.key", which must land beside the config.
+	cfg := `{"listen":"127.0.0.1:47811","token_env":"AIAIOWE_SENSOR_TOKEN","tenant_id":"t_aaaaaaaaaaaaaaaa","sensor_id":"s_aaaaaaaaaaaaaaaa","hmac_key_file":"hmac.key","evidence_log":"/abs/evidence.jsonl","heartbeat_file":"heartbeat","egress_spool":"egress.jsonl"}`
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	os.Chdir("/")
+	defer os.Chdir(wd)
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{
+		"upload.key_file": c.Upload.KeyFile, "hmac_key_file": c.HMACKeyFile,
+		"heartbeat_file": c.HeartbeatFile, "egress_spool": c.EgressSpool,
+	} {
+		if filepath.Dir(got) != dir {
+			t.Errorf("%s = %q, want it in %s", name, got, dir)
+		}
+	}
+	if c.EvidenceLog != "/abs/evidence.jsonl" {
+		t.Errorf("absolute path changed: %q", c.EvidenceLog)
+	}
+}
