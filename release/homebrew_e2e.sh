@@ -63,7 +63,7 @@ aiaiowe-install -rollback
 live 9.0.1
 ok "aiaiowe-install switches to 9.0.2, -rollback switches back"
 
-brew uninstall aiaiowe-sensor
+brew uninstall --force aiaiowe-sensor
 live 9.0.1
 ok "brew uninstall leaves the running sensor (and Claude Code) working"
 sh "$top/release/uninstall.sh" -purge
