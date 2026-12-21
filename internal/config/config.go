@@ -57,9 +57,19 @@ type Config struct {
 	// Endpoint checks that Anthropic's endpoints are not spoofed
 	// (docs/endpoints.md). On by default, alert only.
 	Endpoint endpoint.Config `json:"endpoint"`
+	// TLog is the community transparency log witness. On whenever the
+	// sensor is enrolled (Upload.URL set), unless disabled.
+	TLog TLog `json:"tlog"`
 }
 
 // Intel configures the threat-intelligence feed (docs/intel.md).
+// TLog configures the transparency-log witness (docs/transparency-log.md).
+type TLog struct {
+	Disabled bool `json:"disabled"`
+	// LogKey pins the log's verifier key (vkey). Empty = trust on first use.
+	LogKey string `json:"log_key,omitempty"`
+}
+
 type Intel struct {
 	// Dir holds the verified feed and the rollback state. Empty turns
 	// intel matching off.

@@ -89,7 +89,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
 | T13 | Records edited, deleted or reordered (T, R) | SHA-256 hash chain with sequence numbers; `verify-evidence` | Mitigated (`TestChainSurvivesReopenAndDetectsTamper`) |
-| T14 | Records removed from the end, or the whole file replaced (T, R) | Not detectable by the chain alone | **Planned:** hourly Merkle root to a public append-only log (evidence vault v0) |
+| T14 | Records removed from the end, or the whole file replaced (T, R) | Hourly anchor of the chain head in the community transparency log; inclusion receipts kept locally ([transparency-log.md](transparency-log.md)) | Mitigated for enrolled sensors, to the hour: records after the last anchor can still be dropped (`TestWitnessHappyPath`). Offline sensors: not detectable |
 | T15 | Evidence holds secrets in plaintext on disk (I) | File `0600`, directory `0700`; same trust level as Claude Code's own transcripts in `~/.claude` | **Planned:** per-day data key, Shamir 2-of-3 (customer, AIAIOWE, escrow) |
 | T16 | Up to 1 s of evidence lost on a crash (R) | `fsync` every second keeps disk I/O off the decision path | Accepted |
 | T17 | Evidence hash lets someone confirm guessed content (I) | 128-bit random salt in every record | Mitigated |
@@ -159,6 +159,9 @@ Design: [endpoints.md](endpoints.md). Boundary: Claude Code to Anthropic's API o
 | T55 | A Claude Code session started without the token (GUI app, IDE, old shell) fails every fail-closed hook, so the developer turns AIAIOWE off to get work done (D) | `user-settings` puts the token in the `env` block of `~/.claude/settings.json` (0600, same secret and protection as `~/.aiaiowe/token`); a missing token gets a 401 that names the fix; `serve` and `otel-headers` read the token file when the variable is unset | Mitigated (`TestMergeUserSettings`, `TestLoadTokenFallsBackToFile`; checked against Claude Code 2.1.353: hook 401 without the block, 200 with it). Found on customer zero, 2026-12-21 |
 | T56 | A tampered `install.sh` or binary served to a new user (AD6 on GitHub, a mirror or the network) (T, E) | The installer is meant to be read before it runs (docs refuse `curl \| sh`); it carries the root release keys and refuses binaries unless `SHA256SUMS.sig` verifies with `ssh-keygen -Y` and every hash matches; HTTPS only, TLS 1.2+ | Mitigated for binaries (`TestInstallerEmbedsReleaseSigners`). The first copy of `install.sh` is trust on first use: it is itself listed in the signed `SHA256SUMS`, and [quickstart.md](quickstart.md) shows how to check it by hand |
 | T57 | The installer puts fail-closed managed settings in front of a sensor that is not running, so every Bash call is refused and the developer rips AIAIOWE out (D) | `setup` waits for `/v0/healthz` before returning; `install.sh` installs managed settings only after `setup` succeeds, and never overwrites managed settings that are not ours | Mitigated (`setup` health wait; manual test on Linux without a systemd user session) |
+| T58 | AD5 shows different log histories to different customers, or rewrites the log (T, R) | Every enrolled sensor checks each checkpoint is consistent with the last it accepted and cosigns only then; a fork, rollback or key change is a finding and the witness stops cosigning; log signature over C2SP checkpoints | Mitigated within the set of sensors that see both views (`TestWitnessCatchesSplitViewAndRollback`). **Open:** a server that keeps customers partitioned for ever. **Planned:** independent external witnesses |
+| T59 | The anchor flow leaks information about the customer (I) | Anchor = sensor ID, hour, a hash of a salted chain record and a record count, sent only to the customer's own metrics server; public endpoints serve leaf hashes only; witness names are derived from keys | Mitigated by design: the count is already implied by egress volume |
+| T60 | A request signed for egress upload is replayed to the log API, or the reverse (S) | Log requests sign under their own context `aiaiowe-log-v1` | Mitigated (`TestUnsignedAndStaleRefused` server side) |
 
 ### Build and release (AS6)
 
@@ -177,7 +180,7 @@ Design: [endpoints.md](endpoints.md). Boundary: Claude Code to Anthropic's API o
 | 2 | T7 rule evasion by obfuscation | High against a determined agent; lower on Linux with the kernel layer | Medium (sandbox and permissions are the backstop) |
 | 3 | T8 indirect injection not inspected | High | Medium |
 | 4 | T15 plaintext evidence until vault v0 | Medium | High |
-| 5 | T14 tail truncation until Merkle anchoring | Low | High for audit claims |
+| 5 | T14 tail truncation within the last hour, or on offline sensors | Low | Medium for audit claims |
 
 ## 6. Review gates
 

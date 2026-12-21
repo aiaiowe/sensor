@@ -8,7 +8,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 * **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list, credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
 * **Fails safely, split by risk.** If the sensor is down, shell, web, MCP and unknown tools are blocked; read and edit tools carry on, and the gap is raised to your SIEM when the sensor returns. Prompt blocking is off unless an admin turns it on.
-* **Keeps evidence locally.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it).
+* **Keeps evidence locally, anchored publicly.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it). Once enrolled, the sensor anchors the chain head hourly in a shared transparency log and witnesses that log for everyone else: hashes only ([docs/transparency-log.md](docs/transparency-log.md)).
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
@@ -83,6 +83,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/upload` | Signed spool upload and enrolment |
 | `internal/policy` | Managed settings generator (failure policy) |
 | `internal/store` | Hash-chained evidence log |
+| `internal/tlog` | Transparency-log verifier and witness ([docs/transparency-log.md](docs/transparency-log.md)) |
 | `internal/siem` | CEF/syslog, OCSF, webhook export |
 | `schema/` | Published egress JSON Schema |
 | `docs/` | Data schema, threat model, intel feed |

@@ -20,6 +20,8 @@
 //	                                      check Anthropic endpoints for spoofing
 //	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
 //	aiaiowe-sensor verify-intel DIR       check a threat-intel feed directory
+//	aiaiowe-sensor verify-receipts [-config FILE] [-key VKEY]
+//	                                      check transparency-log receipts offline
 //	aiaiowe-sensor version
 package main
 
@@ -83,6 +85,8 @@ func main() {
 		err = cmdVerify(os.Args[2:])
 	case "verify-intel":
 		err = cmdVerifyIntel(os.Args[2:])
+	case "verify-receipts":
+		err = cmdVerifyReceipts(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
@@ -95,7 +99,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -333,6 +337,14 @@ func cmdServe(args []string) error {
 		log.Info("uploading egress", "url", c.Upload.URL)
 	}
 	go runEndpointMonitor(ctx, c, eng, s, log)
+	if c.Upload.URL != "" && !c.TLog.Disabled {
+		w, err := newWitness(c, ev, s, log)
+		if err != nil {
+			return err
+		}
+		go w.Run(ctx, 5*time.Minute)
+		log.Info("transparency log witness on", "origin", w.Origin)
+	}
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()

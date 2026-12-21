@@ -98,6 +98,14 @@ func (l *Log) Append(body any, now time.Time) (string, error) {
 	return r.Hash, nil
 }
 
+// Head returns the sequence number and hash of the last record (0 and
+// GenesisHash for an empty log).
+func (l *Log) Head() (uint64, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seq, l.prev
+}
+
 // Sync flushes buffered records to disk. The sensor calls it every second
 // and on shutdown, trading at most one second of evidence on a crash for
 // keeping fsync off the inline decision path.
