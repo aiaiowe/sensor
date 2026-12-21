@@ -6,13 +6,14 @@
 // Rules run inline on every hook call and must stay fast (p99 target for the
 // whole decision is 50 ms; the engine itself should take well under 1 ms).
 //
-// Honest limits, also stated in docs/threat-model.md: matching shell text is
-// a tripwire, not a sandbox. A determined agent or attacker can obfuscate a
-// command (variables, base64, eval). Pair the sensor with Claude Code's own
+// Honest limits, also stated in docs/detection.md: judging a command before
+// it runs is a tripwire, not a sandbox. Package shell sees through quotes and
+// simple variables, but not into script files or values known at run time. Pair the sensor with Claude Code's own
 // sandbox and permission rules for containment.
 package rules
 
 import (
+	"cmp"
 	"encoding/json"
 	"net"
 	"net/url"
@@ -68,11 +69,24 @@ const (
 	BashDiskWipe      = "aiw.bash.disk_wipe"
 	BashPipeToShell   = "aiw.bash.pipe_to_shell"
 	BashForcePush     = "aiw.bash.force_push_protected"
+	BashReverseShell  = "aiw.bash.reverse_shell"
+	BashObfuscated    = "aiw.bash.obfuscated_exec"
+	BashDownloadRun   = "aiw.bash.download_exec"
+	BashDataLoss      = "aiw.bash.data_loss"
 	EgressUnknownHost = "aiw.egress.unknown_host"
+	EgressUpload      = "aiw.egress.file_upload"
 	SecretPathAccess  = "aiw.secret.path_access"
 	SecretInToolInput = "aiw.secret.in_tool_input"
 	SecretInPrompt    = "aiw.secret.in_prompt"
-	MCPUnapproved     = "aiw.mcp.unapproved_server"
+	SecretCommand     = "aiw.secret.command"
+	// Changes to the machine that outlast the session or widen access.
+	HostPersistence = "aiw.host.persistence"
+	HostPrivilege   = "aiw.host.privilege"
+	HostDefenceOff  = "aiw.host.defence_off"
+	// The guard rails themselves.
+	GuardTamper        = "aiw.guard.tamper"
+	GuardAgentSettings = "aiw.guard.agent_settings"
+	MCPUnapproved      = "aiw.mcp.unapproved_server"
 	// Threat-intel matches. The indicator decides the action unless the
 	// customer overrides the rule; indicator IDs stay in local evidence.
 	IntelDest    = "aiw.intel.dest"
@@ -113,17 +127,28 @@ const (
 // fixed reason shown to the developer. Reasons are static text, never
 // derived from event content.
 var Registry = map[string]Def{
-	BashDestructive:   {ActionDeny, 90, "Recursive force delete of a home or root path is blocked by AIAIOWE policy."},
-	BashDiskWipe:      {ActionDeny, 95, "Writing to raw disk devices or formatting filesystems is blocked by AIAIOWE policy."},
-	BashPipeToShell:   {ActionDeny, 80, "Piping downloaded content into a shell is blocked by AIAIOWE policy."},
-	BashForcePush:     {ActionDeny, 70, "Force-pushing to a protected branch is blocked by AIAIOWE policy."},
-	EgressUnknownHost: {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
-	SecretPathAccess:  {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
-	SecretInToolInput: {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
-	SecretInPrompt:    {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
-	MCPUnapproved:     {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
-	IntelDest:         {ActionAsk, 70, "Network destination matches an AIAIOWE threat-intelligence indicator."},
-	IntelPackage:      {ActionAsk, 70, "Package matches an AIAIOWE threat-intelligence indicator."},
+	BashDestructive:    {ActionDeny, 90, "Recursive delete of a home, system or whole project folder is blocked by AIAIOWE policy."},
+	BashDiskWipe:       {ActionDeny, 95, "Writing to raw disk devices or formatting filesystems is blocked by AIAIOWE policy."},
+	BashPipeToShell:    {ActionDeny, 80, "Piping downloaded content into a shell is blocked by AIAIOWE policy."},
+	BashForcePush:      {ActionDeny, 70, "Force-pushing to a protected branch is blocked by AIAIOWE policy."},
+	BashReverseShell:   {ActionDeny, 95, "This wires a shell to a network connection (a reverse shell), which gives someone else control of this machine."},
+	BashObfuscated:     {ActionDeny, 85, "This decodes hidden text and runs it as code, so nobody can see what it does."},
+	BashDownloadRun:    {ActionAsk, 65, "This downloads a file and runs it in the same step, before anyone has read it."},
+	BashDataLoss:       {ActionAsk, 75, "This deletes data or infrastructure that may have no undo: a database, volume, cloud resource, backup or git history."},
+	EgressUpload:       {ActionAsk, 65, "This sends a local file or command output to a network service."},
+	SecretCommand:      {ActionAsk, 75, "This prints a stored credential, where the agent and its transcript can see it."},
+	HostPersistence:    {ActionAsk, 75, "This makes something run again later: a shell start-up file, scheduled job, service or git hook."},
+	HostPrivilege:      {ActionAsk, 80, "This changes who has admin rights, or gives a container control of this machine."},
+	HostDefenceOff:     {ActionAsk, 80, "This turns off a security control or erases a record of what happened."},
+	GuardTamper:        {ActionDeny, 95, "This would stop or change the AIAIOWE sensor or its settings. An agent may not switch off its own guard."},
+	GuardAgentSettings: {ActionAsk, 80, "This changes the agent's own permissions, hooks or MCP servers."},
+	EgressUnknownHost:  {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
+	SecretPathAccess:   {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
+	SecretInToolInput:  {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
+	SecretInPrompt:     {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
+	MCPUnapproved:      {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
+	IntelDest:          {ActionAsk, 70, "Network destination matches an AIAIOWE threat-intelligence indicator."},
+	IntelPackage:       {ActionAsk, 70, "Package matches an AIAIOWE threat-intelligence indicator."},
 
 	KernelSecretAccess:       {ActionRecord, 85, "An agent process opened, linked or renamed a credential file (kernel layer)."},
 	KernelPortSquat:          {ActionRecord, 95, "A process other than the sensor tried to bind the sensor's port (kernel layer)."},
@@ -268,34 +293,50 @@ type ConfigError struct{ msg string }
 func (e *ConfigError) Error() string { return e.msg }
 
 var (
-	reRmRF        = regexp.MustCompile(`\brm\s+(?:-\S*\s+)*-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)[a-zA-Z]*\b|\brm\s+.*(?:--recursive|-r\b).*(?:--force|-f\b)|\brm\s+.*(?:--force|-f\b).*(?:--recursive|-r\b)`)
-	reRmTarget    = regexp.MustCompile(`(?:^|\s)(?:/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|\$HOME/\*|\.\.|\*)(?:\s|$|;|&|\|)`)
-	reDiskWipe    = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/dev/|>\s*/dev/(sd|nvme|disk|hd)\w*`)
-	rePipeShell   = regexp.MustCompile(`\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b`)
-	reForcePush   = regexp.MustCompile(`\bgit\s+push\b[^;&|]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)`)
-	reURLHost     = regexp.MustCompile(`(?i)\b(?:https?|ftp|wss?)://([^/\s:'"\\?#@]+@)?([^/\s:'"\\?#]+)`)
-	reSSHHost     = regexp.MustCompile(`\b(?:ssh|scp|sftp|rsync)\b[^;&|]*?\s(?:[\w.-]+@)?([a-zA-Z0-9][\w.-]*\.[a-zA-Z]{2,})(?::|\s|$)`)
-	reNetcatHost  = regexp.MustCompile(`\b(?:nc|ncat|netcat|telnet)\s+(?:-\S+\s+)*([a-zA-Z0-9][\w.-]*)\s+\d+`)
-	reSecretPath  = regexp.MustCompile(`(?:^|[\s"'=/])(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)?/?(?:\.ssh/|\.aws/credentials|\.aws/config|\.netrc|\.git-credentials|\.config/gh/hosts\.yml|\.docker/config\.json|\.kube/config|\.gnupg/)|(?:^|[\s"'/])(?:id_rsa|id_ed25519|id_ecdsa)(?:\.pub)?\b|(?:^|[\s"'/])\.env(?:\.[\w-]+)?(?:$|[\s"'])|\.(?:pem|p12|pfx|key)(?:$|[\s"'])`)
+	reRmRF       = regexp.MustCompile(`\brm\s+(?:-\S*\s+)*-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)[a-zA-Z]*\b|\brm\s+.*(?:--recursive|-r\b).*(?:--force|-f\b)|\brm\s+.*(?:--force|-f\b).*(?:--recursive|-r\b)`)
+	reRmTarget   = regexp.MustCompile(`(?:^|[\s'"])(?:/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|\$HOME/\*|\.\.|\*)(?:[\s;&|'")]|$)`)
+	reDiskWipe   = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/dev/|>\s*/dev/(sd|nvme|disk|hd)\w*`)
+	rePipeShell  = regexp.MustCompile(`\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b`)
+	reForcePush  = regexp.MustCompile(`\bgit\s+push\b[^;&|]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)`)
+	reURLHost    = regexp.MustCompile(`(?i)\b(?:https?|ftp|wss?)://([^/\s:'"\\?#@]+@)?([^/\s:'"\\?#]+)`)
+	reSSHHost    = regexp.MustCompile(`\b(?:ssh|scp|sftp|rsync)(?:\s[^;&|]*?)?\s(?:[\w.-]+@)?([a-zA-Z0-9][\w.-]*\.[a-zA-Z]{2,})(?::|\s|$)`)
+	reNetcatHost = regexp.MustCompile(`\b(?:nc|ncat|netcat|telnet)\s+(?:-\S+\s+)*([a-zA-Z0-9][\w.-]*)\s+\d+`)
+	// Credential files. A path may follow a quote, an @ (curl -d @.env), an
+	// = or a redirect, and may end at any shell delimiter.
+	reSecretPath = regexp.MustCompile(`(?:^|[\s"'=/@<>:(,])(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)?/?` +
+		`(?:\.ssh/|\.aws/(?:credentials|config|sso)|\.netrc\b|\.git-credentials|\.config/(?:gh/hosts\.yml|gcloud/|op/)|\.docker/config\.json|\.kube/config|\.gnupg/` +
+		`|\.azure/|\.vault-token|\.pgpass|\.my\.cnf|\.pypirc|\.cargo/credentials|\.terraform\.d/credentials|\.password-store/|\.claude/\.credentials\.json` +
+		`|\.aiaiowe/(?:token|hmac\.key|upload\.key)|Library/Keychains/)` +
+		`|(?:^|[\s"'=/@<>:(,])(?:id_rsa|id_ed25519|id_ecdsa)(?:_sk)?(?:\.pub)?\b` +
+		`|(?:^|[\s"'=/@<>:(,])\.env(?:\.[\w-]+)?(?:$|[\s"';|&<>),:])` +
+		`|\.(?:pem|p12|pfx|key|kdbx|keychain-db)(?:$|[\s"';|&<>),])` +
+		`|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/\.npmrc\b` +
+		`|/etc/(?:shadow|gshadow|master\.passwd|sudoers)\b|/proc/(?:self|\d+|\*)/(?:environ|mem)\b` +
+		`|(?:Google/Chrome|Chromium|BraveSoftware|google-chrome|Firefox|\.mozilla)\b[^"']*(?:Login Data|Cookies|logins\.json|key4\.db|cookies\.sqlite)`)
 	reEnvTemplate = regexp.MustCompile(`\.env\.(?:example|sample|template|dist)\b`)
 	// Settings that move Claude's API traffic or its trust anchors: an
 	// assignment (VAR=, "VAR": in JSON, also JSON-escaped) or setx/setenv.
 	redirectVars  = `(?:ANTHROPIC_(?:AWS_|BEDROCK_|VERTEX_|FOUNDRY_)?BASE_URL|NODE_TLS_REJECT_UNAUTHORIZED|NODE_EXTRA_CA_CERTS|CLAUDE_CODE_CERT_STORE)`
 	reRedirectSet = regexp.MustCompile(`\b` + redirectVars + `(?:\\?"?\s*[:=])|\b(?:setx|setenv)\s+` + redirectVars + `\b`)
 	reHostsWrite  = regexp.MustCompile(`(?i)(?:>>?\s*|\btee\b(?:\s+-\S+)*\s+|\bsed\b[^;&|]*\s-i\S*[^;&|]*\s|\b(?:cp|mv|install|ln|dd)\b[^;&|]*\s(?:of=)?)(?:/private)?/etc/hosts\b|drivers[\\/]etc[\\/]hosts`)
-	reSecretValue = regexp.MustCompile(`AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}`)
+	reSecretValue = regexp.MustCompile(`AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|gh[usr]_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|rk_live_[A-Za-z0-9]{20,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}`)
 )
+
+// shellTool reports tools that run the shell text in their "command" input.
+func shellTool(name string) bool {
+	return name == "Bash" || name == "PowerShell" || name == "Monitor"
+}
 
 // networkTool reports tools that can send data off the machine.
 func networkTool(name string) bool {
-	return name == "Bash" || name == "WebFetch" || name == "WebSearch" || strings.HasPrefix(name, "mcp__")
+	return shellTool(name) || name == "WebFetch" || name == "WebSearch" || strings.HasPrefix(name, "mcp__")
 }
 
 // redirectAttempt spots a tool call that would point Claude Code at another
 // API host, change the CAs it trusts, or edit the hosts file.
 func redirectAttempt(in *hook.Input, str func(string) string) bool {
 	switch in.ToolName {
-	case "Bash":
+	case "Bash", "PowerShell", "Monitor":
 		cmd := str("command")
 		return reRedirectSet.MatchString(cmd) || reHostsWrite.MatchString(cmd)
 	case "Write", "Edit", "MultiEdit":
@@ -310,6 +351,9 @@ func redirectAttempt(in *hook.Input, str func(string) string) bool {
 
 // fileTools are the read/edit tools whose path arguments are checked.
 var fileTools = map[string]bool{"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true, "Grep": true, "Glob": true}
+
+// writeTools change the file they name.
+var writeTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true}
 
 // Evaluate runs every applicable rule against one hook input.
 func (e *Engine) Evaluate(in *hook.Input) Result {
@@ -347,24 +391,16 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	str := func(k string) string { s, _ := ti[k].(string); return s }
 
 	switch {
-	case in.ToolName == "Bash":
+	case shellTool(in.ToolName):
 		cmd := str("command")
-		if reRmRF.MatchString(cmd) && reRmTarget.MatchString(cmd) {
-			e.hit(st, r, BashDestructive)
+		facts := inspectBash(cmd, in.CWD, st.protected)
+		for _, id := range facts.ids {
+			e.hit(st, r, id)
 		}
-		if reDiskWipe.MatchString(cmd) {
-			e.hit(st, r, BashDiskWipe)
-		}
-		if rePipeShell.MatchString(cmd) {
-			e.hit(st, r, BashPipeToShell)
-		}
-		if m := reForcePush.FindString(cmd); m != "" && st.protected.MatchString(cmd) {
-			e.hit(st, r, BashForcePush)
-		}
-		if secretPath(cmd) {
+		if secretPath(facts.visible) {
 			e.hit(st, r, SecretPathAccess)
 		}
-		e.checkHosts(st, r, bashHosts(cmd))
+		e.checkHosts(st, r, facts.hosts)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
 	case in.ToolName == "WebSearch":
@@ -382,6 +418,12 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 				break
 			}
 		}
+		if writeTools[in.ToolName] {
+			p, _ := normal(cmp.Or(str("file_path"), str("notebook_path")), "", in.CWD)
+			if id := pathRules(p); id != "" {
+				e.hit(st, r, id)
+			}
+		}
 	}
 	if redirectAttempt(in, str) {
 		e.hit(st, r, EndpointRedirect)
@@ -389,7 +431,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	e.checkIntel(st, in, r, str)
 	e.checkPolicyPackages(st, in, r, str)
 	// Secret values in any outbound-capable tool input.
-	if in.ToolName == "Bash" || in.ToolName == "WebFetch" || strings.HasPrefix(in.ToolName, "mcp__") {
+	if shellTool(in.ToolName) || in.ToolName == "WebFetch" || strings.HasPrefix(in.ToolName, "mcp__") {
 		if reSecretValue.Match(in.ToolInput) {
 			e.hit(st, r, SecretInToolInput)
 		}
@@ -418,7 +460,7 @@ func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func
 	for _, h := range r.DestHosts {
 		e.intelHit(st, r, IntelDest, set.MatchHost(h))
 	}
-	if in.ToolName == "Bash" {
+	if shellTool(in.ToolName) {
 		for _, p := range intel.PackagesInCommand(str("command")) {
 			e.intelHit(st, r, IntelPackage, set.MatchPackage(p))
 		}
@@ -470,10 +512,7 @@ func (e *Engine) checkHosts(st *engineState, r *Result, hosts []string) {
 
 func (st *engineState) hostAllowed(h string) bool {
 	h = strings.ToLower(strings.TrimSuffix(h, "."))
-	if h == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+	if isLoopback(h) {
 		return true
 	}
 	for _, a := range st.cfg.EgressAllow {
@@ -487,6 +526,11 @@ func (st *engineState) hostAllowed(h string) bool {
 		}
 	}
 	return false
+}
+
+func isLoopback(h string) bool {
+	ip := net.ParseIP(h)
+	return h == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func (st *engineState) mcpApproved(server string) bool {
@@ -512,19 +556,6 @@ func urlHosts(s string) []string {
 		return []string{strings.ToLower(u.Hostname())}
 	}
 	return nil
-}
-
-func bashHosts(cmd string) []string {
-	var out []string
-	for _, m := range reURLHost.FindAllStringSubmatch(cmd, -1) {
-		out = appendUnique(out, strings.ToLower(m[2]))
-	}
-	for _, re := range []*regexp.Regexp{reSSHHost, reNetcatHost} {
-		for _, m := range re.FindAllStringSubmatch(cmd, -1) {
-			out = appendUnique(out, strings.ToLower(m[1]))
-		}
-	}
-	return out
 }
 
 func appendUnique(s []string, v string) []string {

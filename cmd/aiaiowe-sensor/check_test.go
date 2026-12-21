@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/server"
 	"github.com/aiaiowe/sensor/internal/store"
 )
@@ -41,7 +42,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 	ts := fakeSensor(t, denyAnswer)
 	managed := filepath.Join(t.TempDir(), "managed.json")
 	var out bytes.Buffer
-	if err := check(&out, ts.URL, "tok", managed, managed+".none", 5); err != nil {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".none", 5); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"RUNNING  aiaiowe-sensor 9.9.9", "BLOCKED  echo rm -rf ~\n         [aiw.bash.destructive] no", "WARNING  Claude Code is not covered", "No tool calls blocked"} {
@@ -53,7 +54,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := check(&out, ts.URL, "tok", managed, managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
 		t.Errorf("err %v, output:\n%s", err, &out)
 	}
 }
@@ -69,7 +70,7 @@ func TestCheckFails(t *testing.T) {
 		"wrong token": {fakeSensor(t, denyAnswer).URL, "bad"},
 	} {
 		var out bytes.Buffer
-		if err := check(&out, c.url, c.token, "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
+		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
 			t.Errorf("%s: err %v, output:\n%s", name, err, &out)
 		}
 	}

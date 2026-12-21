@@ -27,7 +27,7 @@ One JSON object per line, append-only, file mode `0600`.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v5.json`](../schema/egress-event.v5.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v6.json`](../schema/egress-event.v6.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -91,6 +91,7 @@ A change to the egress contract is a breaking change to a public promise. It nee
 
 | Version | Date | Change |
 | :- | :- | :- |
+| `aiaiowe.egress.v6` | 2026-12-21 | Eleven rule IDs for the attack-surface audit ([detection.md](detection.md)): four more `aiw.bash.*`, `aiw.egress.file_upload`, `aiw.secret.command`, three `aiw.host.*` and two `aiw.guard.*`. No new fields. Kept: v5 at [`schema/egress-event.v5.json`](../schema/egress-event.v5.json). |
 | `aiaiowe.egress.v5` | 2026-12-21 | Four rule IDs `aiw.policy.*` for the organisation policy ([policy.md](policy.md)). No new fields. The package or MCP server behind a hit stays in local evidence. Kept: v4 at [`schema/egress-event.v4.json`](../schema/egress-event.v4.json). |
 | `aiaiowe.egress.v4` | 2026-12-21 | Kind `endpoint_check` and nine rule IDs `aiw.endpoint.*` for Anthropic endpoint spoofing checks ([endpoints.md](endpoints.md)). No new fields. The address, certificate issuer and file behind a finding stay in local evidence; the host leaves only as an HMAC. Kept: v3 at [`schema/egress-event.v3.json`](../schema/egress-event.v3.json). |
 | `aiaiowe.egress.v3` | 2026-12-21 | Kind `usage`: one-minute rollups of Claude Code's OpenTelemetry usage (model, tokens, estimated cost, errors, active time, lines, commits, PRs, edit decisions), 22 new fields, all enums, a model pattern or bounded integers, valid on `usage` only ([usage.md](usage.md)). Kept: v2 at [`schema/egress-event.v2.json`](../schema/egress-event.v2.json). |

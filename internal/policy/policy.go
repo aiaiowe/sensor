@@ -24,6 +24,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/aiaiowe/sensor/internal/notice"
 )
 
 var reEnvName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
@@ -134,11 +136,12 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 		return nil, fmt.Errorf("policy: sensor must listen on loopback, got %q", o.Listen)
 	}
 	base := "http://" + o.Listen
+	allowed := append([]string{o.TokenEnv, o.RunEnv}, notice.TermEnv...)
 	mk := func(path, onFailure string) httpHook {
 		return httpHook{
 			Type: "http", URL: base + path, Timeout: o.TimeoutSeconds,
-			Headers:        map[string]string{"Authorization": "Bearer $" + o.TokenEnv, RunHeader: "$" + o.RunEnv},
-			AllowedEnvVars: []string{o.TokenEnv, o.RunEnv},
+			Headers:        map[string]string{"Authorization": "Bearer $" + o.TokenEnv, RunHeader: "$" + o.RunEnv, notice.Header: notice.TermValue},
+			AllowedEnvVars: allowed,
 			OnFailure:      onFailure,
 		}
 	}
@@ -155,7 +158,7 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
 		"allowManagedHooksOnly":  true,
 		"allowedHttpHookUrls":    []string{base + "/*"},
-		"httpHookAllowedEnvVars": []string{o.TokenEnv, o.RunEnv},
+		"httpHookAllowedEnvVars": allowed,
 		"hooks": map[string][]matcherGroup{
 			"PreToolUse": {
 				{Matcher: MatchFailClosed, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "block")}},

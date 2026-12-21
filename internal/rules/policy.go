@@ -17,6 +17,7 @@ import (
 // the built-in safety rules. A policy can raise them, never lower them.
 var floor = map[string]bool{
 	BashDestructive: true, BashDiskWipe: true, BashPipeToShell: true,
+	BashReverseShell: true, BashObfuscated: true, GuardTamper: true,
 	SecretPathAccess: true, SecretInToolInput: true,
 	EndpointRedirect: true, EndpointSpoofActive: true,
 }
@@ -124,7 +125,7 @@ func (e *Engine) checkPolicyMCP(st *engineState, in *hook.Input, r *Result) {
 }
 
 func (e *Engine) checkPolicyPackages(st *engineState, in *hook.Input, r *Result, str func(string) string) {
-	if st.pol == nil || in.ToolName != "Bash" {
+	if st.pol == nil || !shellTool(in.ToolName) {
 		return
 	}
 	for _, p := range intel.PackagesInCommand(str("command")) {

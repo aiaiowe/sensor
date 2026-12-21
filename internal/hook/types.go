@@ -51,6 +51,11 @@ type PreToolUseDecision struct {
 	PermissionDecisionReason string `json:"permissionDecisionReason"`
 }
 
+// NoticeOutput shows the person a message without a decision.
+type NoticeOutput struct {
+	SystemMessage string `json:"systemMessage"`
+}
+
 // BlockOutput is the top-level decision used by UserPromptSubmit.
 type BlockOutput struct {
 	Decision string `json:"decision"`

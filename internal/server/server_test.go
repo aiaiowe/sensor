@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -129,7 +130,7 @@ func TestDenyDestructiveBash(t *testing.T) {
 		t.Fatalf("status %d", code)
 	}
 	hso, _ := out["hookSpecificOutput"].(map[string]any)
-	if msg, _ := out["systemMessage"].(string); !strings.Contains(msg, "AIAIOWE blocked") || !strings.Contains(msg, "[aiw.") {
+	if msg, _ := out["systemMessage"].(string); !strings.Contains(msg, "AIAIOWE stopped") || !strings.Contains(msg, "aiw.bash.destructive") || strings.Contains(msg, "\x1b") {
 		t.Errorf("the person is not told about the block: %q", msg)
 	}
 	if hso["permissionDecision"] != "deny" {
@@ -184,8 +185,8 @@ func TestAuthAndOriginGuards(t *testing.T) {
 func TestPromptBlockingIsOptIn(t *testing.T) {
 	prompt := map[string]any{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "deploy with AKIAABCDEFGHIJKLMNOP"}
 	r := newRig(t, false)
-	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); out != nil {
-		t.Errorf("prompt blocked with blocking off: %v", out)
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); out["decision"] != nil || !strings.Contains(fmt.Sprint(out["systemMessage"]), "WARNING") || strings.Contains(fmt.Sprint(out), "AKIA") {
+		t.Errorf("want a warning only, with blocking off: %v", out)
 	}
 	if !strings.Contains(r.spool.String(), "aiw.secret.in_prompt") {
 		t.Error("prompt finding not recorded")

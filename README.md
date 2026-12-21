@@ -19,7 +19,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 ## What it does not do
 
-Rules match command text. They are tripwires, not a sandbox: an agent that obfuscates a command can slip past them. On Linux the kernel layer closes part of that gap for the actions its policies cover. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
+Rules read the command an agent is about to run. They see through quotes, simple variables and `sh -c`, but they are tripwires, not a sandbox: a script file or a determined disguise can slip past them. [docs/detection.md](docs/detection.md) lists what is caught and what is not. On Linux the kernel layer closes part of that gap for the actions its policies cover. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
 
 ## Install (macOS, Linux, WSL2)
 

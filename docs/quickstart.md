@@ -62,12 +62,14 @@ to the sensor, and the last calls it blocked:
 ```
 RUNNING  aiaiowe-sensor 0.4.0 on http://127.0.0.1:47811
 BLOCKED  echo rm -rf ~
-         Recursive force delete of a home or root path is blocked by AIAIOWE policy. [aiw.bash.destructive]
+         Recursive delete of a home, system or whole project folder is blocked by AIAIOWE policy. [aiw.bash.destructive]
 WIRED    Claude Code sends tool calls to this sensor (/Library/Application Support/ClaudeCode/managed-settings.json)
 ```
 
 `check` runs nothing: it only asks the sensor for a verdict. The probe is
 logged and counted like any other denied call.
+
+In a terminal the labels are coloured; set `NO_COLOR=1` for plain text.
 
 Then see it inside Claude Code: restart it and ask it to run `echo rm -rf ~`.
 It is refused with `[aiw.bash.destructive]`. The `echo` trips the same rule as

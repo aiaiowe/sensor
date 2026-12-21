@@ -19,10 +19,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
 	"github.com/aiaiowe/sensor/internal/store"
@@ -60,7 +60,14 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	return check(os.Stdout, "http://"+c.Listen, token, *managed, c.EvidenceLog, *recent)
+	return check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, c.EvidenceLog, *recent)
+}
+
+// terminal reports whether f is a terminal that wants colour. Piped output
+// stays plain: install.sh captures it.
+func terminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0 && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && os.Getenv("TERM") != ""
 }
 
 func managedSettingsPath(goos string) string {
@@ -73,41 +80,41 @@ func managedSettingsPath(goos string) string {
 	return "/etc/claude-code/managed-settings.json"
 }
 
-func check(w io.Writer, base, token, managed, evidence string, recent int) error {
+func check(w io.Writer, st notice.Style, base, token, managed, evidence string, recent int) error {
 	// No proxy: the token must only ever go to the loopback sensor.
 	cl := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 
 	resp, err := cl.Get(base + "/v0/healthz")
 	if err != nil {
-		fmt.Fprintf(w, "FAIL     no sensor answers on %s\n", base)
+		fmt.Fprintf(w, "%s     no sensor answers on %s\n", st.Bad("FAIL"), base)
 		return errors.New("check: the sensor is not running")
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(w, "FAIL     %s answered with status %d\n", base, resp.StatusCode)
+		fmt.Fprintf(w, "%s     %s answered with status %d\n", st.Bad("FAIL"), base, resp.StatusCode)
 		return errors.New("check: the sensor is not healthy")
 	}
-	ver := printable(resp.Header.Get(server.VersionHeader), 40)
+	ver := notice.Printable(resp.Header.Get(server.VersionHeader), 40)
 	if ver == "" {
 		ver = "(version not reported)"
 	}
-	fmt.Fprintf(w, "RUNNING  aiaiowe-sensor %s on %s\n", ver, base)
+	fmt.Fprintf(w, "%s  aiaiowe-sensor %s on %s\n", st.Good("RUNNING"), ver, base)
 
 	reason, err := probe(cl, base, token)
 	if err != nil {
-		fmt.Fprintf(w, "FAIL     not blocked: %s\n", checkCommand)
+		fmt.Fprintf(w, "%s     not blocked: %s\n", st.Bad("FAIL"), checkCommand)
 		return fmt.Errorf("check: %w", err)
 	}
-	fmt.Fprintf(w, "BLOCKED  %s\n         %s\n", checkCommand, printable(reason, 200))
+	fmt.Fprintf(w, "%s  %s\n         %s\n", st.Bad("BLOCKED"), checkCommand, notice.Printable(reason, 200))
 
 	b, err := os.ReadFile(managed)
 	switch {
 	case err != nil:
-		fmt.Fprintf(w, "WARNING  Claude Code is not covered: cannot read %s\n", managed)
+		fmt.Fprintf(w, "%s  Claude Code is not covered: cannot read %s\n", st.Warn("WARNING"), managed)
 	case !bytes.Contains(b, []byte(base+hookPath)):
-		fmt.Fprintf(w, "WARNING  Claude Code is not covered: %s does not send tool calls to this sensor\n", managed)
+		fmt.Fprintf(w, "%s  Claude Code is not covered: %s does not send tool calls to this sensor\n", st.Warn("WARNING"), managed)
 	default:
-		fmt.Fprintf(w, "WIRED    Claude Code sends tool calls to this sensor (%s)\n", managed)
+		fmt.Fprintf(w, "%s    Claude Code sends tool calls to this sensor (%s)\n", st.Good("WIRED"), managed)
 	}
 
 	if recent <= 0 {
@@ -158,7 +165,7 @@ func probe(cl *http.Client, base, token string) (string, error) {
 	if d.PermissionDecision != "deny" || !strings.Contains(d.PermissionDecisionReason, rules.BashDestructive) {
 		return "", fmt.Errorf("the sensor did not deny it with %s (is the rule overridden in the config?)", rules.BashDestructive)
 	}
-	return d.PermissionDecisionReason, nil
+	return strings.TrimSuffix(d.PermissionDecisionReason, notice.NoRetry), nil
 }
 
 // recentBlocks lists the last n denied tool calls in the evidence log, oldest
@@ -211,7 +218,7 @@ func describeBlock(line []byte) (string, bool) {
 		}
 	}
 	s := fmt.Sprintf("%s  %s  %s", rec.Time.Local().Format("2006-01-02 15:04:05"),
-		printable(body.Input.ToolName, 60), strings.Join(ids, ", "))
+		notice.Printable(body.Input.ToolName, 60), strings.Join(ids, ", "))
 	var in struct {
 		Command string `json:"command"`
 	}
@@ -221,25 +228,8 @@ func describeBlock(line []byte) (string, bool) {
 		if secret {
 			s += "  (command hidden: it holds a secret)"
 		} else {
-			s += "  " + printable(in.Command, 80)
+			s += "  " + notice.Printable(in.Command, 80)
 		}
 	}
 	return s, true
-}
-
-// printable keeps agent-written text from driving the terminal.
-func printable(s string, limit int) string {
-	r := []rune(strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\t':
-			return ' '
-		case !unicode.IsPrint(r):
-			return -1
-		}
-		return r
-	}, s))
-	if len(r) > limit {
-		return string(r[:limit]) + "..."
-	}
-	return string(r)
 }
