@@ -47,31 +47,30 @@ class AiaioweSensor < Formula
   desc "Local security sensor for Claude Code"
   homepage "https://aiaiowe.uk/"
   url "$u/SHA256SUMS"
-  version "$ver"
   sha256 "$(file_hash "$sums")"
   license "AGPL-3.0-only"
 
   depends_on :macos
 
   on_arm do
-    resource "aiaiowe-sensor" do
+    resource "sensor" do
       url "$u/aiaiowe-sensor_${ver}_darwin_arm64"
       sha256 "$arm"
     end
 
-    resource "aiaiowe-run" do
+    resource "launcher" do
       url "$u/aiaiowe-run_${ver}_darwin_arm64"
       sha256 "$arm_run"
     end
   end
 
   on_intel do
-    resource "aiaiowe-sensor" do
+    resource "sensor" do
       url "$u/aiaiowe-sensor_${ver}_darwin_amd64"
       sha256 "$intel"
     end
 
-    resource "aiaiowe-run" do
+    resource "launcher" do
       url "$u/aiaiowe-run_${ver}_darwin_amd64"
       sha256 "$intel_run"
     end
