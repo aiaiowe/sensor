@@ -62,7 +62,7 @@ to the sensor, and the last calls it blocked:
 ```
 RUNNING  aiaiowe-sensor 0.4.0 on http://127.0.0.1:47811
 BLOCKED  echo rm -rf ~
-         [aiw.bash.destructive] Recursive force delete of a home or root path is blocked by AIAIOWE policy.
+         Recursive force delete of a home or root path is blocked by AIAIOWE policy. [aiw.bash.destructive]
 WIRED    Claude Code sends tool calls to this sensor (/Library/Application Support/ClaudeCode/managed-settings.json)
 ```
 
