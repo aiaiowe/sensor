@@ -46,32 +46,35 @@ cat <<RUBY
 class AiaioweSensor < Formula
   desc "Local security sensor for Claude Code"
   homepage "https://aiaiowe.uk/"
+  url "$u/SHA256SUMS"
+  version "$ver"
+  sha256 "$(file_hash "$sums")"
   license "AGPL-3.0-only"
 
+  depends_on :macos
+
   on_arm do
-    url "$u/aiaiowe-sensor_${ver}_darwin_arm64"
-    sha256 "$arm"
+    resource "aiaiowe-sensor" do
+      url "$u/aiaiowe-sensor_${ver}_darwin_arm64"
+      sha256 "$arm"
+    end
 
     resource "aiaiowe-run" do
       url "$u/aiaiowe-run_${ver}_darwin_arm64"
       sha256 "$arm_run"
     end
   end
+
   on_intel do
-    url "$u/aiaiowe-sensor_${ver}_darwin_amd64"
-    sha256 "$intel"
+    resource "aiaiowe-sensor" do
+      url "$u/aiaiowe-sensor_${ver}_darwin_amd64"
+      sha256 "$intel"
+    end
 
     resource "aiaiowe-run" do
       url "$u/aiaiowe-run_${ver}_darwin_amd64"
       sha256 "$intel_run"
     end
-  end
-
-  depends_on :macos
-
-  resource "SHA256SUMS" do
-    url "$u/SHA256SUMS"
-    sha256 "$(file_hash "$sums")"
   end
 
   resource "SHA256SUMS.sig" do
@@ -93,7 +96,7 @@ class AiaioweSensor < Formula
   # signature again and puts the sensor in root-owned /usr/local, out of reach
   # of the agents it watches. So brew never touches the running sensor.
   def install
-    libexec.install Dir["aiaiowe-sensor_*"]
+    libexec.install "SHA256SUMS"
     resources.each { |r| r.stage { libexec.install Dir["*"] } }
     system "/bin/sh", libexec/"install.sh", "-dry-run", "-from", libexec
     (bin/"aiaiowe-install").write <<~SH
