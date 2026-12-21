@@ -84,6 +84,18 @@ const (
 	KernelUnaccountedShell   = "aiw.kernel.unaccounted_shell"
 	KernelUnaccountedConnect = "aiw.kernel.unaccounted_connect"
 	KernelSensorContact      = "aiw.kernel.sensor_contact"
+	// Anthropic endpoint checks (internal/endpoint, docs/endpoints.md).
+	// The first seven are reported by the periodic checker; the last two
+	// are hook rules.
+	EndpointDNSOutOfRange = "aiw.endpoint.dns_out_of_range"
+	EndpointHostsOverride = "aiw.endpoint.hosts_override"
+	EndpointBaseURL       = "aiw.endpoint.base_url_override"
+	EndpointTLSUntrusted  = "aiw.endpoint.tls_untrusted"
+	EndpointPinMismatch   = "aiw.endpoint.pin_mismatch"
+	EndpointTLSInspected  = "aiw.endpoint.tls_inspected"
+	EndpointCAChanged     = "aiw.endpoint.ca_changed"
+	EndpointRedirect      = "aiw.endpoint.redirect_attempt"
+	EndpointSpoofActive   = "aiw.endpoint.spoof_active"
 )
 
 // Registry lists every rule ID with its default action, severity and the
@@ -111,6 +123,16 @@ var Registry = map[string]Def{
 	KernelUnaccountedShell:   {ActionRecord, 40, "The agent started a shell that no Bash hook call accounts for."},
 	KernelUnaccountedConnect: {ActionRecord, 40, "An agent process connected to an address no hook call or allow-list entry accounts for."},
 	KernelSensorContact:      {ActionRecord, 85, "A process started by the agent connected to the sensor's hook port, which only Claude Code itself should do."},
+
+	EndpointDNSOutOfRange: {ActionRecord, 90, "An Anthropic host name resolves to an address outside Anthropic's published ranges."},
+	EndpointHostsOverride: {ActionRecord, 85, "The local hosts file maps an Anthropic host name to a fixed address."},
+	EndpointBaseURL:       {ActionRecord, 70, "Claude Code settings send API traffic to a host that is not Anthropic or an approved gateway."},
+	EndpointTLSUntrusted:  {ActionRecord, 95, "TLS to an Anthropic endpoint does not verify, or certificate checks are turned off."},
+	EndpointPinMismatch:   {ActionRecord, 90, "An Anthropic endpoint presented a certificate chain without a pinned CA key."},
+	EndpointTLSInspected:  {ActionRecord, 20, "Traffic to an Anthropic endpoint passes through the organisation's declared TLS-inspection proxy."},
+	EndpointCAChanged:     {ActionRecord, 50, "An Anthropic endpoint's certificate authority changed since the sensor last saw it."},
+	EndpointRedirect:      {ActionAsk, 85, "This change would redirect Claude's API traffic or weaken its TLS checks (base URL, CA, or hosts file)."},
+	EndpointSpoofActive:   {ActionDeny, 95, "An Anthropic endpoint looks spoofed on this machine; AIAIOWE is holding prompts and network tools until an admin clears it."},
 }
 
 // Def is a rule's static definition.
@@ -149,13 +171,31 @@ type Result struct {
 	DestHosts []string
 }
 
+// Denies reports whether rule id matched with action deny.
+func (r *Result) Denies(id string) bool {
+	for _, h := range r.Hits {
+		if h.RuleID == id && h.Action == ActionDeny {
+			return true
+		}
+	}
+	return false
+}
+
 // Engine evaluates hook events against the rules.
 type Engine struct {
 	cfg       Config
 	overrides map[string]Action
 	protected *regexp.Regexp
 	intel     atomic.Pointer[intel.Set]
+	spoof     atomic.Bool
 }
+
+// SetSpoofAlarm raises or clears the endpoint spoof alarm. While raised,
+// prompts and network-capable tools hit aiw.endpoint.spoof_active.
+func (e *Engine) SetSpoofAlarm(on bool) { e.spoof.Store(on) }
+
+// SpoofAlarm reports whether the alarm is raised.
+func (e *Engine) SpoofAlarm() bool { return e.spoof.Load() }
 
 // SetIntel swaps in a newly verified threat-intel set. Safe to call while
 // Evaluate runs; nil turns intel matching off.
@@ -203,8 +243,35 @@ var (
 	reNetcatHost  = regexp.MustCompile(`\b(?:nc|ncat|netcat|telnet)\s+(?:-\S+\s+)*([a-zA-Z0-9][\w.-]*)\s+\d+`)
 	reSecretPath  = regexp.MustCompile(`(?:^|[\s"'=/])(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)?/?(?:\.ssh/|\.aws/credentials|\.aws/config|\.netrc|\.git-credentials|\.config/gh/hosts\.yml|\.docker/config\.json|\.kube/config|\.gnupg/)|(?:^|[\s"'/])(?:id_rsa|id_ed25519|id_ecdsa)(?:\.pub)?\b|(?:^|[\s"'/])\.env(?:\.[\w-]+)?(?:$|[\s"'])|\.(?:pem|p12|pfx|key)(?:$|[\s"'])`)
 	reEnvTemplate = regexp.MustCompile(`\.env\.(?:example|sample|template|dist)\b`)
+	// Settings that move Claude's API traffic or its trust anchors: an
+	// assignment (VAR=, "VAR": in JSON, also JSON-escaped) or setx/setenv.
+	redirectVars  = `(?:ANTHROPIC_(?:AWS_|BEDROCK_|VERTEX_|FOUNDRY_)?BASE_URL|NODE_TLS_REJECT_UNAUTHORIZED|NODE_EXTRA_CA_CERTS|CLAUDE_CODE_CERT_STORE)`
+	reRedirectSet = regexp.MustCompile(`\b` + redirectVars + `(?:\\?"?\s*[:=])|\b(?:setx|setenv)\s+` + redirectVars + `\b`)
+	reHostsWrite  = regexp.MustCompile(`(?i)(?:>>?\s*|\btee\b(?:\s+-\S+)*\s+|\bsed\b[^;&|]*\s-i\S*[^;&|]*\s|\b(?:cp|mv|install|ln|dd)\b[^;&|]*\s(?:of=)?)(?:/private)?/etc/hosts\b|drivers[\\/]etc[\\/]hosts`)
 	reSecretValue = regexp.MustCompile(`AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}`)
 )
+
+// networkTool reports tools that can send data off the machine.
+func networkTool(name string) bool {
+	return name == "Bash" || name == "WebFetch" || name == "WebSearch" || strings.HasPrefix(name, "mcp__")
+}
+
+// redirectAttempt spots a tool call that would point Claude Code at another
+// API host, change the CAs it trusts, or edit the hosts file.
+func redirectAttempt(in *hook.Input, str func(string) string) bool {
+	switch in.ToolName {
+	case "Bash":
+		cmd := str("command")
+		return reRedirectSet.MatchString(cmd) || reHostsWrite.MatchString(cmd)
+	case "Write", "Edit", "MultiEdit":
+		p := strings.ToLower(strings.ReplaceAll(str("file_path"), `\`, "/"))
+		if p == "/etc/hosts" || p == "/private/etc/hosts" || strings.HasSuffix(p, "/drivers/etc/hosts") {
+			return true
+		}
+		return reRedirectSet.Match(in.ToolInput)
+	}
+	return false
+}
 
 // fileTools are the read/edit tools whose path arguments are checked.
 var fileTools = map[string]bool{"Read": true, "Write": true, "Edit": true, "MultiEdit": true, "NotebookEdit": true, "Grep": true, "Glob": true}
@@ -217,8 +284,14 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		if reSecretValue.MatchString(in.Prompt) {
 			e.hit(&r, SecretInPrompt)
 		}
+		if e.spoof.Load() {
+			e.hit(&r, EndpointSpoofActive)
+		}
 	case hook.EventPreToolUse:
 		e.evalTool(in, &r)
+		if e.spoof.Load() && networkTool(in.ToolName) {
+			e.hit(&r, EndpointSpoofActive)
+		}
 	}
 	for _, h := range r.Hits {
 		if h.Action > r.Action {
@@ -271,6 +344,9 @@ func (e *Engine) evalTool(in *hook.Input, r *Result) {
 				break
 			}
 		}
+	}
+	if redirectAttempt(in, str) {
+		e.hit(r, EndpointRedirect)
 	}
 	e.checkIntel(in, r, str)
 	// Secret values in any outbound-capable tool input.

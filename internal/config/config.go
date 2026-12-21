@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 
+	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
@@ -43,6 +44,9 @@ type Config struct {
 	Rules rules.Config `json:"rules"`
 	SIEM  siem.Config  `json:"siem"`
 	Intel Intel        `json:"intel"`
+	// Endpoint checks that Anthropic's endpoints are not spoofed
+	// (docs/endpoints.md). On by default, alert only.
+	Endpoint endpoint.Config `json:"endpoint"`
 }
 
 // Intel configures the threat-intelligence feed (docs/intel.md).
@@ -109,6 +113,9 @@ func (c *Config) Validate() error {
 		if err := intel.CheckURL(c.Intel.URL); err != nil {
 			return fmt.Errorf("config: %w", err)
 		}
+	}
+	if err := c.Endpoint.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 	if c.Intel.RefreshMinutes < 0 || c.Intel.RefreshMinutes > 24*60 {
 		return fmt.Errorf("config: intel.refresh_minutes must be 0 (default 15) to 1440")

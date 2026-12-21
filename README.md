@@ -13,6 +13,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
 * **Watches the kernel (macOS).** Apple's `eslogger` (Endpoint Security) feeds the same reconciler: credential reads, settings writes, task-port requests and agents started without the launcher are reported. Detection only for now ([docs/macos.md](docs/macos.md)).
+* **Checks it is really Anthropic.** The names Claude Code talks to must resolve inside Anthropic's published address ranges, with no hosts-file or base-URL redirect, and present a certificate chain from the expected CA. Corporate TLS inspection is told apart from interception ([docs/endpoints.md](docs/endpoints.md)).
 * **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
 
 ## What it does not do
@@ -48,12 +49,13 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 | Path | What |
 | :- | :- |
-| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `kernel`, `managed-settings`, `verify-evidence`, `verify-intel` |
+| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `kernel`, `managed-settings`, `endpoints`, `verify-evidence`, `verify-intel` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
 | `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
 | `internal/rules` | Rules engine and rule registry |
+| `internal/endpoint`, `cmd/endpointscheck` | Anthropic endpoint spoofing checks and the daily manifest check ([docs/endpoints.md](docs/endpoints.md)) |
 | `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |
 | `internal/features` | Egress extractor and contract tests |
 | `internal/server` | Loopback hook endpoint |

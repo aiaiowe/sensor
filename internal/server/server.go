@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/policy"
@@ -60,6 +61,8 @@ type evidenceBody struct {
 	Actor     string       `json:"actor,omitempty"`
 	Run       string       `json:"run,omitempty"`
 	Gap       *gapEvidence `json:"gap,omitempty"`
+	// Endpoint is an Anthropic endpoint finding (kind "endpoint").
+	Endpoint *endpoint.Finding `json:"endpoint,omitempty"`
 }
 
 type gapEvidence struct {
@@ -132,7 +135,9 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				}}
 			}
 		case hook.EventUserPromptSubmit:
-			if s.PromptBlocking && len(res.Hits) > 0 {
+			// The spoof alarm blocks prompts whatever the prompt-blocking
+			// opt-in says: the admin opted in with endpoint.on_spoof.
+			if s.PromptBlocking && len(res.Hits) > 0 || res.Denies(rules.EndpointSpoofActive) {
 				decision = "block"
 				out = hook.BlockOutput{Decision: "block", Reason: reasons(res)}
 			}
@@ -185,6 +190,27 @@ func (s *Server) emit(ev *features.Event, res rules.Result) {
 		}
 		s.SIEM.Submit(f)
 	}
+}
+
+// EndpointFinding records one Anthropic endpoint finding: full detail in
+// local evidence, rule ID and a host HMAC in egress, reason to the SIEM.
+func (s *Server) EndpointFinding(f endpoint.Finding) {
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	now := s.Now()
+	h, err := s.Evidence.Append(evidenceBody{Kind: "endpoint", Decision: "none", Endpoint: &f}, now)
+	if err != nil {
+		s.evidenceErrs.Add(1)
+		s.Log.Error("evidence append failed", "err", err)
+	}
+	ev := s.Extractor.EndpointCheck(f.Rule, f.Host, h, now)
+	d := rules.Registry[f.Rule]
+	res := rules.Result{Hits: []rules.Hit{{RuleID: f.Rule, Severity: d.Severity, Reason: d.Reason}}, Score: d.Severity}
+	if f.Host != "" {
+		res.DestHosts = []string{f.Host}
+	}
+	s.emit(&ev, res)
 }
 
 // Startup records sensor start and any coverage gap since the last

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
@@ -269,5 +270,38 @@ func TestRunHeaderReachesEvidence(t *testing.T) {
 	sort.Strings(runs) // appends from back-to-back requests can land in either order
 	if strings.Join(runs, ",") != ",,4242" {
 		t.Fatalf("runs in evidence = %q, want two empty and 4242", runs)
+	}
+}
+
+// With the spoof alarm raised, prompts are blocked even though prompt
+// blocking is off, and shell calls are denied; read tools carry on. An
+// endpoint finding reaches egress as a host HMAC only.
+func TestSpoofAlarmBlocksPromptsAndNetworkTools(t *testing.T) {
+	r := newRig(t, false)
+	r.srv.Engine.SetSpoofAlarm(true)
+	prompt := map[string]any{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "hello"}
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); out["decision"] != "block" {
+		t.Errorf("prompt not blocked under spoof alarm: %v", out)
+	}
+	if _, out := r.post(t, "/v0/hook/pre-tool-use", preToolUse("Bash", map[string]string{"command": "ls"}), token); out == nil {
+		t.Error("Bash not denied under spoof alarm")
+	}
+	if _, out := r.post(t, "/v0/hook/pre-tool-use", preToolUse("Read", map[string]string{"file_path": "/tmp/x"}), token); out != nil {
+		t.Errorf("Read denied under spoof alarm: %v", out)
+	}
+	r.srv.Engine.SetSpoofAlarm(false)
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); out != nil {
+		t.Errorf("prompt blocked after alarm cleared: %v", out)
+	}
+
+	r.srv.EndpointFinding(endpoint.Finding{Rule: rules.EndpointDNSOutOfRange, Host: "api.anthropic.com", Addr: "203.0.113.7", Detail: "outside"})
+	sp := r.spool.String()
+	if !strings.Contains(sp, `"kind":"endpoint_check"`) || !strings.Contains(sp, rules.EndpointDNSOutOfRange) {
+		t.Fatalf("endpoint finding not spooled: %s", sp)
+	}
+	for _, leak := range []string{"203.0.113.7", "api.anthropic.com", "outside"} {
+		if strings.Contains(sp, leak) {
+			t.Errorf("%q leaked to egress", leak)
+		}
 	}
 }

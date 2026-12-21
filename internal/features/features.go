@@ -1,7 +1,7 @@
 // Package features turns a local hook event into the egress record: the
 // only data that ever leaves the customer boundary.
 //
-// The egress contract (schema/egress-event.v2.json, docs/schema.md) is
+// The egress contract (schema/egress-event.v3.json, docs/schema.md) is
 // enforced three ways:
 //  1. The Event type has no free-text fields. Every string field carries an
 //     `egress` tag naming its validator (enum, hex64, rule, ...).
@@ -27,10 +27,10 @@ import (
 )
 
 // SchemaVersion is the published egress schema identifier.
-const SchemaVersion = "aiaiowe.egress.v2"
+const SchemaVersion = "aiaiowe.egress.v3"
 
 // Event is the egress record. Adding a field is a schema change: update
-// schema/egress-event.v2.json, docs/schema.md and Validate together.
+// schema/egress-event.v3.json, docs/schema.md and Validate together.
 type Event struct {
 	SchemaVersion   string   `json:"schema_version" egress:"enum"`
 	EventID         string   `json:"event_id" egress:"uuid"`
@@ -65,11 +65,12 @@ const (
 	KindCoverageGap = "coverage_gap"
 	KindSensorStart = "sensor_start"
 	KindKernelEvent = "kernel_event"
+	KindEndpoint    = "endpoint_check"
 )
 
 var enums = map[string]map[string]bool{
 	"SchemaVersion":  set(SchemaVersion),
-	"Kind":           set(KindToolCall, KindPrompt, KindCoverageGap, KindSensorStart, KindKernelEvent),
+	"Kind":           set(KindToolCall, KindPrompt, KindCoverageGap, KindSensorStart, KindKernelEvent, KindEndpoint),
 	"HookEvent":      set("", hook.EventPreToolUse, hook.EventUserPromptSubmit),
 	"ToolClass":      set("", "shell", "web_fetch", "web_search", "mcp", "file_read", "file_write", "agent", "other"),
 	"ToolName":       set(append([]string{""}, builtinTools...)...),
@@ -187,6 +188,22 @@ func (x *Extractor) KernelEvent(rule string, run, dest, actor, evidenceHash stri
 	}
 	if actor != "" {
 		ev.ActorHMAC = x.HMAC("actor", actor)
+	}
+	ev.EvidenceHash = evidenceHash
+	return ev
+}
+
+// EndpointCheck builds the egress record for one Anthropic endpoint
+// finding. The host leaves only as an HMAC; the address, issuer and file
+// behind the finding stay in local evidence.
+func (x *Extractor) EndpointCheck(rule, host, evidenceHash string, now time.Time) Event {
+	ev := x.base(now)
+	ev.Kind = KindEndpoint
+	ev.Decision = "none"
+	ev.RuleIDs = []string{rule}
+	ev.RiskScore = rules.Registry[rule].Severity
+	if host != "" {
+		ev.DestHostHMACs = []string{x.HMAC("host", host)}
 	}
 	ev.EvidenceHash = evidenceHash
 	return ev

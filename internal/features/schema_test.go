@@ -11,10 +11,10 @@ import (
 	"github.com/aiaiowe/sensor/internal/rules"
 )
 
-// TestPublishedSchemaMatchesCode keeps schema/egress-event.v2.json and the
+// TestPublishedSchemaMatchesCode keeps schema/egress-event.v3.json and the
 // Event type in lock step: same field names, same enums, same rule IDs.
 func TestPublishedSchemaMatchesCode(t *testing.T) {
-	b, err := os.ReadFile("../../schema/egress-event.v2.json")
+	b, err := os.ReadFile("../../schema/egress-event.v3.json")
 	if err != nil {
 		t.Fatal(err)
 	}

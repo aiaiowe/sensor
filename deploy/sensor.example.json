@@ -20,5 +20,12 @@
     "min_score": 0,
     "export_all": false,
     "include_local_context": false
+  },
+  "endpoint": {
+    "interval_minutes": 15,
+    "on_spoof": "alert",
+    "ca_pins": [],
+    "inspection_cas": [],
+    "approved_gateways": []
   }
 }

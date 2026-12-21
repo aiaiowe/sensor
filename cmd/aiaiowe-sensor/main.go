@@ -6,6 +6,8 @@
 //	                                      print Claude Code managed settings
 //	aiaiowe-sensor kernel -config FILE    reconcile Tetragon events with hooks
 //	                                      (Linux, root; see docs/ebpf.md)
+//	aiaiowe-sensor endpoints [-config FILE] [-json]
+//	                                      check Anthropic endpoints for spoofing
 //	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
 //	aiaiowe-sensor verify-intel DIR       check a threat-intel feed directory
 //	aiaiowe-sensor version
@@ -56,6 +58,8 @@ func main() {
 		err = cmdManagedSettings(os.Args[2:])
 	case "kernel":
 		err = cmdKernel(os.Args[2:])
+	case "endpoints":
+		err = cmdEndpoints(os.Args[2:])
 	case "verify-evidence":
 		err = cmdVerify(os.Args[2:])
 	case "verify-intel":
@@ -72,7 +76,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|verify-evidence|verify-intel|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|endpoints|verify-evidence|verify-intel|version")
 	os.Exit(2)
 }
 
@@ -128,7 +132,8 @@ func cmdManagedSettings(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking})
+	b, err := policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
+		CertStore: c.Endpoint.CertStore})
 	if err != nil {
 		return err
 	}
@@ -267,6 +272,7 @@ func cmdServe(args []string) error {
 	if err := startIntel(ctx, c.Intel, eng, log); err != nil {
 		return err
 	}
+	go runEndpointMonitor(ctx, c, eng, s, log)
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
