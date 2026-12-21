@@ -101,9 +101,9 @@ var enums = map[string]map[string]bool{
 	"ToolName":       set(append([]string{""}, builtinTools...)...),
 	"PermissionMode": set("", "default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "other"),
 	"Decision":       set("none", "ask", "deny", "block"),
-	"QuerySource": set("", "main", "subagent", "auxiliary", "plugin_model_complete", "plugin_model_classify", "other"),
-	"Speed":  set("", "fast", "normal"),
-	"Effort": set("", "low", "medium", "high", "xhigh", "max"),
+	"QuerySource":    set("", "main", "subagent", "auxiliary", "plugin_model_complete", "plugin_model_classify", "other"),
+	"Speed":          set("", "fast", "normal"),
+	"Effort":         set("", "low", "medium", "high", "xhigh", "max"),
 }
 
 // builtinTools are Claude Code tool names published by Anthropic. Anything
