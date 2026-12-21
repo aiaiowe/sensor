@@ -3,6 +3,8 @@
 
 // Command aiaiowe-sensor is the AIAIOWE local sensor.
 //
+//	aiaiowe-sensor setup [-code CODE]     per-user install: init, user-settings,
+//	                                      enroll, launchd/systemd service
 //	aiaiowe-sensor init -dir DIR          create config, keys and token
 //	aiaiowe-sensor serve -config FILE     run the hook endpoint
 //	aiaiowe-sensor managed-settings -config FILE
@@ -69,6 +71,8 @@ func main() {
 		err = cmdUserSettings(os.Args[2:])
 	case "enroll":
 		err = cmdEnroll(os.Args[2:])
+	case "setup":
+		err = cmdSetup(os.Args[2:])
 	case "otel-headers":
 		err = cmdOTelHeaders(os.Args[2:])
 	case "kernel":
@@ -91,7 +95,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|version")
 	os.Exit(2)
 }
 
@@ -154,17 +158,21 @@ func cmdManagedSettings(args []string) error {
 	cfgPath := fs.String("config", "", "sensor config")
 	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor binary, run by Claude Code as otelHeadersHelper")
 	fs.Parse(args)
-	c, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
-	}
-	b, err := policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, SensorPath: *sensorPath, CertStore: c.Endpoint.CertStore})
+	b, err := managedSettingsJSON(*cfgPath, *sensorPath)
 	if err != nil {
 		return err
 	}
 	fmt.Println(string(b))
 	return nil
+}
+
+func managedSettingsJSON(cfgPath, sensorPath string) ([]byte, error) {
+	c, err := config.Load(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	return policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
+		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore})
 }
 
 func cmdVerify(args []string) error {

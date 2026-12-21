@@ -60,6 +60,8 @@ jobs:
         run: make deps-check
       - name: licence headers
         run: make license-check
+      - name: shellcheck installer and release scripts
+        run: shellcheck release/*.sh scripts/*.sh
       - name: vet and test (includes the egress contract tests)
         run: make test
       - name: race detector

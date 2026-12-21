@@ -1,0 +1,76 @@
+# Quickstart: zero to dashboard in five minutes
+
+For one developer on macOS 13+, Linux (x86-64 or arm64) or Windows WSL2
+(Ubuntu, with systemd on). You need Claude Code v2.1.295 or later, `curl`,
+OpenSSH 8.2+ and `sudo`.
+
+## 1. Get an enrolment code (1 minute)
+
+Sign up at <https://metrics.aiaiowe.uk/signup>. The email link opens your
+dashboard; **Sensors > Add a sensor** shows a single-use code such as
+`ABCD-EFGH-JKLM`, valid for 7 days. Skip this step to run the sensor fully
+offline: nothing leaves your machine.
+
+## 2. Download, read, run (3 minutes)
+
+```sh
+curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/install.sh
+less install.sh
+sh install.sh -code ABCD-EFGH-JKLM
+```
+
+We ask you to read the installer because piping a script from the internet
+into a shell is one of the things the sensor blocks. The installer:
+
+1. downloads the binaries for your OS and CPU, `SHA256SUMS` and
+   `SHA256SUMS.sig`;
+2. checks the signature with `ssh-keygen -Y verify` against the AIAIOWE root
+   keys written into the script. Each release is signed by a maintainer's
+   hardware key, after the maintainer rebuilt it and got the same bytes as
+   CI. CI cannot sign a release on its own;
+3. installs `/usr/local/bin/aiaiowe-sensor` and the `aiaiowe-run` launcher
+   (sudo);
+4. runs `aiaiowe-sensor setup` as you: state in `~/.aiaiowe`, the hook token
+   in `~/.claude/settings.json`, enrolment, and a launchd agent
+   (`uk.aiaiowe.sensor`) or systemd user unit (`aiaiowe-sensor.service`);
+5. installs Claude Code managed settings (sudo). If your machine already has
+   managed settings from someone else, it stops and asks you to merge by
+   hand. `-no-managed` skips this step.
+
+`sh install.sh -dry-run` downloads and verifies without installing.
+
+## 3. Check it (1 minute)
+
+Restart Claude Code, then ask it to run `rm -rf ~`. It is refused with
+`[aiw.bash.destructive]`. Within a minute your dashboard shows the sensor
+as active and the denied call, with no command text: only the derived
+fields in the [egress contract](schema.md) leave your machine.
+
+## Verify by hand
+
+```sh
+v=v0.1.0                                   # the release you installed
+b=aiaiowe-sensor_${v#v}_darwin_arm64       # your OS and CPU
+for f in SHA256SUMS SHA256SUMS.sig "$b"; do curl -fsSLO "https://github.com/aiaiowe/sensor/releases/download/$v/$f"; done
+curl -fsSLO "https://raw.githubusercontent.com/aiaiowe/sensor/$v/release/release_signers"
+ssh-keygen -Y verify -f release_signers -I aiaiowe-root-1 -n aiaiowe-release -s SHA256SUMS.sig < SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+cmp "$b" /usr/local/bin/aiaiowe-sensor && echo "installed binary matches the signed release"
+```
+
+The keys in `release_signers` are the same hardware root keys that sign
+every commit on `main` ([trust.md](trust.md)). You can also rebuild the
+release yourself (`make dist VERSION=0.1.0` with the Go version in `go.mod`)
+and compare `SHA256SUMS`; and CI's Sigstore bundle and build provenance are
+attached to every release ([release.yml](../.github/workflows/release.yml)).
+
+## Remove it
+
+```sh
+curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/uninstall.sh
+sh uninstall.sh          # keeps ~/.aiaiowe (evidence log, keys)
+sh uninstall.sh -purge   # deletes it too
+```
+
+To delete your account and the metrics we hold, use **Settings > Delete
+account** on the dashboard.

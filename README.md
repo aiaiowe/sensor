@@ -21,7 +21,17 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 Rules match command text. They are tripwires, not a sandbox: an agent that obfuscates a command can slip past them. On Linux the kernel layer closes part of that gap for the actions its policies cover. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
 
-## Quick start (macOS or Linux)
+## Install (macOS, Linux, WSL2)
+
+```sh
+curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/install.sh
+less install.sh                      # read it first; the sensor blocks curl | sh
+sh install.sh -code ABCD-EFGH-JKLM   # code from your dashboard; omit to stay offline
+```
+
+The installer checks a release signature made with a maintainer's hardware key and installs a per-user service. Step by step, and how to verify by hand: [docs/quickstart.md](docs/quickstart.md). How releases are cut: [docs/release.md](docs/release.md).
+
+## Build from source (macOS or Linux)
 
 ```sh
 make build
@@ -58,7 +68,8 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 | Path | What |
 | :- | :- |
-| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel` |
+| `release/` | `install.sh`, `uninstall.sh`, maintainer `sign-release.sh`, release keys |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |

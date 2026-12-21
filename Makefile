@@ -38,7 +38,8 @@ dist: toolchain-check
 	  GOOS=$$os GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
 	    -o dist/aiaiowe-run_$(VERSION)_$${os}_$$arch ./cmd/aiaiowe-run || exit 1; \
 	done
-	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* aiaiowe-run_$(VERSION)_* > SHA256SUMS
+	cp release/install.sh release/uninstall.sh dist/
+	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* aiaiowe-run_$(VERSION)_* install.sh uninstall.sh > SHA256SUMS
 
 # Builds twice from separate copies with separate build caches, then
 # compares hashes. REPRO_TMP must be a fresh, dedicated directory.
