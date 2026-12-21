@@ -6,6 +6,8 @@
 //	                                      print Claude Code managed settings
 //	aiaiowe-sensor enroll -config FILE -url URL -code CODE
 //	                                      register with the metrics server
+//	aiaiowe-sensor user-settings -config FILE
+//	                                      put the token in ~/.claude/settings.json
 //	aiaiowe-sensor otel-headers -env NAME print the OTLP auth header (helper)
 //	aiaiowe-sensor kernel -config FILE    reconcile Tetragon events with hooks
 //	                                      (Linux, root; see docs/ebpf.md)
@@ -60,6 +62,8 @@ func main() {
 		err = cmdServe(os.Args[2:])
 	case "managed-settings":
 		err = cmdManagedSettings(os.Args[2:])
+	case "user-settings":
+		err = cmdUserSettings(os.Args[2:])
 	case "enroll":
 		err = cmdEnroll(os.Args[2:])
 	case "otel-headers":
@@ -243,9 +247,9 @@ func cmdServe(args []string) error {
 	if err := server.CheckListen(c.Listen); err != nil {
 		return err
 	}
-	token := strings.TrimSpace(os.Getenv(c.TokenEnv))
-	if len(token) < 32 {
-		return fmt.Errorf("serve: $%s must hold the shared token (>= 32 chars)", c.TokenEnv)
+	token, err := loadToken(c.TokenEnv, filepath.Join(filepath.Dir(*cfgPath), "token"))
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
 	}
 	key, err := config.LoadKey(c.HMACKeyFile)
 	if err != nil {
@@ -411,14 +415,44 @@ func cmdEnroll(args []string) error {
 func cmdOTelHeaders(args []string) error {
 	fs := flag.NewFlagSet("otel-headers", flag.ExitOnError)
 	env := fs.String("env", "AIAIOWE_SENSOR_TOKEN", "environment variable holding the sensor token")
+	file := fs.String("token-file", "", "token file used when the variable is unset (default ~/.aiaiowe/token)")
 	fs.Parse(args)
-	token := strings.TrimSpace(os.Getenv(*env))
-	if len(token) < 32 {
-		return fmt.Errorf("otel-headers: $%s is not set", *env)
+	if *file == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			*file = filepath.Join(home, ".aiaiowe", "token")
+		}
+	}
+	token, err := loadToken(*env, *file)
+	if err != nil {
+		return fmt.Errorf("otel-headers: %w", err)
 	}
 	b, _ := json.Marshal(map[string]string{"Authorization": "Bearer " + token})
 	fmt.Println(string(b))
 	return nil
+}
+
+// loadToken returns the shared token from the environment, or from file
+// when the variable is unset, so a sensor started by launchd or systemd and
+// a Claude Code started from a GUI app or an old shell still have it.
+func loadToken(envName, file string) (string, error) {
+	if t := strings.TrimSpace(os.Getenv(envName)); t != "" {
+		if len(t) < 32 {
+			return "", fmt.Errorf("$%s must hold the shared token (>= 32 chars)", envName)
+		}
+		return t, nil
+	}
+	if file == "" {
+		return "", fmt.Errorf("$%s is not set", envName)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("$%s is not set and %w", envName, err)
+	}
+	t := strings.TrimSpace(string(b))
+	if len(t) < 32 {
+		return "", fmt.Errorf("%s must hold the shared token (>= 32 chars)", file)
+	}
+	return t, nil
 }
 
 // semver strips a leading "v" and any git suffix the egress schema rejects.

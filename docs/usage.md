@@ -17,7 +17,7 @@ The sensor receives Claude Code's own OpenTelemetry export on its loopback port,
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://127.0.0.1:47811` | The sensor itself. Claude Code appends `/v1/logs` and `/v1/metrics` |
 | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `delta` | Counters arrive as increments. Cumulative points are converted, but delta needs no state |
 | `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` | `0` | Claude Code does not serialise content at all. The sensor would drop it anyway; this is defence in depth |
-| `otelHeadersHelper` | `/usr/local/bin/aiaiowe-sensor otel-headers -env AIAIOWE_SENSOR_TOKEN` | Prints the bearer header from the developer's environment, so the token is never written into the world-readable managed settings file |
+| `otelHeadersHelper` | `/usr/local/bin/aiaiowe-sensor otel-headers -env AIAIOWE_SENSOR_TOKEN` | Prints the bearer header from the developer's environment, or from `~/.aiaiowe/token` when the variable is unset, so the token is never written into the world-readable managed settings file |
 
 The OTLP endpoints share the hook endpoint's guard: loopback only, no browser `Origin`, and the same bearer token.
 

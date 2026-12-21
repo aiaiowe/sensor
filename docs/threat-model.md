@@ -156,6 +156,7 @@ Design: [endpoints.md](endpoints.md). Boundary: Claude Code to Anthropic's API o
 | T52 | Pinning causes an outage when Anthropic rotates certificates (D) | Leaf pinning is not offered; CA pins are customer-set and documented as their risk; the default is trust on first use, which reports a change at severity 50 and never blocks | Mitigated by design |
 | T53 | Anthropic adds an address range before our manifest, so every customer reports a spoof at once (D) | Daily `endpoints-current` workflow against the live page; `alert` is the default | Partly mitigated: the window is up to a day plus a release |
 | T54 | The check runs from the sensor's process, so a spoof targeted at Claude Code's process alone is missed (S) | Settings and hook checks cover the usual way in | **Open.** Planned: match the kernel layer's connect events for Claude Code against the published ranges |
+| T55 | A Claude Code session started without the token (GUI app, IDE, old shell) fails every fail-closed hook, so the developer turns AIAIOWE off to get work done (D) | `user-settings` puts the token in the `env` block of `~/.claude/settings.json` (0600, same secret and protection as `~/.aiaiowe/token`); a missing token gets a 401 that names the fix; `serve` and `otel-headers` read the token file when the variable is unset | Mitigated (`TestMergeUserSettings`, `TestLoadTokenFallsBackToFile`; checked against Claude Code 2.1.353: hook 401 without the block, 200 with it). Found on customer zero, 2026-12-21 |
 
 ### Build and release (AS6)
 

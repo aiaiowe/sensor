@@ -109,6 +109,10 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 		if len(s.Token) == 0 || subtle.ConstantTimeCompare([]byte(got), s.Token) != 1 {
 			// Non-2xx: Claude Code treats it as a hook failure, so
 			// fail-closed hooks block and fail-open hooks continue.
+			if got == "" || strings.TrimSpace(got) == "Bearer" {
+				http.Error(w, "unauthorized: Claude Code sent no sensor token. Run `aiaiowe-sensor user-settings -config ~/.aiaiowe/sensor.json`, then restart Claude Code", http.StatusUnauthorized)
+				return
+			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
