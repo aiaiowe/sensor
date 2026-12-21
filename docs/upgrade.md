@@ -1,0 +1,70 @@
+# Upgrade and roll back
+
+Status: v0, 2026-12-21. Code: [`release/install.sh`](../release/install.sh).
+Threats: T56, T57, T67 to T69 in [threat-model.md](threat-model.md).
+
+## Commands
+
+| | Homebrew (macOS) | Without Homebrew |
+| :- | :- | :- |
+| Upgrade | `brew upgrade aiaiowe-sensor && aiaiowe-install` | download and read the new `install.sh`, then `sh install.sh` |
+| Go back | `aiaiowe-install -rollback` | `sh install.sh -rollback` |
+| See the live version | `/usr/local/bin/aiaiowe-sensor version` | the same |
+
+If you installed with `install.sh` and want Homebrew from now on, run `brew
+install aiaiowe/tap/aiaiowe-sensor` and then `aiaiowe-install`. It upgrades
+the sensor in place and keeps your enrolment, keys and evidence log.
+
+## Why Homebrew needs a second command
+
+Homebrew's directories belong to the developer, so any process running as the
+developer, a coding agent included, can write to them. The sensor watches
+those agents, so the copy that runs must be one they cannot change.
+
+So `brew` is only a courier. It downloads the signed release files and links
+two commands, `aiaiowe-install` and `aiaiowe-uninstall`. `aiaiowe-install`
+checks the hardware root signature and puts the sensor in root-owned
+`/usr/local`. `brew upgrade`, `brew cleanup` and `brew uninstall` therefore
+never touch the running sensor and cannot leave Claude Code without one.
+
+## What an upgrade does
+
+1. Checks the root signature on `SHA256SUMS`, then the binaries' hashes. It
+   refuses a release older than the installed one, unless you pass
+   `-allow-downgrade`.
+2. Copies the files to a root-owned directory and checks them again there.
+3. Test-runs the new version: it must start, report the signed version number
+   and read your existing config. If you use the policy helper, the new helper
+   must produce valid settings. A failure up to here changes nothing.
+4. Swaps the sensor, launcher and policy helper, each in one rename.
+5. Restarts the launchd agent (or systemd user unit) and waits up to 15
+   seconds for the **new** version to answer.
+6. Restarts the kernel layer if it is installed.
+7. Refreshes Claude Code's managed settings if the new version generates
+   different ones, and keeps a backup.
+
+While the sensor restarts, usually for a second or two, Claude Code refuses
+Bash, web and MCP calls. The calls can be retried straight after.
+
+## If it goes wrong
+
+| What happens | What the installer does |
+| :- | :- |
+| The new version does not answer, or you press Ctrl-C | Puts the old version back, restarts it and exits with an error |
+| The old version will not start either | Moves managed settings to `managed-settings.json.aiaiowe-off`, so that Claude Code does not refuse every command, and says that **no checks are running**. Fix the cause and run the installer again; it restores them |
+| Managed settings were edited by hand | Leaves them alone in every case. `-replace-managed` replaces them, with a backup |
+
+`-rollback` returns to the version that the last upgrade replaced, kept in
+root-owned `/usr/local/libexec/aiaiowe/previous`. It works offline. Running it
+again goes forward. Only one earlier version is kept; for an older one, use
+`-version vX.Y.Z -allow-downgrade`.
+
+## Limits
+
+* The kernel layer on macOS needs Full Disk Access, which macOS ties to the
+  exact binary until releases are signed with an Apple Developer ID. Expect to
+  grant it again after an upgrade ([macos.md](macos.md)).
+* On a Mac with several users, each user's sensor keeps running the old
+  version until that user next logs in.
+* On Intel Macs Homebrew uses `/usr/local` itself, and the developer can write
+  to its directories. The sensor is then less protected than on Apple silicon.

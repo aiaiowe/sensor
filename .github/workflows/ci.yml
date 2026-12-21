@@ -163,3 +163,38 @@ jobs:
           elif [ "$rc" -ne 0 ]; then
             exit "$rc"
           fi
+  # install.sh end to end: install, upgrade, failed upgrade, rollback, and that
+  # Claude Code is never left fail-closed without a sensor (docs/upgrade.md).
+  upgrade-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh release/upgrade_e2e.sh
+        env:
+          AIAIOWE_E2E: throwaway
+  # The Homebrew route on a real Mac, from a SHA-256 tap.
+  homebrew-e2e:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh release/homebrew_e2e.sh
+        env:
+          AIAIOWE_E2E: throwaway
