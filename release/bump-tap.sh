@@ -22,7 +22,10 @@ trap 'rm -rf "${work:?}"' EXIT
 trap 'exit 130' INT TERM
 
 gh release download "$tag" --repo aiaiowe/sensor --dir "$work" --pattern SHA256SUMS --pattern SHA256SUMS.sig
-"$top/release/formula.sh" "$work" > "$work/formula.rb"
+# The generator of that release, not of today's main: the tap's CI does the same.
+mkdir "$work/gen"
+for f in formula.sh release_signers; do git -C "$top" show "$tag:release/$f" > "$work/gen/$f"; done
+sh "$work/gen/formula.sh" "$work" > "$work/formula.rb"
 grep -q "releases/download/$tag/" "$work/formula.rb" || { echo "bump-tap.sh: SHA256SUMS is not for $tag" >&2; exit 1; }
 
 git clone --quiet "$tap_url" "$work/tap"
