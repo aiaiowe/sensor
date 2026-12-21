@@ -9,6 +9,8 @@
 //	aiaiowe-sensor otel-headers -env NAME print the OTLP auth header (helper)
 //	aiaiowe-sensor kernel -config FILE    reconcile Tetragon events with hooks
 //	                                      (Linux, root; see docs/ebpf.md)
+//	aiaiowe-sensor endpoints [-config FILE] [-json]
+//	                                      check Anthropic endpoints for spoofing
 //	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
 //	aiaiowe-sensor verify-intel DIR       check a threat-intel feed directory
 //	aiaiowe-sensor version
@@ -64,6 +66,8 @@ func main() {
 		err = cmdOTelHeaders(os.Args[2:])
 	case "kernel":
 		err = cmdKernel(os.Args[2:])
+	case "endpoints":
+		err = cmdEndpoints(os.Args[2:])
 	case "verify-evidence":
 		err = cmdVerify(os.Args[2:])
 	case "verify-intel":
@@ -80,7 +84,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|enroll|otel-headers|verify-evidence|verify-intel|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|version")
 	os.Exit(2)
 }
 
@@ -148,7 +152,7 @@ func cmdManagedSettings(args []string) error {
 		return err
 	}
 	b, err := policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, SensorPath: *sensorPath})
+		Usage: !c.DisableUsage, SensorPath: *sensorPath, CertStore: c.Endpoint.CertStore})
 	if err != nil {
 		return err
 	}
@@ -313,6 +317,7 @@ func cmdServe(args []string) error {
 		go up.Run(ctx)
 		log.Info("uploading egress", "url", c.Upload.URL)
 	}
+	go runEndpointMonitor(ctx, c, eng, s, log)
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()

@@ -89,3 +89,23 @@ func TestTelemetrySettings(t *testing.T) {
 		}
 	}
 }
+
+// cert_store lands in the same env block as the telemetry settings.
+func TestCertStoreJoinsTelemetryEnv(t *testing.T) {
+	b, err := ManagedSettings(Options{Listen: "127.0.0.1:47811", TokenEnv: "AIAIOWE_SENSOR_TOKEN", Usage: true, CertStore: "bundled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Env["CLAUDE_CODE_CERT_STORE"] != "bundled" || doc.Env["CLAUDE_CODE_ENABLE_TELEMETRY"] != "1" {
+		t.Errorf("env = %v", doc.Env)
+	}
+	if _, err := ManagedSettings(Options{Listen: "127.0.0.1:47811", TokenEnv: "T", CertStore: "mine"}); err == nil {
+		t.Error("bad cert store accepted")
+	}
+}

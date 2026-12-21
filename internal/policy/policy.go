@@ -49,6 +49,11 @@ type Options struct {
 	// events. Empty when Claude Code was started without the launcher.
 	RunEnv         string
 	TimeoutSeconds int
+	// CertStore, if set, pins CLAUDE_CODE_CERT_STORE ("bundled" or
+	// "system"): which CA store Claude Code trusts for Anthropic and every
+	// other TLS host. "bundled" stops a root added to the OS store from
+	// intercepting Claude Code (docs/endpoints.md).
+	CertStore string
 	// Usage wires Claude Code's OpenTelemetry export to the sensor's OTLP
 	// receiver (docs/usage.md). SensorPath is the installed sensor binary
 	// that serves as otelHeadersHelper.
@@ -119,6 +124,11 @@ func ManagedSettings(o Options) ([]byte, error) {
 	if o.PromptBlocking {
 		promptFailure = "block"
 	}
+	switch o.CertStore {
+	case "", "bundled", "system":
+	default:
+		return nil, fmt.Errorf("policy: cert store must be bundled or system, got %q", o.CertStore)
+	}
 	doc := map[string]any{
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
 		"allowManagedHooksOnly":  true,
@@ -150,6 +160,14 @@ func ManagedSettings(o Options) ([]byte, error) {
 		// The helper prints the bearer token from $TokenEnv, so the
 		// token never sits in this world-readable file.
 		doc["otelHeadersHelper"] = o.SensorPath + " otel-headers -env " + o.TokenEnv
+	}
+	if o.CertStore != "" {
+		env, _ := doc["env"].(map[string]string)
+		if env == nil {
+			env = map[string]string{}
+		}
+		env["CLAUDE_CODE_CERT_STORE"] = o.CertStore
+		doc["env"] = env
 	}
 	return json.MarshalIndent(doc, "", "  ")
 }

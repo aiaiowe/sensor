@@ -144,6 +144,19 @@ Design and policy list: [ebpf.md](ebpf.md). Adds trust boundary **B6**: Tetragon
 | T42 | AD1 reads the hook token from its environment and posts forged `PreToolUse` records so its own shells and connections look accounted for (S, R) | The connect policy reports every connection to the sensor port from the agent tree; the reconciler raises `aiw.kernel.sensor_contact` for any that is not Claude Code itself | Detected (`e2e.sh`). The forged records still enter the hook evidence log, marked by that finding. Planned: a hook transport the agent's children cannot reach |
 | T43 | The two "unaccounted" rules flag legitimate work (CDN address changes, shells Claude Code starts for itself) and train people to ignore findings (D) | Report-only, severity 40, one report per address per run, 10 s start-up grace | **Open**: thresholds untested on real use. Customer-zero week tunes them before any customer sees them |
 
+### Anthropic endpoint
+
+Design: [endpoints.md](endpoints.md). Boundary: Claude Code to Anthropic's API over the internet. Everything in AS1 crosses it; the sensor is beside this path, not on it.
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T49 | AD1 or AD3 sets `ANTHROPIC_BASE_URL` (or a sibling) so every later prompt and file goes to an attacker's server (S, I) | Hook rule `aiw.endpoint.redirect_attempt` asks before any shell or file edit that assigns it; the periodic check reads the environment and user and managed settings and reports a non-Anthropic, non-approved or non-HTTPS host | Mitigated for the agent path (`TestRedirectAttempt`) and detected for settings (`TestBaseURL`). A value set only in Claude Code's own launch environment is not seen |
+| T50 | DNS or hosts-file spoofing of `api.anthropic.com` (AD4 on hostile Wi-Fi, AD3 editing `/etc/hosts`) (S) | Resolved addresses must be inside Anthropic's published inbound ranges; hosts-file entries for Anthropic names outside them are reported; manifest kept equal to the published page by a daily CI check | Detected (`TestDNS`, `TestHostsFile`). Blocks prompts and network tools when `on_spoof` is `block` |
+| T51 | TLS interception by a root added to the OS store, or `NODE_TLS_REJECT_UNAUTHORIZED=0` (S, I) | Chain fetched as Claude Code would and verified; CA-key pins or trust on first use; declared inspection CAs reported separately as informational | Detected (`TestTLS`, `TestTOFU`). `cert_store: bundled` in managed settings prevents it where there is no corporate inspection |
+| T52 | Pinning causes an outage when Anthropic rotates certificates (D) | Leaf pinning is not offered; CA pins are customer-set and documented as their risk; the default is trust on first use, which reports a change at severity 50 and never blocks | Mitigated by design |
+| T53 | Anthropic adds an address range before our manifest, so every customer reports a spoof at once (D) | Daily `endpoints-current` workflow against the live page; `alert` is the default | Partly mitigated: the window is up to a day plus a release |
+| T54 | The check runs from the sensor's process, so a spoof targeted at Claude Code's process alone is missed (S) | Settings and hook checks cover the usual way in | **Open.** Planned: match the kernel layer's connect events for Claude Code against the published ranges |
+
 ### Build and release (AS6)
 
 | ID | Threat | Control | Status |
