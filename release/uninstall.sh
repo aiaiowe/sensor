@@ -16,8 +16,8 @@ case "$(uname -s)" in
 esac
 
 # Hooks first: managed settings that point at a stopped sensor block Bash.
-if sudo test -f "$managed" && sudo grep -q aiaiowe "$managed"; then
-  sudo rm -f "$managed"
+if sudo test -f "$managed" && sudo grep -qi aiaiowe "$managed"; then
+  sudo rm -f "${managed:?}"
   echo "removed $managed"
 fi
 if [ -x /usr/local/bin/aiaiowe-sensor ] && [ -f "$HOME/.aiaiowe/sensor.json" ]; then
@@ -31,7 +31,10 @@ else
   rm -f "$HOME/.config/systemd/user/aiaiowe-sensor.service"
   systemctl --user daemon-reload 2>/dev/null || true
 fi
-sudo rm -f /usr/local/bin/aiaiowe-sensor /usr/local/libexec/aiaiowe/aiaiowe-run
+sudo rm -f "${managed:?}.aiaiowe-off"
+sudo rm -f /usr/local/bin/aiaiowe-sensor /usr/local/bin/aiaiowe-policy-helper \
+  /usr/local/libexec/aiaiowe/aiaiowe-run /usr/local/libexec/aiaiowe/no-managed
+sudo rm -rf /usr/local/libexec/aiaiowe/previous /usr/local/libexec/aiaiowe/staged /usr/local/libexec/aiaiowe/undo
 sudo rmdir /usr/local/libexec/aiaiowe 2>/dev/null || true
 if [ "$purge" -eq 1 ]; then
   rm -rf "$HOME/.aiaiowe"

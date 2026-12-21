@@ -5,9 +5,34 @@ package main
 
 import (
 	"encoding/xml"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aiaiowe/sensor/internal/server"
 )
+
+// An upgrade is healthy only when the new version answers, not the old one.
+func TestWaitHealthyWantsThisVersion(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		v := "1.0.0"
+		if calls > 2 {
+			v = "1.1.0"
+		}
+		w.Header().Set(server.VersionHeader, v)
+	}))
+	defer srv.Close()
+	if err := waitHealthy(srv.URL, "1.1.0", 5*time.Second); err != nil || calls < 3 {
+		t.Fatalf("err %v after %d calls", err, calls)
+	}
+	if err := waitHealthy(srv.URL, "1.2.0", 300*time.Millisecond); err == nil {
+		t.Fatal("accepted another version")
+	}
+}
 
 func TestRenderServiceDarwin(t *testing.T) {
 	path, body, err := renderService("darwin", "/Users/you", "/usr/local/bin/aiaiowe-sensor", "/Users/you/.aiaiowe/sensor.json", "/Users/you/.aiaiowe")

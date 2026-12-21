@@ -35,6 +35,9 @@ import (
 // tools, therefore blocked).
 const MaxBody = 16 << 20
 
+// VersionHeader names the running sensor's version on /v0/healthz.
+const VersionHeader = "X-Aiaiowe-Version"
+
 // Server handles hook calls.
 type Server struct {
 	Engine         *rules.Engine
@@ -46,6 +49,7 @@ type Server struct {
 	PromptBlocking bool
 	Log            *slog.Logger
 	Now            func() time.Time
+	Version        string // reported on /v0/healthz
 
 	spoolMu      sync.Mutex
 	actor        string
@@ -121,6 +125,11 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v0/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
+		if s.Version != "" {
+			// setup compares this with its own version, so an upgrade is
+			// "healthy" only once the new binary is the one answering.
+			w.Header().Set(VersionHeader, s.Version)
+		}
 		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("POST /v0/hook/pre-tool-use", s.guard(s.handleHook(hook.EventPreToolUse)))

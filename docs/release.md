@@ -1,7 +1,7 @@
 # Cutting a release (maintainers)
 
-A release is two signatures by a human with a hardware key, around one CI
-build that must reproduce byte for byte.
+A release is a signed tag and signed checksums, both by a human with a
+hardware key, around one CI build that must reproduce byte for byte.
 
 1. **Tag.** On an up-to-date `main`: `git tag -s vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`
    (root key, PIN and touch).
@@ -15,6 +15,15 @@ build that must reproduce byte for byte.
    clean worktree, refuses to go on unless the local `SHA256SUMS` equals
    CI's, then signs it with the root key (`ssh-keygen -Y sign -n
    aiaiowe-release`, PIN and touch), uploads `SHA256SUMS.sig` and publishes.
+4. **The same command updates the Homebrew tap.** `sign-release.sh` ends by
+   running `release/bump-tap.sh vX.Y.Z`: it writes the formula from the signed
+   `SHA256SUMS` (`release/formula.sh`), checks the tap's signed history from
+   the genesis commit in `release/tap-genesis`, commits with the root key (a
+   second PIN and touch) and pushes. No CI token can write to the tap. If this
+   step fails, the release is still out; run `bump-tap.sh` again.
+
+Before tagging, make sure the last release can still read what the new one
+writes to `~/.aiaiowe`: `install.sh -rollback` depends on it.
 
 `install.sh` trusts only `SHA256SUMS.sig`. A compromised CI run can make a
 draft but cannot publish an installable release, and a compromised

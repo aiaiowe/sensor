@@ -88,14 +88,13 @@ Claude Code runs the program named in the `policyHelper` managed setting at star
 
 The sensor binary acts as the helper when it runs under the name `aiaiowe-policy-helper`, because `policyHelper` takes a path and no arguments. It reads the verified policy from disk (it never talks to the network), merges the organisation keys with the sensor's own hooks, and **always exits 0**: if the config or policy cannot be read or verified it writes the hooks-only settings and a warning on stderr, so a broken policy cannot lock developers out.
 
-Install (macOS or Linux, as an admin):
+Install (macOS or Linux): run the installer once with `-policy-helper`.
 
 ```
-sudo install -m 0755 /usr/local/bin/aiaiowe-sensor /usr/local/bin/aiaiowe-policy-helper
-aiaiowe-sensor managed-settings -policy-helper /usr/local/bin/aiaiowe-policy-helper
+sh install.sh -policy-helper        # Homebrew: aiaiowe-install -policy-helper
 ```
 
-Then place the printed JSON as Claude Code's managed settings file (`/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux). Re-run the `install` line after each sensor upgrade.
+It installs the helper at `/usr/local/bin/aiaiowe-policy-helper` and names it in Claude Code's managed settings. Later upgrades and rollbacks replace the helper together with the sensor, after checking that the new one produces valid settings ([upgrade.md](upgrade.md)).
 
 Organisation keys the helper emits: `allowedMcpServers` (by `serverUrl` or `serverCommand`) and `allowManagedMcpServersOnly` when the MCP default is `deny`; `deniedMcpServers`; `permissions.deny`; `disableBypassPermissionsMode`; `strictKnownMarketplaces`. In monitor mode no MCP keys are emitted. A key that would collide with one the sensor sets is refused.
 

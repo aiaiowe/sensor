@@ -29,7 +29,7 @@ less install.sh                      # read it first; the sensor blocks curl | s
 sh install.sh -code ABCD-EFGH-JKLM   # code from your dashboard; omit to stay offline
 ```
 
-The installer checks a release signature made with a maintainer's hardware key and installs a per-user service. Step by step, and how to verify by hand: [docs/quickstart.md](docs/quickstart.md). How releases are cut: [docs/release.md](docs/release.md).
+The installer checks a release signature made with a maintainer's hardware key and installs a per-user service. Step by step, and how to verify by hand: [docs/quickstart.md](docs/quickstart.md). Homebrew, upgrades and rollback: [docs/upgrade.md](docs/upgrade.md). How releases are cut: [docs/release.md](docs/release.md).
 
 ## Build from source (macOS or Linux)
 
@@ -68,7 +68,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 | Path | What |
 | :- | :- |
-| `release/` | `install.sh`, `uninstall.sh`, maintainer `sign-release.sh`, release keys |
+| `release/` | `install.sh` (install, upgrade, rollback), `uninstall.sh`, maintainer `sign-release.sh` and `bump-tap.sh`, Homebrew formula generator, release keys |
 | `cmd/aiaiowe-sensor` | CLI: `setup`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |

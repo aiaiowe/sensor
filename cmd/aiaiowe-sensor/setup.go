@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/config"
+	"github.com/aiaiowe/sensor/internal/server"
 )
 
 // cmdSetup is the per-user half of a one-command install (install.sh runs it
@@ -88,27 +89,31 @@ func cmdSetup(args []string) error {
 	if err != nil {
 		return err
 	}
-	return waitHealthy("http://"+c.Listen+"/v0/healthz", 15*time.Second)
+	return waitHealthy("http://"+c.Listen+"/v0/healthz", version, 15*time.Second)
 }
 
-// waitHealthy polls the sensor until it answers, so that install.sh never
-// installs fail-closed managed settings in front of a sensor that is down.
-func waitHealthy(url string, limit time.Duration) error {
+// waitHealthy polls the sensor until version want answers, so that install.sh
+// never installs fail-closed managed settings in front of a sensor that is
+// down, and never calls an upgrade done while the old process still answers.
+func waitHealthy(url, want string, limit time.Duration) error {
 	cl := &http.Client{Timeout: time.Second}
 	deadline := time.Now().Add(limit)
+	last := "no answer"
 	for {
 		resp, err := cl.Get(url)
 		if err == nil {
 			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				fmt.Println("sensor answering on", url)
+			got := resp.Header.Get(server.VersionHeader)
+			if resp.StatusCode == http.StatusOK && got == want {
+				fmt.Printf("sensor %s answering on %s\n", want, url)
 				return nil
 			}
+			last = fmt.Sprintf("status %d from version %q", resp.StatusCode, got)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("setup: sensor not answering on %s after %s; check the service log", url, limit)
+			return fmt.Errorf("setup: sensor %s not answering on %s after %s (%s); check the service log", want, url, limit, last)
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 }
 
@@ -188,6 +193,29 @@ func renderService(goos, home, bin, cfg, dir string) (string, []byte, error) {
 	return "", nil, fmt.Errorf("setup: no service support for %s; run the sensor yourself", goos)
 }
 
+// reloadAgent stops the launchd agent if it is loaded and loads it again from
+// path. bootout sends SIGTERM and returns before the job is gone; bootstrap
+// fails with "Input/output error" until it is, so wait and retry. The plist
+// has RunAtLoad, so loading it starts the sensor.
+func reloadAgent(dom, path string, limit time.Duration) error {
+	job := dom + "/" + launchdLabel
+	deadline := time.Now().Add(limit)
+	_ = exec.Command("launchctl", "bootout", job).Run() // not loaded yet is fine
+	for exec.Command("launchctl", "print", job).Run() == nil && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	for {
+		out, err := exec.Command("launchctl", "bootstrap", dom, path).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("setup: launchctl bootstrap %s %s: %v: %s", dom, path, err, bytes.TrimSpace(out))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 func installService(goos, home, bin, cfg, dir string) error {
 	path, body, err := renderService(goos, home, bin, cfg, dir)
 	if err != nil {
@@ -204,8 +232,9 @@ func installService(goos, home, bin, cfg, dir string) error {
 	switch goos {
 	case "darwin":
 		dom := fmt.Sprintf("gui/%d", os.Getuid())
-		_ = exec.Command("launchctl", "bootout", dom+"/"+launchdLabel).Run() // not loaded yet is fine
-		cmds = [][]string{{"launchctl", "bootstrap", dom, path}, {"launchctl", "kickstart", "-k", dom + "/" + launchdLabel}}
+		if err := reloadAgent(dom, path, 15*time.Second); err != nil {
+			return err
+		}
 	case "linux":
 		if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
 			return fmt.Errorf("setup: no systemd user session (WSL2: set [boot] systemd=true in /etc/wsl.conf and restart WSL); or run %s serve -config %s yourself", bin, cfg)

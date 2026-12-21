@@ -39,6 +39,17 @@ into a shell is one of the things the sensor blocks. The installer:
 
 `sh install.sh -dry-run` downloads and verifies without installing.
 
+### Or with Homebrew (macOS)
+
+```sh
+brew install aiaiowe/tap/aiaiowe-sensor
+aiaiowe-install -code ABCD-EFGH-JKLM
+```
+
+`brew` only downloads the signed release. `aiaiowe-install` is the installer
+above: it checks the root signature and does steps 2 to 5. Upgrades and
+rollback: [upgrade.md](upgrade.md).
+
 ## 3. Check it (1 minute)
 
 Restart Claude Code, then ask it to run `rm -rf ~`. It is refused with
@@ -71,6 +82,8 @@ curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/uninstall
 sh uninstall.sh          # keeps ~/.aiaiowe (evidence log, keys)
 sh uninstall.sh -purge   # deletes it too
 ```
+
+Installed with Homebrew: `aiaiowe-uninstall`, then `brew uninstall aiaiowe-sensor`.
 
 To delete your account and the metrics we hold, use **Settings > Delete
 account** on the dashboard.
