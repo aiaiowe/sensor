@@ -38,7 +38,7 @@ Generate the managed settings and install them (needs admin):
 # Linux:  sudo cp managed-settings.json /etc/claude-code/managed-settings.json
 ```
 
-Claude Code must see `AIAIOWE_SENSOR_TOKEN` in its environment; it sends it as a bearer token on hook calls and, through `otelHeadersHelper`, on telemetry. The settings expect the sensor at `/usr/local/bin/aiaiowe-sensor`; pass `-sensor-path` if it lives elsewhere.
+Claude Code must see `AIAIOWE_SENSOR_TOKEN`; it sends it as a bearer token on hook calls and, through `otelHeadersHelper`, on telemetry. A session started from a GUI app, an IDE or a shell that never exported it would fail every fail-closed hook (Bash, Write, Edit), so also run `./bin/aiaiowe-sensor user-settings -config ~/.aiaiowe/sensor.json` once: it puts the token in the `env` block of `~/.claude/settings.json` (mode 0600), which Claude Code applies at start. `serve` and `otel-headers` fall back to the token file when the variable is unset, so launchd and systemd units need no wrapper. The settings expect the sensor at `/usr/local/bin/aiaiowe-sensor`; pass `-sensor-path` if it lives elsewhere.
 
 To send egress to the AIAIOWE metrics server, enrol once with a code from your admin page, then restart the sensor:
 
