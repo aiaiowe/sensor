@@ -11,6 +11,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
+	"github.com/aiaiowe/sensor/internal/upload"
 )
 
 // Config is the sensor's on-disk configuration.
@@ -30,9 +31,14 @@ type Config struct {
 	EvidenceLog   string `json:"evidence_log"`
 	HeartbeatFile string `json:"heartbeat_file"`
 	// EgressSpool is where validated egress records are queued for upload.
-	// The SaaS uploader is a later milestone; the spool lets customers and
-	// auditors inspect exactly what would leave.
+	// The spool lets customers and auditors inspect exactly what leaves.
 	EgressSpool string `json:"egress_spool"`
+
+	// DisableUsage turns off the OTLP receiver for Claude Code telemetry
+	// (usage and cost rollups, docs/usage.md). On by default.
+	DisableUsage bool `json:"disable_usage"`
+	// Upload sends the spool to the metrics server. Off until enrolled.
+	Upload upload.Config `json:"upload"`
 
 	// PromptBlocking is the per-org opt-in. Off by default: prompts are
 	// scanned and recorded but never blocked, and the UserPromptSubmit hook
@@ -81,6 +87,7 @@ func Default() *Config {
 		HeartbeatFile: "heartbeat",
 		EgressSpool:   "egress.jsonl",
 		HMACKeyFile:   "hmac.key",
+		Upload:        upload.Config{KeyFile: "upload.key"},
 		Rules: rules.Config{
 			EgressAllow: []string{
 				"api.anthropic.com", "github.com", "*.github.com", "*.githubusercontent.com",
@@ -109,6 +116,17 @@ func (c *Config) Validate() error {
 		if err := intel.CheckURL(c.Intel.URL); err != nil {
 			return fmt.Errorf("config: %w", err)
 		}
+	}
+	if c.Upload.URL != "" {
+		if err := upload.CheckURL(c.Upload.URL); err != nil {
+			return fmt.Errorf("config: %w", err)
+		}
+		if c.Upload.KeyFile == "" {
+			return fmt.Errorf("config: upload.url needs upload.key_file")
+		}
+	}
+	if c.Upload.IntervalSeconds < 0 || c.Upload.IntervalSeconds > 3600 || c.Upload.BatchMax < 0 || c.Upload.BatchMax > 5000 {
+		return fmt.Errorf("config: upload.interval_seconds must be 0-3600 and upload.batch_max 0-5000")
 	}
 	if c.Intel.RefreshMinutes < 0 || c.Intel.RefreshMinutes > 24*60 {
 		return fmt.Errorf("config: intel.refresh_minutes must be 0 (default 15) to 1440")

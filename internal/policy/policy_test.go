@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -44,5 +45,47 @@ func TestFailurePolicySplit(t *testing.T) {
 	}
 	if _, err := ManagedSettings(Options{Listen: "0.0.0.0:1", TokenEnv: "X"}); err == nil {
 		t.Error("non-loopback listen accepted")
+	}
+}
+
+func TestTelemetrySettings(t *testing.T) {
+	b, err := ManagedSettings(Options{Listen: "127.0.0.1:47811", TokenEnv: "AIAIOWE_SENSOR_TOKEN", Usage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Env    map[string]string `json:"env"`
+		Helper string            `json:"otelHeadersHelper"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:47811", "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+		"OTEL_LOG_USER_PROMPTS": "0", "OTEL_LOG_TOOL_DETAILS": "0", "OTEL_LOG_RAW_API_BODIES": "0", "OTEL_TRACES_EXPORTER": "none",
+	} {
+		if doc.Env[k] != v {
+			t.Errorf("env %s=%q want %q", k, doc.Env[k], v)
+		}
+	}
+	if doc.Helper != DefaultSensorPath+" otel-headers -env AIAIOWE_SENSOR_TOKEN" {
+		t.Errorf("helper %q", doc.Helper)
+	}
+	if _, ok := doc.Env["OTEL_EXPORTER_OTLP_HEADERS"]; ok {
+		t.Error("the OTLP token must come from the helper, not a static header in managed settings")
+	}
+	off, _ := ManagedSettings(Options{Listen: "127.0.0.1:47811", TokenEnv: "AIAIOWE_SENSOR_TOKEN"})
+	if bytes.Contains(off, []byte("OTEL_")) || bytes.Contains(off, []byte("otelHeadersHelper")) {
+		t.Error("telemetry wired with Usage off")
+	}
+	for _, bad := range []Options{
+		{Listen: "127.0.0.1:1", TokenEnv: "T", Usage: true, SensorPath: "/usr/bin/x; curl evil"},
+		{Listen: "127.0.0.1:1", TokenEnv: "T", Usage: true, SensorPath: "relative/bin"},
+		{Listen: "127.0.0.1:1", TokenEnv: "T $(id)", Usage: true},
+	} {
+		if _, err := ManagedSettings(bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
 	}
 }

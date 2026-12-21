@@ -148,7 +148,9 @@ for r in secret_access port_squat kernel_code unguarded_agent sensor_contact; do
 done
 /usr/local/bin/aiaiowe-sensor verify-evidence "$kev" >/dev/null && pass "kernel evidence chain intact" || bad "kernel evidence chain broken"
 kegress="$cfg/s/kernel-egress.jsonl"
-if [ -s "$kegress" ] && jq -e -s 'all(.[]; .kind == "kernel_event" and .schema_version == "aiaiowe.egress.v2")' "$kegress" >/dev/null \
+# The newest published schema is the one the sensor writes.
+schema_ver="$(jq -r .properties.schema_version.const "$(ls "$(dirname "$0")"/../../schema/egress-event.v*.json | sort -V | tail -n 1)")"
+if [ -s "$kegress" ] && jq -e -s --arg v "$schema_ver" 'all(.[]; .kind == "kernel_event" and .schema_version == $v)' "$kegress" >/dev/null \
    && ! grep -q -e '/home' -e '\.ssh' -e '1\.1\.1\.1' -e 'python' "$kegress"; then
   pass "kernel egress has no paths, binaries or addresses"
 else
