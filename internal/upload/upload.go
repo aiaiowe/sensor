@@ -46,7 +46,11 @@ const (
 	HeaderTimestamp = "X-Aiaiowe-Timestamp"
 	HeaderSignature = "X-Aiaiowe-Signature"
 	IngestPath      = "/v1/ingest"
-	EnrollPath      = "/v1/enroll"
+	// PolicySyncPath is where a sensor asks for its organisation policy,
+	// signed like ingest but under PolicySignContext.
+	PolicySyncPath    = "/v1/policy/sync"
+	PolicySignContext = "aiaiowe-policy-sync-v1"
+	EnrollPath        = "/v1/enroll"
 	// MaxBatchBytes caps one request body before compression.
 	MaxBatchBytes = 1 << 20
 )
@@ -83,8 +87,14 @@ func CheckURL(s string) error {
 
 // SigningMessage is what the sensor signs for one request body.
 func SigningMessage(sensorID string, ts int64, body []byte) []byte {
+	return SigningMessageFor(SignContext, sensorID, ts, body)
+}
+
+// SigningMessageFor is SigningMessage under another context string, so a
+// signature for one endpoint cannot be replayed at another.
+func SigningMessageFor(context, sensorID string, ts int64, body []byte) []byte {
 	sum := sha256.Sum256(body)
-	return []byte(SignContext + "\n" + sensorID + "\n" + strconv.FormatInt(ts, 10) + "\n" + hex.EncodeToString(sum[:]))
+	return []byte(context + "\n" + sensorID + "\n" + strconv.FormatInt(ts, 10) + "\n" + hex.EncodeToString(sum[:]))
 }
 
 // LoadKey reads a hex Ed25519 seed.

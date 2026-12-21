@@ -113,7 +113,7 @@ func waitHealthy(url string, limit time.Duration) error {
 }
 
 func writeManagedSettings(cfg, bin, out string) error {
-	b, err := managedSettingsJSON(cfg, bin)
+	b, err := managedSettingsJSON(cfg, bin, "")
 	if err != nil {
 		return err
 	}

@@ -69,7 +69,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `release/` | `install.sh`, `uninstall.sh`, maintainer `sign-release.sh`, release keys |
-| `cmd/aiaiowe-sensor` | CLI: `setup`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel` |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
@@ -77,6 +77,8 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/rules` | Rules engine and rule registry |
 | `internal/endpoint`, `cmd/endpointscheck` | Anthropic endpoint spoofing checks and the daily manifest check ([docs/endpoints.md](docs/endpoints.md)) |
 | `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |
+| `internal/orgpolicy` | Organisation policy: format, verify (root delegation, online key, admin passkeys), compile, sync ([docs/policy.md](docs/policy.md)) |
+| `internal/mcpcfg` | Resolves an MCP server label to its real URL or command, in Claude Code's order |
 | `internal/features` | Egress extractor and contract tests |
 | `internal/server` | Loopback hook and OTLP endpoint |
 | `internal/otlp`, `internal/usage` | Claude Code telemetry decoder and per-minute rollup ([docs/usage.md](docs/usage.md)) |

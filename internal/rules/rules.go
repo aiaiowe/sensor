@@ -24,6 +24,8 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/intel"
+	"github.com/aiaiowe/sensor/internal/mcpcfg"
+	"github.com/aiaiowe/sensor/internal/orgpolicy"
 )
 
 // Action is what a rule asks the sensor to do.
@@ -99,6 +101,12 @@ const (
 	EndpointCAChanged     = "aiw.endpoint.ca_changed"
 	EndpointRedirect      = "aiw.endpoint.redirect_attempt"
 	EndpointSpoofActive   = "aiw.endpoint.spoof_active"
+	// Organisation policy (internal/orgpolicy, docs/policy.md). The policy
+	// entry or default sets the action; overrides cannot change these.
+	PolicyPackage         = "aiw.policy.package"
+	PolicyPackageUnlisted = "aiw.policy.package_unlisted"
+	PolicyMCP             = "aiw.policy.mcp"
+	PolicyMCPUnlisted     = "aiw.policy.mcp_unlisted"
 )
 
 // Registry lists every rule ID with its default action, severity and the
@@ -136,6 +144,11 @@ var Registry = map[string]Def{
 	EndpointCAChanged:     {ActionRecord, 50, "An Anthropic endpoint's certificate authority changed since the sensor last saw it."},
 	EndpointRedirect:      {ActionAsk, 85, "This change would redirect Claude's API traffic or weaken its TLS checks (base URL, CA, or hosts file)."},
 	EndpointSpoofActive:   {ActionDeny, 95, "An Anthropic endpoint looks spoofed on this machine; AIAIOWE is holding prompts and network tools until an admin clears it."},
+
+	PolicyPackage:         {ActionRecord, 70, "Your organisation's AIAIOWE policy lists this package."},
+	PolicyPackageUnlisted: {ActionRecord, 50, "This package is not on your organisation's AIAIOWE package list."},
+	PolicyMCP:             {ActionRecord, 75, "Your organisation's AIAIOWE policy lists this MCP server."},
+	PolicyMCPUnlisted:     {ActionRecord, 60, "This MCP server is not on your organisation's AIAIOWE list, or could not be identified by its URL or command."},
 }
 
 // Def is a rule's static definition.
@@ -186,11 +199,20 @@ func (r *Result) Denies(id string) bool {
 
 // Engine evaluates hook events against the rules.
 type Engine struct {
+	local Config // this machine's sensor.json rules
+	st    atomic.Pointer[engineState]
+	intel atomic.Pointer[intel.Set]
+	spoof atomic.Bool
+	// MCP resolves MCP tool labels to the server behind them, for policy.
+	MCP mcpcfg.Resolver
+}
+
+// engineState is everything a policy change swaps at once.
+type engineState struct {
 	cfg       Config
 	overrides map[string]Action
 	protected *regexp.Regexp
-	intel     atomic.Pointer[intel.Set]
-	spoof     atomic.Bool
+	pol       *orgpolicy.Compiled
 }
 
 // SetSpoofAlarm raises or clears the endpoint spoof alarm. While raised,
@@ -207,7 +229,17 @@ func (e *Engine) SetIntel(s *intel.Set) { e.intel.Store(s) }
 // New builds an engine. Unknown override IDs or actions are rejected so a
 // typo cannot silently disable a rule.
 func New(cfg Config) (*Engine, error) {
-	e := &Engine{cfg: cfg, overrides: map[string]Action{}}
+	e := &Engine{local: cfg}
+	st, err := buildState(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+	e.st.Store(st)
+	return e, nil
+}
+
+func buildState(cfg Config, pol *orgpolicy.Compiled) (*engineState, error) {
+	st := &engineState{cfg: cfg, overrides: map[string]Action{}, pol: pol}
 	for id, s := range cfg.Overrides {
 		if _, ok := Registry[id]; !ok {
 			return nil, &ConfigError{"unknown rule id in overrides: " + id}
@@ -216,7 +248,7 @@ func New(cfg Config) (*Engine, error) {
 		if !ok {
 			return nil, &ConfigError{"bad action for " + id + ": " + s}
 		}
-		e.overrides[id] = a
+		st.overrides[id] = a
 	}
 	branches := cfg.ProtectedBranch
 	if len(branches) == 0 {
@@ -226,8 +258,8 @@ func New(cfg Config) (*Engine, error) {
 	for i, b := range branches {
 		quoted[i] = regexp.QuoteMeta(b)
 	}
-	e.protected = regexp.MustCompile(`(^|[\s:/+])(` + strings.Join(quoted, "|") + `)(\s|$)`)
-	return e, nil
+	st.protected = regexp.MustCompile(`(^|[\s:/+])(` + strings.Join(quoted, "|") + `)(\s|$)`)
+	return st, nil
 }
 
 // ConfigError reports invalid engine configuration.
@@ -282,18 +314,19 @@ var fileTools = map[string]bool{"Read": true, "Write": true, "Edit": true, "Mult
 // Evaluate runs every applicable rule against one hook input.
 func (e *Engine) Evaluate(in *hook.Input) Result {
 	var r Result
+	st := e.st.Load()
 	switch in.HookEventName {
 	case hook.EventUserPromptSubmit:
 		if reSecretValue.MatchString(in.Prompt) {
-			e.hit(&r, SecretInPrompt)
+			e.hit(st, &r, SecretInPrompt)
 		}
 		if e.spoof.Load() {
-			e.hit(&r, EndpointSpoofActive)
+			e.hit(st, &r, EndpointSpoofActive)
 		}
 	case hook.EventPreToolUse:
-		e.evalTool(in, &r)
+		e.evalTool(st, in, &r)
 		if e.spoof.Load() && networkTool(in.ToolName) {
-			e.hit(&r, EndpointSpoofActive)
+			e.hit(st, &r, EndpointSpoofActive)
 		}
 	}
 	for _, h := range r.Hits {
@@ -308,7 +341,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	return r
 }
 
-func (e *Engine) evalTool(in *hook.Input, r *Result) {
+func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	var ti map[string]any
 	_ = json.Unmarshal(in.ToolInput, &ti)
 	str := func(k string) string { s, _ := ti[k].(string); return s }
@@ -317,50 +350,53 @@ func (e *Engine) evalTool(in *hook.Input, r *Result) {
 	case in.ToolName == "Bash":
 		cmd := str("command")
 		if reRmRF.MatchString(cmd) && reRmTarget.MatchString(cmd) {
-			e.hit(r, BashDestructive)
+			e.hit(st, r, BashDestructive)
 		}
 		if reDiskWipe.MatchString(cmd) {
-			e.hit(r, BashDiskWipe)
+			e.hit(st, r, BashDiskWipe)
 		}
 		if rePipeShell.MatchString(cmd) {
-			e.hit(r, BashPipeToShell)
+			e.hit(st, r, BashPipeToShell)
 		}
-		if m := reForcePush.FindString(cmd); m != "" && e.protected.MatchString(cmd) {
-			e.hit(r, BashForcePush)
+		if m := reForcePush.FindString(cmd); m != "" && st.protected.MatchString(cmd) {
+			e.hit(st, r, BashForcePush)
 		}
 		if secretPath(cmd) {
-			e.hit(r, SecretPathAccess)
+			e.hit(st, r, SecretPathAccess)
 		}
-		e.checkHosts(r, bashHosts(cmd))
+		e.checkHosts(st, r, bashHosts(cmd))
 	case in.ToolName == "WebFetch":
-		e.checkHosts(r, urlHosts(str("url")))
+		e.checkHosts(st, r, urlHosts(str("url")))
 	case in.ToolName == "WebSearch":
 		// No destination host; recorded for volume and cost only.
 	case strings.HasPrefix(in.ToolName, "mcp__"):
-		if !e.mcpApproved(mcpServer(in.ToolName)) {
-			e.hit(r, MCPUnapproved)
+		if st.pol != nil && st.pol.MCPActive() {
+			e.checkPolicyMCP(st, in, r)
+		} else if !st.mcpApproved(mcpServer(in.ToolName)) {
+			e.hit(st, r, MCPUnapproved)
 		}
 	case fileTools[in.ToolName]:
 		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
 			if p := str(k); p != "" && secretPath(" "+p) {
-				e.hit(r, SecretPathAccess)
+				e.hit(st, r, SecretPathAccess)
 				break
 			}
 		}
 	}
 	if redirectAttempt(in, str) {
-		e.hit(r, EndpointRedirect)
+		e.hit(st, r, EndpointRedirect)
 	}
-	e.checkIntel(in, r, str)
+	e.checkIntel(st, in, r, str)
+	e.checkPolicyPackages(st, in, r, str)
 	// Secret values in any outbound-capable tool input.
 	if in.ToolName == "Bash" || in.ToolName == "WebFetch" || strings.HasPrefix(in.ToolName, "mcp__") {
 		if reSecretValue.Match(in.ToolInput) {
-			e.hit(r, SecretInToolInput)
+			e.hit(st, r, SecretInToolInput)
 		}
 	}
 }
 
-func (e *Engine) hit(r *Result, id string) {
+func (e *Engine) hit(st *engineState, r *Result, id string) {
 	for _, h := range r.Hits {
 		if h.RuleID == id {
 			return
@@ -368,30 +404,30 @@ func (e *Engine) hit(r *Result, id string) {
 	}
 	d := Registry[id]
 	a := d.Default
-	if o, ok := e.overrides[id]; ok {
+	if o, ok := st.overrides[id]; ok {
 		a = o
 	}
 	r.Hits = append(r.Hits, Hit{RuleID: id, Action: a, Severity: d.Severity, Reason: d.Reason})
 }
 
-func (e *Engine) checkIntel(in *hook.Input, r *Result, str func(string) string) {
+func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func(string) string) {
 	set := e.intel.Load()
 	if set == nil {
 		return
 	}
 	for _, h := range r.DestHosts {
-		e.intelHit(r, IntelDest, set.MatchHost(h))
+		e.intelHit(st, r, IntelDest, set.MatchHost(h))
 	}
 	if in.ToolName == "Bash" {
 		for _, p := range intel.PackagesInCommand(str("command")) {
-			e.intelHit(r, IntelPackage, set.MatchPackage(p))
+			e.intelHit(st, r, IntelPackage, set.MatchPackage(p))
 		}
 	}
 }
 
 // intelHit merges indicator matches into one hit per rule: the strongest
 // action and highest severity win, and every indicator ID is kept.
-func (e *Engine) intelHit(r *Result, id string, hits []intel.Hit) {
+func (e *Engine) intelHit(st *engineState, r *Result, id string, hits []intel.Hit) {
 	if len(hits) == 0 {
 		return
 	}
@@ -407,8 +443,13 @@ func (e *Engine) intelHit(r *Result, id string, hits []intel.Hit) {
 	}
 	for _, m := range hits {
 		a, _ := ParseAction(m.Action)
-		if o, ok := e.overrides[id]; ok {
+		if o, ok := st.overrides[id]; ok {
 			a = o
+		}
+		if st.pol != nil && a == ActionDeny {
+			if x, ok := st.pol.IntelException(m.IndicatorID); ok {
+				a, _ = ParseAction(x) // policy exceptions lower deny to ask only
+			}
 		}
 		h.Action = max(h.Action, a)
 		h.Severity = max(h.Severity, m.Severity)
@@ -418,16 +459,16 @@ func (e *Engine) intelHit(r *Result, id string, hits []intel.Hit) {
 	}
 }
 
-func (e *Engine) checkHosts(r *Result, hosts []string) {
+func (e *Engine) checkHosts(st *engineState, r *Result, hosts []string) {
 	for _, h := range hosts {
 		r.DestHosts = appendUnique(r.DestHosts, h)
-		if !e.hostAllowed(h) {
-			e.hit(r, EgressUnknownHost)
+		if !st.hostAllowed(h) {
+			e.hit(st, r, EgressUnknownHost)
 		}
 	}
 }
 
-func (e *Engine) hostAllowed(h string) bool {
+func (st *engineState) hostAllowed(h string) bool {
 	h = strings.ToLower(strings.TrimSuffix(h, "."))
 	if h == "localhost" {
 		return true
@@ -435,7 +476,7 @@ func (e *Engine) hostAllowed(h string) bool {
 	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
 		return true
 	}
-	for _, a := range e.cfg.EgressAllow {
+	for _, a := range st.cfg.EgressAllow {
 		a = strings.ToLower(a)
 		if strings.HasPrefix(a, "*.") {
 			if strings.HasSuffix(h, a[1:]) {
@@ -448,8 +489,8 @@ func (e *Engine) hostAllowed(h string) bool {
 	return false
 }
 
-func (e *Engine) mcpApproved(server string) bool {
-	for _, s := range e.cfg.MCPApproved {
+func (st *engineState) mcpApproved(server string) bool {
+	for _, s := range st.cfg.MCPApproved {
 		if s == server {
 			return true
 		}

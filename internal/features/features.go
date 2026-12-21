@@ -4,7 +4,7 @@
 // Package features turns a local hook event into the egress record: the
 // only data that ever leaves the customer boundary.
 //
-// The egress contract (schema/egress-event.v4.json, docs/schema.md) is
+// The egress contract (schema/egress-event.v5.json, docs/schema.md) is
 // enforced three ways:
 //  1. The Event type has no free-text fields. Every string field carries an
 //     `egress` tag naming its validator (enum, hex64, rule, ...).
@@ -30,10 +30,10 @@ import (
 )
 
 // SchemaVersion is the published egress schema identifier.
-const SchemaVersion = "aiaiowe.egress.v4"
+const SchemaVersion = "aiaiowe.egress.v5"
 
 // Event is the egress record. Adding a field is a schema change: update
-// schema/egress-event.v4.json, docs/schema.md and Validate together.
+// schema/egress-event.v5.json, docs/schema.md and Validate together.
 type Event struct {
 	SchemaVersion   string   `json:"schema_version" egress:"enum"`
 	EventID         string   `json:"event_id" egress:"uuid"`
