@@ -5,6 +5,8 @@
 //
 //	aiaiowe-sensor setup [-code CODE]     per-user install: init, user-settings,
 //	                                      enroll, launchd/systemd service
+//	aiaiowe-sensor check                  print the running version, block a harmless
+//	                                      test command and list recent blocks
 //	aiaiowe-sensor init -dir DIR          create config, keys and token
 //	aiaiowe-sensor serve -config FILE     run the hook endpoint
 //	aiaiowe-sensor managed-settings -config FILE
@@ -79,6 +81,8 @@ func main() {
 		err = cmdUserSettings(os.Args[2:])
 	case "enroll":
 		err = cmdEnroll(os.Args[2:])
+	case "check":
+		err = cmdCheck(os.Args[2:])
 	case "setup":
 		err = cmdSetup(os.Args[2:])
 	case "otel-headers":
@@ -109,7 +113,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 

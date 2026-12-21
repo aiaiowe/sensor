@@ -129,6 +129,9 @@ func TestDenyDestructiveBash(t *testing.T) {
 		t.Fatalf("status %d", code)
 	}
 	hso, _ := out["hookSpecificOutput"].(map[string]any)
+	if msg, _ := out["systemMessage"].(string); !strings.Contains(msg, "AIAIOWE blocked") || !strings.Contains(msg, "[aiw.") {
+		t.Errorf("the person is not told about the block: %q", msg)
+	}
 	if hso["permissionDecision"] != "deny" {
 		t.Fatalf("want deny, got %v", out)
 	}

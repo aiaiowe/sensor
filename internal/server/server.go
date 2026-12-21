@@ -188,11 +188,17 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		case hook.EventPreToolUse:
 			if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
-				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
+				o := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
 					PermissionDecision:       decision,
 					PermissionDecisionReason: reasons(res),
 				}}
+				if res.Action == rules.ActionDeny {
+					// The reason goes to the model, which may paraphrase
+					// it; this goes to the person as written.
+					o.SystemMessage = "AIAIOWE blocked this tool call before it ran: " + reasons(res)
+				}
+				out = o
 			}
 		case hook.EventUserPromptSubmit:
 			// The spoof alarm blocks prompts whatever the prompt-blocking

@@ -362,10 +362,18 @@ cat <<EOF
 
 Done: aiaiowe-sensor $ver is running. Restart any open Claude Code sessions.
 EOF
+
+# Exit status 2 means a version from before the check command existed.
+if checked=$("$bin" check -recent 0 -config "$cfg" 2>&1); then
+  printf '\n%s\n\n' "$checked"
+elif [ $? -ne 2 ]; then
+  printf '\n%s\n\n' "$checked"
+  echo "WARNING: the sensor did not pass its own check. See $REPO_URL/blob/v$ver/docs/upgrade.md" >&2
+fi
 if [ -z "$old_ver" ]; then
   cat <<EOF
-Check it: ask Claude Code to run 'echo rm -rf ~' (it only prints text, so it is safe
-if the sensor is not working). It is denied with [aiw.bash.destructive].
+See it inside Claude Code: ask it to run 'echo rm -rf ~' (it only prints text, so it is
+safe if the sensor is not working). It is denied with [aiw.bash.destructive].
 Verify this install yourself: $REPO_URL/blob/v$ver/docs/quickstart.md
 EOF
 elif [ "$old_ver" != "$ver" ]; then

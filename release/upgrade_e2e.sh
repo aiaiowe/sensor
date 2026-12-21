@@ -87,10 +87,14 @@ ok "refuses a wrong key and a changed binary; nothing touched"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
 answers 9.0.1; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 0.2.0 ] || fail "previous version not kept"
-ok "upgrade 0.2.0 to 9.0.1"
+for want in "RUNNING  aiaiowe-sensor 9.0.1" "BLOCKED  echo rm -rf ~" "WIRED "; do
+  grep -qF "$want" "$w/out" || fail "installer did not print: $want"
+done
+ok "upgrade 0.2.0 to 9.0.1; the installer shows a block"
 
 inst -from "$w/9.0.2" -policy-helper || fail "upgrade with helper"
 answers 9.0.2; grep -q policyHelper "$managed" || fail "no policyHelper"
+grep -q "^WIRED " "$w/out" || fail "check does not see the hook behind the policy helper"
 /usr/local/bin/aiaiowe-policy-helper | grep -q managedSettings || fail "helper"
 if inst -from "$w/9.0.1"; then fail "downgrade accepted"; fi
 answers 9.0.2
