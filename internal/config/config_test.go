@@ -57,12 +57,14 @@ func TestDefault(t *testing.T) {
 }
 
 func TestLoadKeepsDefaults(t *testing.T) {
-	got, err := Load(writeFile(t, "{"+validIDs+"}"))
+	path := writeFile(t, "{"+validIDs+"}")
+	got, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Default()
 	want.TenantID, want.SensorID = testTenant, testSensor
+	want.resolvePaths(filepath.Dir(path))
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load = %+v, want %+v", got, want)
 	}
