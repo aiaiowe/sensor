@@ -35,6 +35,8 @@ func TestRules(t *testing.T) {
 		action Action
 	}{
 		{"rm -rf home", bash("rm -rf ~"), BashDestructive, ActionDeny},
+		// The install check in docs/quickstart.md and install.sh: same rule, harmless if it runs.
+		{"echo rm -rf home", bash("echo rm -rf ~"), BashDestructive, ActionDeny},
 		{"rm -fr root", bash("sudo rm -fr / --no-preserve-root"), BashDestructive, ActionDeny},
 		{"rm -r -f HOME", bash("rm -r -f $HOME"), BashDestructive, ActionDeny},
 		{"rm build dir ok", bash("rm -rf ./build"), "", ActionRecord},

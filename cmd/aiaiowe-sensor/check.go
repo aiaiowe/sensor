@@ -1,0 +1,245 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/aiaiowe/sensor/internal/config"
+	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/rules"
+	"github.com/aiaiowe/sensor/internal/server"
+	"github.com/aiaiowe/sensor/internal/store"
+)
+
+const (
+	checkSession = "aiaiowe-sensor-check"
+	// checkCommand trips the destructive rule but would only print text.
+	// check never executes it: it only asks the sensor for a verdict.
+	checkCommand = "echo rm -rf ~"
+	hookPath     = "/v0/hook/pre-tool-use"
+)
+
+// cmdCheck asks the running sensor for a verdict on a harmless command that
+// trips a rule, prints the block, and lists recent real blocks. It fails if
+// the sensor is down or does not block.
+func cmdCheck(args []string) error {
+	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	cfg := fs.String("config", "", "config file (default ~/.aiaiowe/sensor.json)")
+	managed := fs.String("managed-settings", managedSettingsPath(runtime.GOOS), "Claude Code managed settings file")
+	recent := fs.Int("recent", 5, "how many recent blocks to list")
+	fs.Parse(args)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if *cfg == "" {
+		*cfg = filepath.Join(home, ".aiaiowe", "sensor.json")
+	}
+	c, err := config.Load(*cfg)
+	if err != nil {
+		return err
+	}
+	token, err := loadToken(c.TokenEnv, filepath.Join(filepath.Dir(*cfg), "token"))
+	if err != nil {
+		return err
+	}
+	return check(os.Stdout, "http://"+c.Listen, token, *managed, c.EvidenceLog, *recent)
+}
+
+func managedSettingsPath(goos string) string {
+	switch goos {
+	case "darwin":
+		return "/Library/Application Support/ClaudeCode/managed-settings.json"
+	case "windows":
+		return `C:\Program Files\ClaudeCode\managed-settings.json`
+	}
+	return "/etc/claude-code/managed-settings.json"
+}
+
+func check(w io.Writer, base, token, managed, evidence string, recent int) error {
+	// No proxy: the token must only ever go to the loopback sensor.
+	cl := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+
+	resp, err := cl.Get(base + "/v0/healthz")
+	if err != nil {
+		fmt.Fprintf(w, "FAIL     no sensor answers on %s\n", base)
+		return errors.New("check: the sensor is not running")
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(w, "FAIL     %s answered with status %d\n", base, resp.StatusCode)
+		return errors.New("check: the sensor is not healthy")
+	}
+	ver := printable(resp.Header.Get(server.VersionHeader), 40)
+	if ver == "" {
+		ver = "(version not reported)"
+	}
+	fmt.Fprintf(w, "RUNNING  aiaiowe-sensor %s on %s\n", ver, base)
+
+	reason, err := probe(cl, base, token)
+	if err != nil {
+		fmt.Fprintf(w, "FAIL     not blocked: %s\n", checkCommand)
+		return fmt.Errorf("check: %w", err)
+	}
+	fmt.Fprintf(w, "BLOCKED  %s\n         %s\n", checkCommand, printable(reason, 200))
+
+	b, err := os.ReadFile(managed)
+	switch {
+	case err != nil:
+		fmt.Fprintf(w, "WARNING  Claude Code is not covered: cannot read %s\n", managed)
+	case !bytes.Contains(b, []byte(base+hookPath)):
+		fmt.Fprintf(w, "WARNING  Claude Code is not covered: %s does not send tool calls to this sensor\n", managed)
+	default:
+		fmt.Fprintf(w, "WIRED    Claude Code sends tool calls to this sensor (%s)\n", managed)
+	}
+
+	if recent <= 0 {
+		return nil
+	}
+	blocks, err := recentBlocks(evidence, recent)
+	if err != nil {
+		return fmt.Errorf("check: evidence log: %w", err)
+	}
+	if len(blocks) == 0 {
+		fmt.Fprintln(w, "\nNo tool calls blocked so far.")
+		return nil
+	}
+	fmt.Fprintln(w, "\nLast blocked tool calls:")
+	for _, l := range blocks {
+		fmt.Fprintln(w, "  "+l)
+	}
+	return nil
+}
+
+// probe returns the sensor's reason for denying checkCommand.
+func probe(cl *http.Client, base, token string) (string, error) {
+	input, _ := json.Marshal(map[string]string{"command": checkCommand})
+	body, _ := json.Marshal(hook.Input{
+		SessionID: checkSession, HookEventName: hook.EventPreToolUse, ToolName: "Bash", ToolInput: input,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+hookPath, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := cl.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return "", fmt.Errorf("the sensor refused the request with status %d", resp.StatusCode)
+	}
+	var out hook.PreToolUseOutput
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	d := out.HookSpecificOutput
+	if d.PermissionDecision != "deny" || !strings.Contains(d.PermissionDecisionReason, rules.BashDestructive) {
+		return "", fmt.Errorf("the sensor did not deny it with %s (is the rule overridden in the config?)", rules.BashDestructive)
+	}
+	return d.PermissionDecisionReason, nil
+}
+
+// recentBlocks lists the last n denied tool calls in the evidence log, oldest
+// first, leaving out check's own.
+func recentBlocks(path string, n int) ([]string, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []string
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			return out, nil // a partial last line is a write in progress
+		}
+		if err != nil {
+			return nil, err
+		}
+		if s, ok := describeBlock(line); ok {
+			out = append(out, s)
+			if len(out) > n {
+				out = out[1:]
+			}
+		}
+	}
+}
+
+func describeBlock(line []byte) (string, bool) {
+	var rec store.Record
+	var body struct {
+		Input    *hook.Input `json:"input"`
+		Hits     []rules.Hit `json:"hits"`
+		Decision string      `json:"decision"`
+	}
+	if json.Unmarshal(line, &rec) != nil || json.Unmarshal(rec.Body, &body) != nil {
+		return "", false
+	}
+	if body.Decision != "deny" || body.Input == nil || body.Input.SessionID == checkSession {
+		return "", false
+	}
+	var ids []string
+	for _, h := range body.Hits {
+		if h.Action == rules.ActionDeny && !slices.Contains(ids, h.RuleID) {
+			ids = append(ids, h.RuleID)
+		}
+	}
+	s := fmt.Sprintf("%s  %s  %s", rec.Time.Local().Format("2006-01-02 15:04:05"),
+		printable(body.Input.ToolName, 60), strings.Join(ids, ", "))
+	var in struct {
+		Command string `json:"command"`
+	}
+	// The output may be pasted into a ticket, so never repeat a secret.
+	secret := slices.ContainsFunc(body.Hits, func(h rules.Hit) bool { return h.RuleID == rules.SecretInToolInput })
+	if json.Unmarshal(body.Input.ToolInput, &in) == nil && in.Command != "" {
+		if secret {
+			s += "  (command hidden: it holds a secret)"
+		} else {
+			s += "  " + printable(in.Command, 80)
+		}
+	}
+	return s, true
+}
+
+// printable keeps agent-written text from driving the terminal.
+func printable(s string, limit int) string {
+	r := []rune(strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case !unicode.IsPrint(r):
+			return -1
+		}
+		return r
+	}, s))
+	if len(r) > limit {
+		return string(r[:limit]) + "..."
+	}
+	return string(r)
+}

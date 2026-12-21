@@ -52,10 +52,31 @@ rollback: [upgrade.md](upgrade.md).
 
 ## 3. Check it (1 minute)
 
-Restart Claude Code, then ask it to run `rm -rf ~`. It is refused with
-`[aiw.bash.destructive]`. Within a minute your dashboard shows the sensor
-as active and the denied call, with no command text: only the derived
-fields in the [egress contract](schema.md) leave your machine.
+```sh
+/usr/local/bin/aiaiowe-sensor check
+```
+
+It prints the running version, the block itself, whether Claude Code is wired
+to the sensor, and the last calls it blocked:
+
+```
+RUNNING  aiaiowe-sensor 0.4.0 on http://127.0.0.1:47811
+BLOCKED  echo rm -rf ~
+         Recursive force delete of a home or root path is blocked by AIAIOWE policy. [aiw.bash.destructive]
+WIRED    Claude Code sends tool calls to this sensor (/Library/Application Support/ClaudeCode/managed-settings.json)
+```
+
+`check` runs nothing: it only asks the sensor for a verdict. The probe is
+logged and counted like any other denied call.
+
+Then see it inside Claude Code: restart it and ask it to run `echo rm -rf ~`.
+It is refused with `[aiw.bash.destructive]`. The `echo` trips the same rule as
+the real command but only prints text, so if the sensor is not working you
+lose nothing. Never test a guard with a command you would regret.
+
+Within a minute your dashboard shows the sensor as active and the denied
+call, with no command text: only the derived fields in the
+[egress contract](schema.md) leave your machine.
 
 ## Verify by hand
 
