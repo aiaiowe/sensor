@@ -1,0 +1,28 @@
+{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"claude-code"}},{"key":"user.email","value":{"stringValue":"canary.user@example.com"}}]},
+ "scopeLogs":[{"scope":{"name":"com.anthropic.claude_code.events"},"logRecords":[
+  {"timeUnixNano":"1797840000000000000","body":{"stringValue":"claude_code.api_request"},"attributes":[
+   {"key":"event.name","value":{"stringValue":"api_request"}},
+   {"key":"session.id","value":{"stringValue":"canary-session-1"}},
+   {"key":"user.email","value":{"stringValue":"canary.user@example.com"}},
+   {"key":"model","value":{"stringValue":"claude-opus-5-5"}},
+   {"key":"cost_usd","value":{"doubleValue":0.0123}},
+   {"key":"cost_usd_micros","value":{"intValue":"12300"}},
+   {"key":"input_tokens","value":{"intValue":"1200"}},
+   {"key":"output_tokens","value":{"stringValue":"340"}},
+   {"key":"cache_read_tokens","value":{"intValue":5000}},
+   {"key":"cache_creation_tokens","value":{"intValue":"800"}},
+   {"key":"duration_ms","value":{"intValue":"2100"}},
+   {"key":"ttft_ms","value":{"doubleValue":450}},
+   {"key":"query_source","value":{"stringValue":"main"}},
+   {"key":"effort","value":{"stringValue":"high"}}]},
+  {"timeUnixNano":"1797840010000000000","attributes":[
+   {"key":"event.name","value":{"stringValue":"api_error"}},
+   {"key":"session.id","value":{"stringValue":"canary-session-1"}},
+   {"key":"model","value":{"stringValue":"claude-opus-5-5"}},
+   {"key":"error","value":{"stringValue":"CANARY error text with a secret AKIAABCDEFGHIJKLMNOP"}},
+   {"key":"status_code","value":{"stringValue":"429"}}]},
+  {"timeUnixNano":"1797840020000000000","attributes":[
+   {"key":"event.name","value":{"stringValue":"user_prompt"}},
+   {"key":"session.id","value":{"stringValue":"canary-session-1"}},
+   {"key":"prompt","value":{"stringValue":"CANARYprompt do the thing"}}]}
+ ]}]}]}

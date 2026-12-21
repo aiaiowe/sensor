@@ -78,7 +78,7 @@ Hooks are the agent's own account of its errand; the kernel is the record of wha
 
 **Joining the ledgers.** The launcher puts its own PID in the agent's environment as `AIAIOWE_RUN`. The managed settings send it on every hook call as the `X-Aiaiowe-Run` header, and the sensor stores it with the hook record (digits only; anything else is dropped). In Tetragon's events the same PID is the `aiaiowe-run` ancestor of every agent process. No content is needed to match the two.
 
-**Where it runs.** As root, one systemd instance per developer (`aiaiowe-kernel@USER`), because Tetragon's export is root-only. It reads that user's sensor config and hook evidence, and writes `kernel-evidence.jsonl` (hash-chained, local) and `kernel-egress.jsonl` (egress contract v2) beside them.
+**Where it runs.** As root, one systemd instance per developer (`aiaiowe-kernel@USER`), because Tetragon's export is root-only. It reads that user's sensor config and hook evidence, and writes `kernel-evidence.jsonl` (hash-chained, local) and `kernel-egress.jsonl` (egress contract, mode `0644` so the developer's own sensor can upload it; only root can write it) beside them.
 
 | Rule | Raised when | Severity |
 | :- | :- | :- |

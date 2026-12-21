@@ -21,11 +21,11 @@ Method: assets, trust boundaries and adversaries first, then STRIDE per componen
  Developer machine (customer boundary)                          | AIAIOWE SaaS
   Claude Code --HTTP, loopback, bearer token--> sensor          |
                                                   | evidence.jsonl (AS1, local)
-                                                  | egress.jsonl --features only--> | ingest (later milestone)
+                                                  | egress.jsonl --features only, signed batches--> | metrics ingest
                                                   | SIEM export --features + rule text--> customer SIEM (may be hosted)
 ```
 
-* **B1** Claude Code to sensor: same machine, same user, loopback TCP.
+* **B1** Claude Code to sensor: same machine, same user, loopback TCP. Hook calls and, since egress v3, Claude Code's OTLP telemetry.
 * **B2** Sensor to disk: files `0600` in a `0700` state directory.
 * **B3** Sensor to SIEM: network; the SIEM may be a third-party cloud.
 * **B4** Sensor to AIAIOWE SaaS: internet. Only the egress contract crosses it.
@@ -102,6 +102,11 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T19 | AD5 reverses hashed hosts or user names by dictionary (I) | HMAC under a tenant key that never leaves the machine | Mitigated |
 | T20 | AD5 infers activity from metadata: event counts, timing to the second, size buckets, rule hits (I) | Coarse buckets, second-level time | **Accepted.** This is the price of the product; it is disclosed here and in the public schema |
 | T21 | AD5 ships a sensor update that sends content (I, E) | Open source; reproducible builds; signed releases with provenance in a public log; customers can pin versions | Partly mitigated. **Planned (Phase 2):** sensor refuses to start unless its own measurement is in the transparency log |
+| T44 | Claude Code telemetry carries content (prompts, tool input, error text, email) into the sensor (I) | Managed settings force every `OTEL_LOG_*` content option off; the OTLP decoder reads named numeric fields only; rollups pass the same `Validate()` as hooks; canary test through the real receiver | Mitigated (`TestUsageEndToEnd`, `TestFromUsage`) |
+| T45 | A local process forges telemetry to inflate or hide spend (T) | Same token and loopback guard as hooks; the token comes from `otelHeadersHelper`, never the world-readable settings file; cost is labelled an estimate and reconciled with the invoice where the customer has one | Partly mitigated: a process running as the developer can read the token |
+| T46 | A stolen `upload.key` lets an attacker write records into the tenant (S, T) | Key file `0600`; server binds every key to one sensor and tenant and can revoke it; records still pass the egress contract server-side | Partly mitigated |
+| T47 | An enrolment code is intercepted and used to enrol a rogue sensor (S) | Codes are single-use, short-lived and shown only on the tenant's admin page; enrolment is HTTPS only; every enrolled sensor is listed for the admin | Planned (server side) |
+| T48 | Per-minute usage reveals working hours and activity of named developers to the SaaS (I) | Developers are `actor_hmac` pseudonyms; per-developer views off by default; names are resolved only in the customer's browser | Partly mitigated; disclosed |
 
 ### SIEM export (B3)
 

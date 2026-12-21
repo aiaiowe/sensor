@@ -82,11 +82,17 @@ func cmdKernel(args []string) error {
 		return err
 	}
 	defer ev.Close()
-	spool, err := os.OpenFile(filepath.Join(dir, "kernel-egress.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	// World-readable on purpose: it holds only egress-contract records,
+	// and the developer's own sensor uploads it (KernelSpool). Only root
+	// can write it.
+	spool, err := os.OpenFile(filepath.Join(dir, "kernel-egress.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	defer spool.Close()
+	if err := spool.Chmod(0o644); err != nil {
+		return err
+	}
 	exp, err := siem.New(c.SIEM, version, log)
 	if err != nil {
 		return err

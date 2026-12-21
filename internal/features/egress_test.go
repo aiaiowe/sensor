@@ -16,7 +16,7 @@ import (
 // field of Event must carry an egress validator tag. A new free-text field
 // fails CI here before it can ship.
 func TestEgressFieldsAllValidated(t *testing.T) {
-	allowed := map[string]bool{"enum": true, "uuid": true, "id": true, "semver": true, "time": true, "hex64": true, "rule": true}
+	allowed := map[string]bool{"enum": true, "uuid": true, "id": true, "semver": true, "time": true, "hex64": true, "rule": true, "model": true}
 	typ := reflect.TypeOf(Event{})
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)

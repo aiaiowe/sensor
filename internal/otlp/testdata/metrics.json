@@ -1,0 +1,14 @@
+{"resourceMetrics":[{"resource":{"attributes":[{"key":"session.id","value":{"stringValue":"canary-session-1"}}]},
+ "scopeMetrics":[{"metrics":[
+  {"name":"claude_code.active_time.total","unit":"s","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[
+    {"timeUnixNano":"1797840030000000000","asDouble":42.6,"attributes":[{"key":"type","value":{"stringValue":"user"}}]},
+    {"timeUnixNano":"1797840030000000000","asDouble":7.2,"attributes":[{"key":"type","value":{"stringValue":"cli"}}]}]}},
+  {"name":"claude_code.lines_of_code.count","sum":{"aggregationTemporality":1,"dataPoints":[
+    {"timeUnixNano":"1797840030000000000","asInt":"30","attributes":[{"key":"type","value":{"stringValue":"added"}}]},
+    {"timeUnixNano":"1797840030000000000","asInt":"4","attributes":[{"key":"type","value":{"stringValue":"removed"}}]}]}},
+  {"name":"claude_code.commit.count","sum":{"aggregationTemporality":1,"dataPoints":[{"timeUnixNano":"1797840030000000000","asInt":"1"}]}},
+  {"name":"claude_code.code_edit_tool.decision","sum":{"aggregationTemporality":1,"dataPoints":[
+    {"timeUnixNano":"1797840030000000000","asInt":"3","attributes":[{"key":"decision","value":{"stringValue":"accept"}},{"key":"language","value":{"stringValue":"Go"}}]},
+    {"timeUnixNano":"1797840030000000000","asInt":"1","attributes":[{"key":"decision","value":{"stringValue":"reject"}}]}]}},
+  {"name":"claude_code.cost.usage","sum":{"aggregationTemporality":1,"dataPoints":[{"asDouble":0.0123}]}}
+ ]}]}]}

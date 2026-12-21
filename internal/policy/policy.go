@@ -18,8 +18,11 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var reEnvName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
 
 // Matchers. A matcher with only letters, digits, _ and | is an exact list;
 // anything else is an unanchored JavaScript regex.
@@ -46,6 +49,36 @@ type Options struct {
 	// events. Empty when Claude Code was started without the launcher.
 	RunEnv         string
 	TimeoutSeconds int
+	// Usage wires Claude Code's OpenTelemetry export to the sensor's OTLP
+	// receiver (docs/usage.md). SensorPath is the installed sensor binary
+	// that serves as otelHeadersHelper.
+	Usage      bool
+	SensorPath string
+}
+
+// DefaultSensorPath is where install scripts put the sensor; the kernel
+// port policy allows only this binary to bind the sensor port.
+const DefaultSensorPath = "/usr/local/bin/aiaiowe-sensor"
+
+// telemetryEnv sends Claude Code's metrics and events to the sensor as
+// OTLP/HTTP JSON, delta temporality, with every content-bearing option
+// forced off. The sensor drops content anyway; this is defence in depth,
+// and stops Claude Code serialising it at all.
+func telemetryEnv(base string) map[string]string {
+	return map[string]string{
+		"CLAUDE_CODE_ENABLE_TELEMETRY":                      "1",
+		"OTEL_METRICS_EXPORTER":                             "otlp",
+		"OTEL_LOGS_EXPORTER":                                "otlp",
+		"OTEL_TRACES_EXPORTER":                              "none",
+		"OTEL_EXPORTER_OTLP_PROTOCOL":                       "http/json",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":                       base,
+		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+		"OTEL_LOG_USER_PROMPTS":                             "0",
+		"OTEL_LOG_ASSISTANT_RESPONSES":                      "0",
+		"OTEL_LOG_TOOL_DETAILS":                             "0",
+		"OTEL_LOG_TOOL_CONTENT":                             "0",
+		"OTEL_LOG_RAW_API_BODIES":                           "0",
+	}
 }
 
 type httpHook struct {
@@ -102,6 +135,21 @@ func ManagedSettings(o Options) ([]byte, error) {
 				{Hooks: []httpHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
 			},
 		},
+	}
+	if o.Usage {
+		if o.SensorPath == "" {
+			o.SensorPath = DefaultSensorPath
+		}
+		if strings.ContainsAny(o.SensorPath, " \t\"'$`;&|<>") || !strings.HasPrefix(o.SensorPath, "/") {
+			return nil, fmt.Errorf("policy: sensor path must be absolute with no spaces or shell characters, got %q", o.SensorPath)
+		}
+		if !reEnvName.MatchString(o.TokenEnv) {
+			return nil, fmt.Errorf("policy: token env name %q must match %s", o.TokenEnv, reEnvName)
+		}
+		doc["env"] = telemetryEnv(base)
+		// The helper prints the bearer token from $TokenEnv, so the
+		// token never sits in this world-readable file.
+		doc["otelHeadersHelper"] = o.SensorPath + " otel-headers -env " + o.TokenEnv
 	}
 	return json.MarshalIndent(doc, "", "  ")
 }
