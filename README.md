@@ -44,7 +44,9 @@ To send egress to the AIAIOWE metrics server, enrol once with a code from your a
 
 ```sh
 ./bin/aiaiowe-sensor enroll -config ~/.aiaiowe/sensor.json -code ABCD-EFGH-JKLM
-``` `onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
+```
+
+`onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
 
 Check it works: ask Claude Code to run `rm -rf ~`. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
 
@@ -76,4 +78,4 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 ## Licence
 
-AGPL-3.0-only (see [LICENSE](LICENSE)). A commercial licence is available for organisations that cannot use AGPL software. Contributions need a signed contributor licence agreement; see [CONTRIBUTING.md](CONTRIBUTING.md).
+AGPL-3.0-only (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). A commercial licence is available for organisations that cannot use AGPL software. Contributions need a signed contributor licence agreement ([CLA.md](CLA.md)); see [CONTRIBUTING.md](CONTRIBUTING.md). Every source file carries an SPDX header, checked by `make license-check`.

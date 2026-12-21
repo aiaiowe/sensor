@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package store is the local evidence log: an append-only, hash-chained
 // JSONL file that stays inside the customer boundary.
 //

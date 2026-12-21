@@ -9,7 +9,7 @@ export CGO_ENABLED=0
 export GOTOOLCHAIN=local
 export GOFLAGS=-mod=readonly
 
-.PHONY: all test build toolchain-check dist repro-check deps-check clean
+.PHONY: all test build toolchain-check dist repro-check deps-check license-check clean
 
 all: test build
 
@@ -49,6 +49,10 @@ repro-check:
 	cd $(REPRO_TMP)/a && GOCACHE=$(REPRO_TMP)/a/.cache $(MAKE) -s dist VERSION=$(VERSION)
 	cd $(REPRO_TMP)/b && GOCACHE=$(REPRO_TMP)/b/.cache $(MAKE) -s dist VERSION=$(VERSION)
 	diff $(REPRO_TMP)/a/dist/SHA256SUMS $(REPRO_TMP)/b/dist/SHA256SUMS && echo "reproducible: OK"
+
+# SPDX header on every Go and shell file.
+license-check:
+	@sh scripts/license-check.sh
 
 # Zero third-party dependencies is a security control (threat model T25).
 deps-check:

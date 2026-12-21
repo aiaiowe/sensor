@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command keyscheck compares a repository's trust directory with a signed
 // version of the keys in the AIAIOWE trust repository. See docs/trust.md.
 package main

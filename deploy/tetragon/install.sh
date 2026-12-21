@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install Tetragon with the AIAIOWE policies on one Linux host.
 #
 #   sudo deploy/tetragon/install.sh BIN_DIR

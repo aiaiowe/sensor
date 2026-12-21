@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command trustcheck verifies signed history from a pinned genesis commit.
 // See docs/trust.md.
 package main

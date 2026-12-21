@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command aiaiowe-sensor is the AIAIOWE local sensor.
 //
 //	aiaiowe-sensor init -dir DIR          create config, keys and token

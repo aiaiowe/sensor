@@ -1,0 +1,17 @@
+AIAIOWE sensor
+Copyright 2026 The AIAIOWE authors.
+
+Licensed under the GNU Affero General Public License v3.0 only
+(AGPL-3.0-only); see LICENSE. A commercial licence is also offered.
+
+"The AIAIOWE authors" means the copyright holders of this project: its
+founder, who will assign the copyright to the AIAIOWE company on
+incorporation, and contributors who signed the CLA (CLA.md), each for
+their own contributions.
+
+Much of this code was written with AI assistance (Claude Code) under human
+direction and review. Every commit on main is signed by a hardware-held key
+of a human maintainer; see docs/trust.md.
+
+The threat-intel feed data that the sensor downloads is not part of this
+source distribution and has its own licence.

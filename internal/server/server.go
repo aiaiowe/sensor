@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package server is the sensor's loopback HTTP endpoint for Claude Code
 // managed HTTP hooks.
 package server

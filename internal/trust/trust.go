@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package trust verifies that every commit after a pinned genesis commit was
 // signed by a key that the history itself already trusted. See docs/trust.md.
 //

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package endpoint checks that the Anthropic endpoints Claude Code talks to
 // are the real ones: names resolve inside Anthropic's published address
 // ranges, nothing overrides them locally, and TLS chains to an expected

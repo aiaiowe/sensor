@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package usage rolls Claude Code telemetry up into one record per
 // (minute, session, model, query source, speed, effort). Rolling up cuts
 // egress volume about tenfold and blurs per-request timing, which could

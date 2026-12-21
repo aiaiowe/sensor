@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install the AIAIOWE kernel reconciler on one Mac, with Apple's eslogger as
 # the kernel record (detection only; see docs/macos.md).
 #

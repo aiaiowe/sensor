@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package policy generates the Claude Code managed settings that wire hooks
 // to the sensor and encode the risk-split failure policy.
 //

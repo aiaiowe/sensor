@@ -1,5 +1,8 @@
 //go:build unix
 
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command aiaiowe-run starts a coding agent as its own child, so the kernel
 // layer can tell the agent's processes from everything else on the host.
 //

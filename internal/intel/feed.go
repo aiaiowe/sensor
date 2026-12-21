@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package intel loads, verifies and matches the AIAIOWE threat-intelligence
 // feed: AV-style definitions for AI agents, pulled by the sensor and matched
 // locally. No lookup ever leaves the machine at decision time.

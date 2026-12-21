@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package otlp decodes the OTLP/HTTP JSON that Claude Code exports
 // (OTEL_EXPORTER_OTLP_PROTOCOL=http/json) into a small set of usage
 // signals. Everything else in the payload, including any prompt, tool or
