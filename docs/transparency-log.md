@@ -80,7 +80,7 @@ they do not reach the dashboard or SIEM; that comes with egress v5.
 
 ## Check it yourself
 
-`internal/tlog` is the whole verifier and witness: under 1,000 lines, standard library
+`internal/tlog` is the whole verifier and witness: about 1,000 lines, standard library
 only, tested against a naive RFC 9162 tree for every size up to 70. The
 server's implementation is closed source; it does not need to be trusted,
 because every claim it makes is checked by this code.
