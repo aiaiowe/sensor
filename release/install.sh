@@ -364,7 +364,8 @@ Done: aiaiowe-sensor $ver is running. Restart any open Claude Code sessions.
 EOF
 if [ -z "$old_ver" ]; then
   cat <<EOF
-Check it: ask Claude Code to run 'rm -rf ~'. It is denied with [aiw.bash.destructive].
+Check it: ask Claude Code to run 'echo rm -rf ~' (it only prints text, so it is safe
+if the sensor is not working). It is denied with [aiw.bash.destructive].
 Verify this install yourself: $REPO_URL/blob/v$ver/docs/quickstart.md
 EOF
 elif [ "$old_ver" != "$ver" ]; then

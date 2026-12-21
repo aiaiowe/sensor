@@ -58,7 +58,7 @@ To send egress to the AIAIOWE metrics server, enrol once with a code from your a
 
 `onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
 
-Check it works: ask Claude Code to run `rm -rf ~`. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
+Check it works: ask Claude Code to run `echo rm -rf ~`. It trips the same rule as the real command but only prints text, so nothing is lost if the sensor is not working. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
 
 ## Verify a release
 
