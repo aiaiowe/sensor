@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package kernel reconciles what Claude Code's hooks said an agent would do
 // with what the kernel saw its processes do, and reports the difference.
 // The kernel record comes from Tetragon on Linux and from Apple's eslogger

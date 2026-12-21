@@ -58,12 +58,57 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: dependency gate (stdlib only)
         run: make deps-check
+      - name: licence headers
+        run: make license-check
+      - name: shellcheck installer and release scripts
+        run: shellcheck release/*.sh scripts/*.sh
       - name: vet and test (includes the egress contract tests)
         run: make test
       - name: race detector
         run: go test -race -count=1 ./...
       - name: reproducible build check
         run: make repro-check VERSION=0.0.0-ci REPRO_TMP=${{ runner.temp }}/repro
+  # Whole history, every branch the checkout sees. .gitleaks.toml allow-lists
+  # only fixed fake test values. The binary is pinned by SHA-256.
+  secret-scan:
+    runs-on: ubuntu-24.04
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: install gitleaks (pinned)
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
+      - name: scan history
+        run: '"$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts="--all" .'
+  # Every commit author on a pull request must be an org member or have
+  # signed the CLA (CLA.md) in .github/cla/signatures.txt. Reads only; the
+  # token is read-only on pull_request, including from forks.
+  cla:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: check CLA signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          ASSOC: ${{ github.event.pull_request.author_association }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: sh scripts/cla-check.sh
+
   # Loads the Tetragon policies into a real kernel and checks that they refuse
   # and report what docs/ebpf.md says. GitHub's Ubuntu runners have BTF,
   # kprobes and passwordless sudo; the runner is thrown away afterwards.

@@ -8,7 +8,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 * **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list, credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
 * **Fails safely, split by risk.** If the sensor is down, shell, web, MCP and unknown tools are blocked; read and edit tools carry on, and the gap is raised to your SIEM when the sensor returns. Prompt blocking is off unless an admin turns it on.
-* **Keeps evidence locally.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it).
+* **Keeps evidence locally, anchored publicly.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it). Once enrolled, the sensor anchors the chain head hourly in a shared transparency log and witnesses that log for everyone else: hashes only ([docs/transparency-log.md](docs/transparency-log.md)).
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
@@ -21,7 +21,17 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 Rules match command text. They are tripwires, not a sandbox: an agent that obfuscates a command can slip past them. On Linux the kernel layer closes part of that gap for the actions its policies cover. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and managed permission rules for containment, and this sensor for detection, evidence and policy.
 
-## Quick start (macOS or Linux)
+## Install (macOS, Linux, WSL2)
+
+```sh
+curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/install.sh
+less install.sh                      # read it first; the sensor blocks curl | sh
+sh install.sh -code ABCD-EFGH-JKLM   # code from your dashboard; omit to stay offline
+```
+
+The installer checks a release signature made with a maintainer's hardware key and installs a per-user service. Step by step, and how to verify by hand: [docs/quickstart.md](docs/quickstart.md). How releases are cut: [docs/release.md](docs/release.md).
+
+## Build from source (macOS or Linux)
 
 ```sh
 make build
@@ -44,7 +54,9 @@ To send egress to the AIAIOWE metrics server, enrol once with a code from your a
 
 ```sh
 ./bin/aiaiowe-sensor enroll -config ~/.aiaiowe/sensor.json -code ABCD-EFGH-JKLM
-``` `onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
+```
+
+`onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
 
 Check it works: ask Claude Code to run `rm -rf ~`. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
 
@@ -56,7 +68,8 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 | Path | What |
 | :- | :- |
-| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel` |
+| `release/` | `install.sh`, `uninstall.sh`, maintainer `sign-release.sh`, release keys |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
@@ -70,10 +83,11 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/upload` | Signed spool upload and enrolment |
 | `internal/policy` | Managed settings generator (failure policy) |
 | `internal/store` | Hash-chained evidence log |
+| `internal/tlog` | Transparency-log verifier and witness ([docs/transparency-log.md](docs/transparency-log.md)) |
 | `internal/siem` | CEF/syslog, OCSF, webhook export |
 | `schema/` | Published egress JSON Schema |
 | `docs/` | Data schema, threat model, intel feed |
 
 ## Licence
 
-AGPL-3.0-only (see [LICENSE](LICENSE)). A commercial licence is available for organisations that cannot use AGPL software. Contributions need a signed contributor licence agreement; see [CONTRIBUTING.md](CONTRIBUTING.md).
+AGPL-3.0-only (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). A commercial licence is available for organisations that cannot use AGPL software. Contributions need a signed contributor licence agreement ([CLA.md](CLA.md)); see [CONTRIBUTING.md](CONTRIBUTING.md). Every source file carries an SPDX header, checked by `make license-check`.

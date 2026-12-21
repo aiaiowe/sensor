@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package siem exports sensor findings to the customer's SIEM.
 //
 // Formats: CEF over syslog (RFC 5424 framing, UDP/TCP/TLS), OCSF JSON

@@ -67,6 +67,14 @@ Plain SHA-256 of a hostname or user name can be reversed by hashing a dictionary
 2. **Runtime:** `Event.Validate()` runs on every record. A failing record is dropped and counted (`egress_drops`), never sent.
 3. **CI:** `TestEgressFieldsAllValidated` fails if a field is added without a validator. `TestNoContentLeaks` pushes canary secrets, hostnames, paths and prompts through the real rules engine and extractor and fails if any canary reaches the wire. `TestPublishedSchemaMatchesCode` fails if the JSON Schema and the Go type drift apart.
 
+## 2a. Transparency-log anchor (leaves the boundary, hourly)
+
+Separate from the egress contract, enrolled sensors send one anchor per
+hour to the metrics server's transparency log: `sensor`, `hour`, `head`
+(the hash of the last evidence record, which is salted) and `seq` (the
+record count). Nothing else. Format and reasoning:
+[transparency-log.md](transparency-log.md).
+
 ## 3. SIEM export
 
 * **CEF over syslog:** RFC 5424 framing; UDP, TCP or TLS (RFC 6587 octet counting on streams). Facility `local4`. `signatureId` is the highest-severity rule ID. Extension keys: `rt`, `act`, `externalId`, `cs1` rule IDs, `cs2` tool, `cs3` tool class, `cs4` session HMAC, `cs5` evidence hash, `cn1` risk score, `cn2` latency, `cn3` gap seconds, `msg` static rule text. `dhost` and `suser` only with `include_local_context`.

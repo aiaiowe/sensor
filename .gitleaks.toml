@@ -1,0 +1,12 @@
+# Secret scanning config for CI (.github/workflows/ci.yml, job secret-scan).
+# Extends the default gitleaks rules. Allow-list only fixed, obviously fake
+# test values, never paths: a real key added beside a fixture must still fail.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake credentials used as test fixtures"
+regexes = [
+  '''AKIAABCDEFGHIJKLMNOP''',
+  '''0123456789abcdef0123456789abcdef''',
+]

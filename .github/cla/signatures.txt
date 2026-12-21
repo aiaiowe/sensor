@@ -1,0 +1,4 @@
+# AIAIOWE CLA signatures. One line per contributor, added by the contributor
+# in a commit they authored:   <GitHub user ID> <login> <YYYY-MM-DD> CLA-v1
+# Members of the aiaiowe organisation are covered by their own agreements
+# and are not listed. See CLA.md.

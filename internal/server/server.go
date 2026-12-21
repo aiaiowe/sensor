@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package server is the sensor's loopback HTTP endpoint for Claude Code
 // managed HTTP hooks.
 package server
@@ -64,6 +67,27 @@ type evidenceBody struct {
 	Gap       *gapEvidence `json:"gap,omitempty"`
 	// Endpoint is an Anthropic endpoint finding (kind "endpoint").
 	Endpoint *endpoint.Finding `json:"endpoint,omitempty"`
+	// Tlog is a transparency-log finding (kind "tlog").
+	Tlog *tlogFinding `json:"tlog,omitempty"`
+}
+
+type tlogFinding struct {
+	Rule   string `json:"rule"`
+	Detail string `json:"detail"`
+}
+
+// TlogFinding records a transparency-log witness finding (split view,
+// rollback, key change, missing inclusion) in the local evidence log.
+// It does not go to egress: the contract has no field for it yet.
+func (s *Server) TlogFinding(rule, detail string) {
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if _, err := s.Evidence.Append(evidenceBody{Kind: "tlog", Decision: "none", Tlog: &tlogFinding{Rule: rule, Detail: detail}}, s.Now()); err != nil {
+		s.evidenceErrs.Add(1)
+		s.Log.Error("evidence append failed", "err", err)
+	}
+	s.Log.Error("transparency log finding", "rule", rule, "detail", detail)
 }
 
 type gapEvidence struct {

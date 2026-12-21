@@ -9,7 +9,7 @@ export CGO_ENABLED=0
 export GOTOOLCHAIN=local
 export GOFLAGS=-mod=readonly
 
-.PHONY: all test build toolchain-check dist repro-check deps-check clean
+.PHONY: all test build toolchain-check dist repro-check deps-check license-check clean
 
 all: test build
 
@@ -38,7 +38,8 @@ dist: toolchain-check
 	  GOOS=$$os GOARCH=$$arch go build $(GOFLAGS_REPRO) -ldflags '$(LDFLAGS)' \
 	    -o dist/aiaiowe-run_$(VERSION)_$${os}_$$arch ./cmd/aiaiowe-run || exit 1; \
 	done
-	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* aiaiowe-run_$(VERSION)_* > SHA256SUMS
+	cp release/install.sh release/uninstall.sh dist/
+	cd dist && sha256sum aiaiowe-sensor_$(VERSION)_* aiaiowe-run_$(VERSION)_* install.sh uninstall.sh > SHA256SUMS
 
 # Builds twice from separate copies with separate build caches, then
 # compares hashes. REPRO_TMP must be a fresh, dedicated directory.
@@ -49,6 +50,10 @@ repro-check:
 	cd $(REPRO_TMP)/a && GOCACHE=$(REPRO_TMP)/a/.cache $(MAKE) -s dist VERSION=$(VERSION)
 	cd $(REPRO_TMP)/b && GOCACHE=$(REPRO_TMP)/b/.cache $(MAKE) -s dist VERSION=$(VERSION)
 	diff $(REPRO_TMP)/a/dist/SHA256SUMS $(REPRO_TMP)/b/dist/SHA256SUMS && echo "reproducible: OK"
+
+# SPDX header on every Go and shell file.
+license-check:
+	@sh scripts/license-check.sh
 
 # Zero third-party dependencies is a security control (threat model T25).
 deps-check:

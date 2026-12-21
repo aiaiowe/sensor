@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package rules is the v0 agent-action rules engine.
 //
 // Rules run inline on every hook call and must stay fast (p99 target for the

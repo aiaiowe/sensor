@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package store is the local evidence log: an append-only, hash-chained
 // JSONL file that stays inside the customer boundary.
 //
@@ -93,6 +96,14 @@ func (l *Log) Append(body any, now time.Time) (string, error) {
 	}
 	l.seq, l.prev = r.Seq, r.Hash
 	return r.Hash, nil
+}
+
+// Head returns the sequence number and hash of the last record (0 and
+// GenesisHash for an empty log).
+func (l *Log) Head() (uint64, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seq, l.prev
 }
 
 // Sync flushes buffered records to disk. The sensor calls it every second

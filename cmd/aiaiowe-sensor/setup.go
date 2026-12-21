@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"text/template"
+	"time"
+
+	"github.com/aiaiowe/sensor/internal/config"
+)
+
+// cmdSetup is the per-user half of a one-command install (install.sh runs it
+// as the developer, never as root). It is safe to run again: each step keeps
+// what is already there.
+//
+//  1. init the state directory, unless sensor.json exists
+//  2. put the hook token in ~/.claude/settings.json (user-settings)
+//  3. enrol with the metrics server, if -code is given
+//  4. install and start a per-user service (launchd agent or systemd --user)
+//  5. write managed-settings.json beside the config, for an admin to install
+func cmdSetup(args []string) error {
+	fs := flag.NewFlagSet("setup", flag.ExitOnError)
+	home, _ := os.UserHomeDir()
+	dir := fs.String("dir", filepath.Join(home, ".aiaiowe"), "state directory")
+	code := fs.String("code", "", "enrolment code from your dashboard (optional)")
+	url := fs.String("url", "https://metrics.aiaiowe.uk", "metrics server")
+	sensorPath := fs.String("sensor-path", "", "installed sensor binary (default: this binary)")
+	noService := fs.Bool("no-service", false, "do not install a launchd/systemd service")
+	fs.Parse(args)
+	if os.Geteuid() == 0 {
+		return errors.New("setup: run as the developer, not root (install.sh does the root steps)")
+	}
+	bin := *sensorPath
+	if bin == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if bin, err = filepath.EvalSymlinks(exe); err != nil {
+			return err
+		}
+	}
+	cfg := filepath.Join(*dir, "sensor.json")
+
+	if _, err := os.Stat(cfg); errors.Is(err, os.ErrNotExist) {
+		if err := cmdInit([]string{"-dir", *dir}); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else {
+		fmt.Printf("kept %s\n", cfg)
+	}
+	if err := cmdUserSettings([]string{"-config", cfg}); err != nil {
+		return err
+	}
+	if *code != "" {
+		if c, err := config.Load(cfg); err == nil && c.Upload.URL != "" {
+			fmt.Printf("already enrolled with %s; ignoring -code\n", c.Upload.URL)
+		} else if err := cmdEnroll([]string{"-config", cfg, "-url", *url, "-code", *code}); err != nil {
+			return err
+		}
+	}
+	ms := filepath.Join(*dir, "managed-settings.json")
+	if err := writeManagedSettings(cfg, bin, ms); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s (an admin installs it; install.sh does)\n", ms)
+	if *noService {
+		fmt.Printf("no service installed; run: %s serve -config %s\n", bin, cfg)
+		return nil
+	}
+	if err := installService(runtime.GOOS, home, bin, cfg, *dir); err != nil {
+		return err
+	}
+	c, err := config.Load(cfg)
+	if err != nil {
+		return err
+	}
+	return waitHealthy("http://"+c.Listen+"/v0/healthz", 15*time.Second)
+}
+
+// waitHealthy polls the sensor until it answers, so that install.sh never
+// installs fail-closed managed settings in front of a sensor that is down.
+func waitHealthy(url string, limit time.Duration) error {
+	cl := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(limit)
+	for {
+		resp, err := cl.Get(url)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				fmt.Println("sensor answering on", url)
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("setup: sensor not answering on %s after %s; check the service log", url, limit)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func writeManagedSettings(cfg, bin, out string) error {
+	b, err := managedSettingsJSON(cfg, bin)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(out, append(b, '\n'), 0o644)
+}
+
+const launchdLabel = "uk.aiaiowe.sensor"
+
+var launchdPlist = template.Must(template.New("plist").Parse(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{{.Label}}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{.Bin}}</string>
+    <string>serve</string>
+    <string>-config</string>
+    <string>{{.Config}}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>{{.Log}}</string>
+  <key>StandardErrorPath</key><string>{{.Log}}</string>
+</dict>
+</plist>
+`))
+
+var systemdUnit = template.Must(template.New("unit").Parse(`[Unit]
+Description=AIAIOWE sensor (Claude Code hooks)
+After=network-online.target
+
+[Service]
+ExecStart={{.Bin}} serve -config {{.Config}}
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
+`))
+
+type unitData struct{ Label, Bin, Config, Log string }
+
+// renderService returns the service file path and contents for goos.
+func renderService(goos, home, bin, cfg, dir string) (string, []byte, error) {
+	for _, s := range []string{bin, cfg, dir} {
+		// Paths go into XML and a unit file unescaped; refuse anything odd.
+		if strings.ContainsAny(s, "<>&\"'\n%$`\\") {
+			return "", nil, fmt.Errorf("setup: unsupported character in path %q", s)
+		}
+	}
+	d := unitData{Label: launchdLabel, Bin: bin, Config: cfg, Log: filepath.Join(dir, "sensor.log")}
+	var buf bytes.Buffer
+	switch goos {
+	case "darwin":
+		if err := launchdPlist.Execute(&buf, d); err != nil {
+			return "", nil, err
+		}
+		return filepath.Join(home, "Library", "LaunchAgents", launchdLabel+".plist"), buf.Bytes(), nil
+	case "linux":
+		if strings.ContainsAny(bin+cfg, " \t") {
+			return "", nil, errors.New("setup: systemd unit paths cannot contain spaces; use -dir and -sensor-path without spaces")
+		}
+		if err := systemdUnit.Execute(&buf, d); err != nil {
+			return "", nil, err
+		}
+		return filepath.Join(home, ".config", "systemd", "user", "aiaiowe-sensor.service"), buf.Bytes(), nil
+	}
+	return "", nil, fmt.Errorf("setup: no service support for %s; run the sensor yourself", goos)
+}
+
+func installService(goos, home, bin, cfg, dir string) error {
+	path, body, err := renderService(goos, home, bin, cfg, dir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, body, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s\n", path)
+	var cmds [][]string
+	switch goos {
+	case "darwin":
+		dom := fmt.Sprintf("gui/%d", os.Getuid())
+		_ = exec.Command("launchctl", "bootout", dom+"/"+launchdLabel).Run() // not loaded yet is fine
+		cmds = [][]string{{"launchctl", "bootstrap", dom, path}, {"launchctl", "kickstart", "-k", dom + "/" + launchdLabel}}
+	case "linux":
+		if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
+			return fmt.Errorf("setup: no systemd user session (WSL2: set [boot] systemd=true in /etc/wsl.conf and restart WSL); or run %s serve -config %s yourself", bin, cfg)
+		}
+		cmds = [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", "aiaiowe-sensor.service"}, {"systemctl", "--user", "restart", "aiaiowe-sensor.service"}}
+	}
+	for _, c := range cmds {
+		out, err := exec.Command(c[0], c[1:]...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("setup: %s: %v: %s", strings.Join(c, " "), err, bytes.TrimSpace(out))
+		}
+	}
+	fmt.Println("sensor service running")
+	return nil
+}

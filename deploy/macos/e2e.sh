@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+# SPDX-License-Identifier: AGPL-3.0-only
 # Real-kernel test of the macOS eslogger source, on a Mac, as root:
 #
 #   sudo env PATH="$PATH" deploy/macos/e2e.sh   (keeps Homebrew's go on PATH)

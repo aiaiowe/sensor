@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package upload sends the egress spool to the AIAIOWE metrics server.
 //
 // The spool (egress.jsonl) holds only records that passed the egress
