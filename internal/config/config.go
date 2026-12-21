@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 
 	"github.com/aiaiowe/sensor/internal/endpoint"
@@ -79,7 +80,28 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	c.resolvePaths(filepath.Dir(path))
 	return c, c.Validate()
+}
+
+// resolvePaths makes relative file paths relative to the config file's own
+// directory, not the process's working directory. A service manager
+// (launchd, systemd) starts the sensor in "/", so a relative "upload.key"
+// would otherwise point somewhere else than where `enroll` wrote it.
+func (c *Config) resolvePaths(dir string) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return
+	}
+	for _, p := range []*string{&c.HMACKeyFile, &c.EvidenceLog, &c.HeartbeatFile, &c.EgressSpool,
+		&c.Upload.KeyFile, &c.Intel.Dir} {
+		if *p != "" && !filepath.IsAbs(*p) {
+			*p = filepath.Join(abs, *p)
+		}
+	}
+	if f := c.SIEM.OCSFFile; f != "" && f != "-" && !filepath.IsAbs(f) {
+		c.SIEM.OCSFFile = filepath.Join(abs, f)
+	}
 }
 
 // Default returns safe defaults.
