@@ -29,6 +29,7 @@ Method: assets, trust boundaries and adversaries first, then STRIDE per componen
 * **B2** Sensor to disk: files `0600` in a `0700` state directory.
 * **B3** Sensor to SIEM: network; the SIEM may be a third-party cloud.
 * **B4** Sensor to AIAIOWE SaaS: internet. Only the egress contract crosses it.
+* **B6** AIAIOWE policy service to sensor: internet, inbound data only. The organisation policy ([policy.md](policy.md)) is trusted for its signatures and the customer's admin approvals, never for where it came from.
 * **B5** AIAIOWE feed server to sensor: internet, inbound data only. The threat-intel feed ([intel.md](intel.md)) is trusted for its signatures, never for where it came from.
 
 ## 3. Adversaries
@@ -128,6 +129,17 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T33 | A false-positive `deny` indicator blocks developers at every customer at once (D) | Analyst review before `deny`; customer overrides; revocation by a new feed within one refresh (15 minutes) | Partly mitigated; process controls live in the intel pipeline |
 | T34 | Matching leaks what a developer is doing (I) | The feed is downloaded whole and matched in memory. No per-lookup request leaves the machine. Indicator IDs stay in local evidence; egress carries only the two published rule IDs | Mitigated |
 | T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required | Accepted. A fetch shows a sensor is running, nothing about its use |
+
+### Organisation policy (B6)
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T61 | AIAIOWE, or an attacker holding the online policy key, pushes a policy to a customer (S, T, E) | A policy needs the online key's signature under a root-signed delegation **and** WebAuthn approvals from a threshold of the customer's admin passkeys, pinned in `state.json` or by `admin_pin` at install. Changing the admin set needs the old and the new set. A policy has no `allow` verb and cannot lower floor, intel or policy rules | Mitigated (`TestVerify*`, `TestAdminRotation`). With trust on first use and no `admin_pin`, the service picks the first admin set: set `admin_pin` at install |
+| T62 | Rollback or freeze: an older valid policy is replayed, or new ones withheld (T, D) | Delegation and policy serials never go down; at most 90 days' lifetime; an expired policy in force is kept and reported stale (`aiw.policy.stale`), never dropped to none | Mitigated for replay (`TestManagerRefresh`); freeze is visible, not prevented |
+| T63 | A local user weakens the organisation's rules in `sensor.json` (T, E) | Once a policy is in force local config may only tighten: overrides apply only if stricter, `egress_allow` comes from the policy, local MCP names are ignored | Mitigated (`TestPolicyOverridesAndFloor`). A same-user process deleting the policy directory is the residual (AD2/AD3) |
+| T64 | An MCP server passes a list check by reusing an approved label (S) | Labels are resolved to URL or command in Claude Code's own order; unresolved means unlisted | Mitigated (`TestPolicyMCPByCommand`) |
+| T65 | A broken or hostile policy stops Claude Code starting on every machine (D) | The helper always exits 0, re-verifies locally, falls back to hooks-only settings and stays under 1 MiB | Mitigated (`TestPolicyHelper*`) |
+| T66 | Policy content leaks the customer's internal tool and package lists (I) | Lists stay on the endpoint and in the tenant's store; egress carries only four rule IDs | Mitigated for egress; the hosted store holds the lists (customer-controlled data) |
 
 ### Kernel layer (Linux, Tetragon)
 

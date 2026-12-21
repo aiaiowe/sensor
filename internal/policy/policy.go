@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var reEnvName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
@@ -62,6 +63,15 @@ type Options struct {
 	// that serves as otelHeadersHelper.
 	Usage      bool
 	SensorPath string
+	// Org holds keys compiled from the organisation policy (OrgSettings).
+	// They are added to the document; a key that would replace one this
+	// package sets is refused.
+	Org map[string]any
+	// Helper, if set, adds policyHelper pointing at this executable, so
+	// Claude Code asks it for the current settings at start and every
+	// HelperRefresh (docs/policy.md).
+	Helper        string
+	HelperRefresh time.Duration
 }
 
 // DefaultSensorPath is where install scripts put the sensor; the kernel
@@ -105,6 +115,15 @@ type matcherGroup struct {
 
 // ManagedSettings returns the managed-settings.json document.
 func ManagedSettings(o Options) ([]byte, error) {
+	doc, err := ManagedSettingsDoc(o)
+	if err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(doc, "", "  ")
+}
+
+// ManagedSettingsDoc returns the managed settings as a map.
+func ManagedSettingsDoc(o Options) (map[string]any, error) {
 	if o.TimeoutSeconds <= 0 {
 		o.TimeoutSeconds = 5
 	}
@@ -172,5 +191,20 @@ func ManagedSettings(o Options) ([]byte, error) {
 		env["CLAUDE_CODE_CERT_STORE"] = o.CertStore
 		doc["env"] = env
 	}
-	return json.MarshalIndent(doc, "", "  ")
+	for k, v := range o.Org {
+		if _, taken := doc[k]; taken {
+			return nil, fmt.Errorf("policy: organisation setting %q collides with a sensor setting", k)
+		}
+		doc[k] = v
+	}
+	if o.Helper != "" {
+		if strings.ContainsAny(o.Helper, " \t\"'$`;&|<>") || !strings.HasPrefix(o.Helper, "/") {
+			return nil, fmt.Errorf("policy: helper path must be absolute with no spaces or shell characters, got %q", o.Helper)
+		}
+		if o.HelperRefresh <= 0 {
+			o.HelperRefresh = 5 * time.Minute
+		}
+		doc["policyHelper"] = map[string]any{"path": o.Helper, "timeoutMs": 5000, "refreshIntervalMs": o.HelperRefresh.Milliseconds()}
+	}
+	return doc, nil
 }

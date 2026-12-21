@@ -60,6 +60,25 @@ type Config struct {
 	// TLog is the community transparency log witness. On whenever the
 	// sensor is enrolled (Upload.URL set), unless disabled.
 	TLog TLog `json:"tlog"`
+	// Policy is the organisation policy (docs/policy.md). Pulled from the
+	// metrics server when enrolled; verified here before use.
+	Policy Policy `json:"policy"`
+}
+
+// Policy configures the organisation policy.
+type Policy struct {
+	// Disabled stops pulling a policy. A policy already on disk is still
+	// enforced: turning it off locally must not be a way round it.
+	Disabled bool `json:"disabled"`
+	// Dir holds the verified policy and its rollback state. Default
+	// "policy" beside this config file.
+	Dir string `json:"dir"`
+	// AdminPin is the fingerprint of the customer's admin passkey set,
+	// shown on the admin's dashboard. Set at install, it stops the policy
+	// service choosing the first admins. Empty = trust on first use.
+	AdminPin string `json:"admin_pin,omitempty"`
+	// RefreshMinutes is the pull interval. Default 5.
+	RefreshMinutes int `json:"refresh_minutes"`
 }
 
 // Intel configures the threat-intelligence feed (docs/intel.md).
@@ -81,7 +100,10 @@ type Intel struct {
 	RefreshMinutes int `json:"refresh_minutes"`
 }
 
-var reID = regexp.MustCompile(`^[a-z]{1,3}_[a-z0-9]{16,32}$`)
+var (
+	reID    = regexp.MustCompile(`^[a-z]{1,3}_[a-z0-9]{16,32}$`)
+	reHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // Load reads and validates a config file.
 func Load(path string) (*Config, error) {
@@ -106,8 +128,11 @@ func (c *Config) resolvePaths(dir string) {
 	if err != nil {
 		return
 	}
+	if c.Policy.Dir == "" {
+		c.Policy.Dir = "policy"
+	}
 	for _, p := range []*string{&c.HMACKeyFile, &c.EvidenceLog, &c.HeartbeatFile, &c.EgressSpool,
-		&c.Upload.KeyFile, &c.Intel.Dir} {
+		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(abs, *p)
 		}
@@ -169,6 +194,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Upload.IntervalSeconds < 0 || c.Upload.IntervalSeconds > 3600 || c.Upload.BatchMax < 0 || c.Upload.BatchMax > 5000 {
 		return fmt.Errorf("config: upload.interval_seconds must be 0-3600 and upload.batch_max 0-5000")
+	}
+	if c.Policy.RefreshMinutes < 0 || c.Policy.RefreshMinutes > 24*60 {
+		return fmt.Errorf("config: policy.refresh_minutes must be 0 (default 5) to 1440")
+	}
+	if p := c.Policy.AdminPin; p != "" && !reHex64.MatchString(p) {
+		return fmt.Errorf("config: policy.admin_pin must be 64 lowercase hex characters")
 	}
 	if c.Intel.RefreshMinutes < 0 || c.Intel.RefreshMinutes > 24*60 {
 		return fmt.Errorf("config: intel.refresh_minutes must be 0 (default 15) to 1440")

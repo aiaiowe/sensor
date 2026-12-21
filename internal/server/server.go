@@ -68,7 +68,8 @@ type evidenceBody struct {
 	// Endpoint is an Anthropic endpoint finding (kind "endpoint").
 	Endpoint *endpoint.Finding `json:"endpoint,omitempty"`
 	// Tlog is a transparency-log finding (kind "tlog").
-	Tlog *tlogFinding `json:"tlog,omitempty"`
+	Tlog   *tlogFinding `json:"tlog,omitempty"`
+	Policy *tlogFinding `json:"policy,omitempty"`
 }
 
 type tlogFinding struct {
@@ -88,6 +89,20 @@ func (s *Server) TlogFinding(rule, detail string) {
 		s.Log.Error("evidence append failed", "err", err)
 	}
 	s.Log.Error("transparency log finding", "rule", rule, "detail", detail)
+}
+
+// PolicyFinding records an organisation policy problem (aiw.policy.stale,
+// aiw.policy.invalid) in local evidence and the log. Like TlogFinding it
+// does not go to egress yet: the contract has no kind for it.
+func (s *Server) PolicyFinding(rule, detail string) {
+	if s.Now == nil {
+		s.Now = time.Now
+	}
+	if _, err := s.Evidence.Append(evidenceBody{Kind: "policy", Decision: "none", Policy: &tlogFinding{Rule: rule, Detail: detail}}, s.Now()); err != nil {
+		s.evidenceErrs.Add(1)
+		s.Log.Error("evidence append failed", "err", err)
+	}
+	s.Log.Warn("organisation policy finding", "rule", rule, "detail", detail)
 }
 
 type gapEvidence struct {

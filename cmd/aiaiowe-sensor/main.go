@@ -58,6 +58,12 @@ import (
 var version = "0.0.0-dev"
 
 func main() {
+	if filepath.Base(os.Args[0]) == HelperName {
+		if err := cmdPolicyHelper(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+		}
+		return // always 0: Claude Code refuses to start on a failing helper
+	}
 	if len(os.Args) < 2 {
 		usage()
 	}
@@ -85,6 +91,10 @@ func main() {
 		err = cmdVerify(os.Args[2:])
 	case "verify-intel":
 		err = cmdVerifyIntel(os.Args[2:])
+	case "verify-policy":
+		err = cmdVerifyPolicy(os.Args[2:])
+	case "policy-helper":
+		err = cmdPolicyHelper(os.Args[2:])
 	case "verify-receipts":
 		err = cmdVerifyReceipts(os.Args[2:])
 	case "version":
@@ -99,7 +109,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -130,6 +140,7 @@ func cmdInit(args []string) error {
 	c.HeartbeatFile = filepath.Join(*dir, "heartbeat")
 	c.EgressSpool = filepath.Join(*dir, "egress.jsonl")
 	c.Intel.Dir = filepath.Join(*dir, "intel")
+	c.Policy.Dir = filepath.Join(*dir, "policy")
 	c.Upload.KeyFile = filepath.Join(*dir, "upload.key")
 	if err := c.Validate(); err != nil {
 		return err
@@ -161,8 +172,9 @@ func cmdManagedSettings(args []string) error {
 	fs := flag.NewFlagSet("managed-settings", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "sensor config")
 	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor binary, run by Claude Code as otelHeadersHelper")
+	helper := fs.String("policy-helper", "", "also name this installed copy of the sensor as Claude Code's policyHelper (e.g. /usr/local/bin/"+HelperName+")")
 	fs.Parse(args)
-	b, err := managedSettingsJSON(*cfgPath, *sensorPath)
+	b, err := managedSettingsJSON(*cfgPath, *sensorPath, *helper)
 	if err != nil {
 		return err
 	}
@@ -170,13 +182,13 @@ func cmdManagedSettings(args []string) error {
 	return nil
 }
 
-func managedSettingsJSON(cfgPath, sensorPath string) ([]byte, error) {
+func managedSettingsJSON(cfgPath, sensorPath, helper string) ([]byte, error) {
 	c, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err
 	}
 	return policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore})
+		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Helper: helper})
 }
 
 func cmdVerify(args []string) error {
@@ -311,6 +323,9 @@ func cmdServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := startIntel(ctx, c.Intel, eng, log); err != nil {
+		return err
+	}
+	if err := startPolicy(ctx, c, eng, s, log); err != nil {
 		return err
 	}
 	usageDone := make(chan struct{})
