@@ -59,7 +59,8 @@ type Hook struct {
 type Config struct {
 	// Launcher is the anchor binary's path.
 	Launcher string
-	// Agent matches Claude Code binaries, for unguarded-agent detection.
+	// Agent matches Claude Code binaries by path, for unguarded-agent
+	// detection. On macOS the code signature is checked as well.
 	Agent *regexp.Regexp
 	// Allow lists hosts any run may reach without a hook naming them:
 	// the sensor's egress allow-list. "*.suffix" entries cannot be
@@ -81,9 +82,6 @@ type Config struct {
 	// Code takes its own shell snapshot.
 	Grace time.Duration
 }
-
-// DefaultAgent matches native, npm and package-manager installs.
-var DefaultAgent = regexp.MustCompile(`(/claude/versions/[^/]+|/bin/claude)$`)
 
 var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "fish": true, "ksh": true}
 
@@ -191,7 +189,7 @@ func (r *Reconciler) Add(e Event) []Finding {
 	f := Finding{Time: e.Time, Run: runID, Binary: e.Proc.Binary}
 	switch e.Kind {
 	case Exec:
-		if li < 0 && r.cfg.Agent.MatchString(e.Proc.Binary) && e.Proc.Binary != r.cfg.Launcher {
+		if li < 0 && isAgent(r.cfg.Agent, e.Proc) && e.Proc.Binary != r.cfg.Launcher {
 			f.Rule, f.Detail = RuleUnguardedAgent, e.Proc.Binary
 			return []Finding{f}
 		}
@@ -221,7 +219,7 @@ func (r *Reconciler) Add(e Event) []Finding {
 		f.Rule, f.Detail = RuleSecretAccess, e.Function+" "+e.path()
 	case PolicyKernel:
 		f.Rule, f.Detail = RuleKernelCode, e.Function
-		if strings.Contains(e.Function, "ptrace") || strings.Contains(e.Function, "process_vm") {
+		if isTrace(e.Function) {
 			f.Rule = RulePtrace
 		}
 	case PolicyTamper:

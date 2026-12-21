@@ -107,7 +107,7 @@ Shells and connects wait 15 s before they are judged, because the hook record th
 * A policy that fails to load at start-up stops the whole Tetragon daemon, not just that policy. `install.sh` waits for every policy to report enabled and fails loudly otherwise; treat a failed install as no kernel coverage.
 * **WSL2** is supported: Microsoft's WSL2 kernel (6.18 series, `config-wsl`) has BTF, kprobes, BPF LSM and fentry, but no `CONFIG_FUNCTION_ERROR_INJECTION`, which is why refusals stay on `security_*` hooks. Enable systemd in `/etc/wsl.conf` (`[boot] systemd=true`) so Tetragon runs as a service. A custom WSL kernel (`.wslconfig` `kernel=`) must keep those options. WSL1 has no Linux kernel and is not supported. Not yet run in CI: GitHub has no WSL2 runner, so the first WSL2 run is on customer zero.
 * **Windows (native)** is not covered. See [Windows](#windows).
-* macOS is not covered by this layer. The equivalent there is Apple's Endpoint Security framework, a separate piece of work.
+* **macOS** uses Apple's Endpoint Security instead, through `eslogger` for now (detection only): see [macos.md](macos.md).
 
 ## Windows
 

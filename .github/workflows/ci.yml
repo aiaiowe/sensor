@@ -91,3 +91,30 @@ jobs:
           sudo tetra tracingpolicy list || true
           sudo journalctl -u tetragon --no-pager | tail -80
           sudo tail -40 /var/log/tetragon/tetragon.log
+  # The eslogger source on a real Mac. Unit tests always run; the live
+  # Endpoint Security test needs Full Disk Access for the runner, which
+  # GitHub's images may not grant: then it is reported as skipped (exit 77),
+  # and the live test runs on customer zero instead (docs/macos.md).
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: vet and test on darwin
+        run: make test
+      - name: live eslogger test
+        timeout-minutes: 5
+        run: |
+          rc=0
+          sudo env PATH="$PATH" GOTOOLCHAIN=local deploy/macos/e2e.sh || rc=$?
+          if [ "$rc" -eq 77 ]; then
+            echo "::warning title=eslogger not permitted::the runner has no Full Disk Access; live macOS test skipped"
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
