@@ -100,7 +100,9 @@ echo "Installing binaries (sudo)"
 sudo install -d -m 0755 /usr/local/bin /usr/local/libexec/aiaiowe
 sudo install -m 0755 "$tmp/$sensor" /usr/local/bin/aiaiowe-sensor
 sudo install -m 0755 "$tmp/$run" /usr/local/libexec/aiaiowe/aiaiowe-run
-[ "$goos" = darwin ] && sudo xattr -d com.apple.quarantine /usr/local/bin/aiaiowe-sensor /usr/local/libexec/aiaiowe/aiaiowe-run 2>/dev/null || true
+if [ "$goos" = darwin ]; then
+  sudo xattr -d com.apple.quarantine /usr/local/bin/aiaiowe-sensor /usr/local/libexec/aiaiowe/aiaiowe-run 2>/dev/null || true
+fi
 
 set --
 [ -n "$code" ] && set -- -code "$code" -url "$url"

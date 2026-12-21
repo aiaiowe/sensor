@@ -106,6 +106,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           ASSOC: ${{ github.event.pull_request.author_association }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: sh scripts/cla-check.sh
 
   # Loads the Tetragon policies into a real kernel and checks that they refuse

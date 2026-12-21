@@ -1,11 +1,16 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 The AIAIOWE authors
 # SPDX-License-Identifier: AGPL-3.0-only
-# CLA gate for pull requests (CI job "cla"). Passes when the PR author is an
-# owner, member or collaborator, or when every commit author's GitHub user ID
-# appears in .github/cla/signatures.txt. Needs GH_TOKEN, PR, ASSOC and
-# GITHUB_REPOSITORY.
+# CLA gate for pull requests (CI job "cla"). Passes when the branch lives in
+# this repository (only people with write access can push one), when the PR
+# author is an owner, member or collaborator, or when every commit author's
+# GitHub user ID appears in .github/cla/signatures.txt. Needs GH_TOKEN, PR,
+# ASSOC, HEAD_REPO and GITHUB_REPOSITORY.
 set -eu
+if [ "${HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
+  echo "cla: branch in $GITHUB_REPOSITORY (write access); covered"
+  exit 0
+fi
 case "$ASSOC" in
   OWNER|MEMBER|COLLABORATOR) echo "cla: author is $ASSOC; covered"; exit 0 ;;
 esac
