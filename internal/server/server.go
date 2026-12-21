@@ -48,6 +48,7 @@ type Server struct {
 	actor        string
 	egressDrops  atomic.Uint64
 	evidenceErrs atomic.Uint64
+	usage        *otlpState
 }
 
 // evidenceBody is the full local record. It never leaves the machine.
@@ -85,6 +86,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v0/hook/pre-tool-use", s.guard(s.handleHook(hook.EventPreToolUse)))
 	mux.HandleFunc("POST /v0/hook/user-prompt-submit", s.guard(s.handleHook(hook.EventUserPromptSubmit)))
+	if s.usage != nil {
+		// OTLP/HTTP paths: Claude Code appends them to the managed
+		// OTEL_EXPORTER_OTLP_ENDPOINT. Same guard as the hooks; the token
+		// comes from the otelHeadersHelper (policy.ManagedSettings).
+		mux.HandleFunc("POST /v1/logs", s.guard(s.handleOTLP(false)))
+		mux.HandleFunc("POST /v1/metrics", s.guard(s.handleOTLP(true)))
+	}
 	return mux
 }
 
@@ -243,6 +251,7 @@ func (s *Server) Stats() map[string]uint64 {
 	if s.SIEM != nil {
 		m["siem_drops"] = s.SIEM.Dropped()
 	}
+	s.usageStats(m)
 	return m
 }
 

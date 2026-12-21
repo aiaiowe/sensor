@@ -1,6 +1,6 @@
 # AIAIOWE data schema
 
-Status: draft, Phase 0 deliverable. Owner: AIAIOWE. Last reviewed: 2026-12-19.
+Status: draft. Owner: AIAIOWE. Last reviewed: 2026-12-21.
 
 AIAIOWE handles data at three tiers. Each tier has one rule about where it may go.
 
@@ -27,7 +27,7 @@ One JSON object per line, append-only, file mode `0600`.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v3.json`](../schema/egress-event.v3.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v4.json`](../schema/egress-event.v4.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -36,7 +36,7 @@ Machine-readable contract: [`schema/egress-event.v3.json`](../schema/egress-even
 | `tenant_id`, `sensor_id` | opaque id | Assigned at `init` |
 | `sensor_version` | semver | Ties events to a published build |
 | `time` | UTC, whole seconds | Sub-second timing dropped |
-| `kind` | enum | `tool_call`, `prompt`, `coverage_gap`, `sensor_start`, `kernel_event`, `endpoint_check` |
+| `kind` | enum | `tool_call`, `prompt`, `coverage_gap`, `sensor_start`, `kernel_event`, `usage`, `endpoint_check` |
 | `hook_event` | enum | `PreToolUse`, `UserPromptSubmit` |
 | `tool_name` | enum | Published Claude Code tool names only. MCP tools become `mcp`; anything else becomes `other` |
 | `tool_class` | enum | `shell`, `web_fetch`, `web_search`, `mcp`, `file_read`, `file_write`, `agent`, `other` |
@@ -53,6 +53,9 @@ Machine-readable contract: [`schema/egress-event.v3.json`](../schema/egress-even
 | `latency_us` | int | Decision latency, for the p99 SLO |
 | `gap_seconds` | int | Coverage-gap length |
 | `evidence_hash` | hex64 | Links a finding to its sealed local record |
+| `model` | pattern | `usage` only. A published Claude model ID (`claude-opus-5-5`), with cloud prefixes, dates and context suffixes removed, or `other` |
+| `query_source`, `speed`, `effort` | enum | `usage` only. Claude Code's own values; `query_source` is folded to the five values Claude Code documents (`main`, `subagent`, `auxiliary`, `plugin_model_complete`, `plugin_model_classify`), and anything unknown becomes `other` |
+| `requests`, `api_errors`, `rate_limited`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_usd_micros`, `duration_ms_p50`, `ttft_ms_p50`, `active_seconds_user`, `active_seconds_cli`, `lines_added`, `lines_removed`, `commits`, `prs`, `edits_accepted`, `edits_rejected` | int, 0 to 2^40 | `usage` only. Sums for one minute (medians for the two `_p50` fields). Counts reveal volume, not content. See [usage.md](usage.md) |
 
 ### Why keyed hashes
 
@@ -80,7 +83,8 @@ A change to the egress contract is a breaking change to a public promise. It nee
 
 | Version | Date | Change |
 | :- | :- | :- |
-| `aiaiowe.egress.v3` | 2026-12-21 | Kind `endpoint_check` and nine rule IDs `aiw.endpoint.*` for Anthropic endpoint spoofing checks ([endpoints.md](endpoints.md)). No new fields. The address, certificate issuer and file behind a finding stay in local evidence; the host leaves only as an HMAC. |
-| `aiaiowe.egress.v2` | 2026-12-20 | Kind `kernel_event` and nine rule IDs `aiw.kernel.*` for kernel-layer findings ([ebpf.md](ebpf.md)). No new fields. Paths, binaries, commands and addresses behind a finding stay in the local kernel evidence log; a destination IP leaves only as an HMAC. Kept at [`schema/egress-event.v2.json`](../schema/egress-event.v2.json). |
+| `aiaiowe.egress.v4` | 2026-12-21 | Kind `endpoint_check` and nine rule IDs `aiw.endpoint.*` for Anthropic endpoint spoofing checks ([endpoints.md](endpoints.md)). No new fields. The address, certificate issuer and file behind a finding stay in local evidence; the host leaves only as an HMAC. Kept: v3 at [`schema/egress-event.v3.json`](../schema/egress-event.v3.json). |
+| `aiaiowe.egress.v3` | 2026-12-21 | Kind `usage`: one-minute rollups of Claude Code's OpenTelemetry usage (model, tokens, estimated cost, errors, active time, lines, commits, PRs, edit decisions), 22 new fields, all enums, a model pattern or bounded integers, valid on `usage` only ([usage.md](usage.md)). Kept: v2 at [`schema/egress-event.v2.json`](../schema/egress-event.v2.json). |
+| `aiaiowe.egress.v2` | 2026-12-20 | Kind `kernel_event` and nine rule IDs `aiw.kernel.*` for kernel-layer findings ([ebpf.md](ebpf.md)). No new fields. Paths, binaries, commands and addresses behind a finding stay in the local kernel evidence log; a destination IP leaves only as an HMAC. |
 | `aiaiowe.egress.v1` | 2026-12-19 | Two rule IDs added to `rule_ids`: `aiw.intel.dest` and `aiw.intel.package` (threat-intel feed matches, see [intel.md](intel.md)). No new fields. The indicator IDs behind a match stay in local evidence. Kept at [`schema/egress-event.v1.json`](../schema/egress-event.v1.json). |
 | `aiaiowe.egress.v0` | 2026-12-19 | First published contract. Kept at [`schema/egress-event.v0.json`](../schema/egress-event.v0.json). |

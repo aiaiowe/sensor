@@ -21,11 +21,11 @@ Method: assets, trust boundaries and adversaries first, then STRIDE per componen
  Developer machine (customer boundary)                          | AIAIOWE SaaS
   Claude Code --HTTP, loopback, bearer token--> sensor          |
                                                   | evidence.jsonl (AS1, local)
-                                                  | egress.jsonl --features only--> | ingest (later milestone)
+                                                  | egress.jsonl --features only, signed batches--> | metrics ingest
                                                   | SIEM export --features + rule text--> customer SIEM (may be hosted)
 ```
 
-* **B1** Claude Code to sensor: same machine, same user, loopback TCP.
+* **B1** Claude Code to sensor: same machine, same user, loopback TCP. Hook calls and, since egress v3, Claude Code's OTLP telemetry.
 * **B2** Sensor to disk: files `0600` in a `0700` state directory.
 * **B3** Sensor to SIEM: network; the SIEM may be a third-party cloud.
 * **B4** Sensor to AIAIOWE SaaS: internet. Only the egress contract crosses it.
@@ -102,6 +102,11 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T19 | AD5 reverses hashed hosts or user names by dictionary (I) | HMAC under a tenant key that never leaves the machine | Mitigated |
 | T20 | AD5 infers activity from metadata: event counts, timing to the second, size buckets, rule hits (I) | Coarse buckets, second-level time | **Accepted.** This is the price of the product; it is disclosed here and in the public schema |
 | T21 | AD5 ships a sensor update that sends content (I, E) | Open source; reproducible builds; signed releases with provenance in a public log; customers can pin versions | Partly mitigated. **Planned (Phase 2):** sensor refuses to start unless its own measurement is in the transparency log |
+| T44 | Claude Code telemetry carries content (prompts, tool input, error text, email) into the sensor (I) | Managed settings force every `OTEL_LOG_*` content option off; the OTLP decoder reads named numeric fields only; rollups pass the same `Validate()` as hooks; canary test through the real receiver | Mitigated (`TestUsageEndToEnd`, `TestFromUsage`) |
+| T45 | A local process forges telemetry to inflate or hide spend (T) | Same token and loopback guard as hooks; the token comes from `otelHeadersHelper`, never the world-readable settings file; cost is labelled an estimate and reconciled with the invoice where the customer has one | Partly mitigated: a process running as the developer can read the token |
+| T46 | A stolen `upload.key` lets an attacker write records into the tenant (S, T) | Key file `0600`; server binds every key to one sensor and tenant and can revoke it; records still pass the egress contract server-side | Partly mitigated |
+| T47 | An enrolment code is intercepted and used to enrol a rogue sensor (S) | Codes are single-use, short-lived and shown only on the tenant's admin page; enrolment is HTTPS only; every enrolled sensor is listed for the admin | Planned (server side) |
+| T48 | Per-minute usage reveals working hours and activity of named developers to the SaaS (I) | Developers are `actor_hmac` pseudonyms; per-developer views off by default; names are resolved only in the customer's browser | Partly mitigated; disclosed |
 
 ### SIEM export (B3)
 
@@ -145,12 +150,12 @@ Design: [endpoints.md](endpoints.md). Boundary: Claude Code to Anthropic's API o
 
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
-| T44 | AD1 or AD3 sets `ANTHROPIC_BASE_URL` (or a sibling) so every later prompt and file goes to an attacker's server (S, I) | Hook rule `aiw.endpoint.redirect_attempt` asks before any shell or file edit that assigns it; the periodic check reads the environment and user and managed settings and reports a non-Anthropic, non-approved or non-HTTPS host | Mitigated for the agent path (`TestRedirectAttempt`) and detected for settings (`TestBaseURL`). A value set only in Claude Code's own launch environment is not seen |
-| T45 | DNS or hosts-file spoofing of `api.anthropic.com` (AD4 on hostile Wi-Fi, AD3 editing `/etc/hosts`) (S) | Resolved addresses must be inside Anthropic's published inbound ranges; hosts-file entries for Anthropic names outside them are reported; manifest kept equal to the published page by a daily CI check | Detected (`TestDNS`, `TestHostsFile`). Blocks prompts and network tools when `on_spoof` is `block` |
-| T46 | TLS interception by a root added to the OS store, or `NODE_TLS_REJECT_UNAUTHORIZED=0` (S, I) | Chain fetched as Claude Code would and verified; CA-key pins or trust on first use; declared inspection CAs reported separately as informational | Detected (`TestTLS`, `TestTOFU`). `cert_store: bundled` in managed settings prevents it where there is no corporate inspection |
-| T47 | Pinning causes an outage when Anthropic rotates certificates (D) | Leaf pinning is not offered; CA pins are customer-set and documented as their risk; the default is trust on first use, which reports a change at severity 50 and never blocks | Mitigated by design |
-| T48 | Anthropic adds an address range before our manifest, so every customer reports a spoof at once (D) | Daily `endpoints-current` workflow against the live page; `alert` is the default | Partly mitigated: the window is up to a day plus a release |
-| T49 | The check runs from the sensor's process, so a spoof targeted at Claude Code's process alone is missed (S) | Settings and hook checks cover the usual way in | **Open.** Planned: match the kernel layer's connect events for Claude Code against the published ranges |
+| T49 | AD1 or AD3 sets `ANTHROPIC_BASE_URL` (or a sibling) so every later prompt and file goes to an attacker's server (S, I) | Hook rule `aiw.endpoint.redirect_attempt` asks before any shell or file edit that assigns it; the periodic check reads the environment and user and managed settings and reports a non-Anthropic, non-approved or non-HTTPS host | Mitigated for the agent path (`TestRedirectAttempt`) and detected for settings (`TestBaseURL`). A value set only in Claude Code's own launch environment is not seen |
+| T50 | DNS or hosts-file spoofing of `api.anthropic.com` (AD4 on hostile Wi-Fi, AD3 editing `/etc/hosts`) (S) | Resolved addresses must be inside Anthropic's published inbound ranges; hosts-file entries for Anthropic names outside them are reported; manifest kept equal to the published page by a daily CI check | Detected (`TestDNS`, `TestHostsFile`). Blocks prompts and network tools when `on_spoof` is `block` |
+| T51 | TLS interception by a root added to the OS store, or `NODE_TLS_REJECT_UNAUTHORIZED=0` (S, I) | Chain fetched as Claude Code would and verified; CA-key pins or trust on first use; declared inspection CAs reported separately as informational | Detected (`TestTLS`, `TestTOFU`). `cert_store: bundled` in managed settings prevents it where there is no corporate inspection |
+| T52 | Pinning causes an outage when Anthropic rotates certificates (D) | Leaf pinning is not offered; CA pins are customer-set and documented as their risk; the default is trust on first use, which reports a change at severity 50 and never blocks | Mitigated by design |
+| T53 | Anthropic adds an address range before our manifest, so every customer reports a spoof at once (D) | Daily `endpoints-current` workflow against the live page; `alert` is the default | Partly mitigated: the window is up to a day plus a release |
+| T54 | The check runs from the sensor's process, so a spoof targeted at Claude Code's process alone is missed (S) | Settings and hook checks cover the usual way in | **Open.** Planned: match the kernel layer's connect events for Claude Code against the published ranges |
 
 ### Build and release (AS6)
 

@@ -4,6 +4,9 @@
 //	aiaiowe-sensor serve -config FILE     run the hook endpoint
 //	aiaiowe-sensor managed-settings -config FILE
 //	                                      print Claude Code managed settings
+//	aiaiowe-sensor enroll -config FILE -url URL -code CODE
+//	                                      register with the metrics server
+//	aiaiowe-sensor otel-headers -env NAME print the OTLP auth header (helper)
 //	aiaiowe-sensor kernel -config FILE    reconcile Tetragon events with hooks
 //	                                      (Linux, root; see docs/ebpf.md)
 //	aiaiowe-sensor endpoints [-config FILE] [-json]
@@ -39,6 +42,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/server"
 	"github.com/aiaiowe/sensor/internal/siem"
 	"github.com/aiaiowe/sensor/internal/store"
+	"github.com/aiaiowe/sensor/internal/upload"
 )
 
 // version is set at build time: -ldflags "-X main.version=..."
@@ -56,6 +60,10 @@ func main() {
 		err = cmdServe(os.Args[2:])
 	case "managed-settings":
 		err = cmdManagedSettings(os.Args[2:])
+	case "enroll":
+		err = cmdEnroll(os.Args[2:])
+	case "otel-headers":
+		err = cmdOTelHeaders(os.Args[2:])
 	case "kernel":
 		err = cmdKernel(os.Args[2:])
 	case "endpoints":
@@ -76,7 +84,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|endpoints|verify-evidence|verify-intel|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|verify-evidence|verify-intel|version")
 	os.Exit(2)
 }
 
@@ -84,6 +92,7 @@ func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	dir := fs.String("dir", "", "state directory (created 0700)")
 	tenant := fs.String("tenant", "", "tenant id (t_ + 16 lowercase alnum); random if empty")
+	hmacFrom := fs.String("hmac-key", "", "copy this tenant-wide HMAC key file instead of generating one, so hashes match across the tenant's sensors")
 	fs.Parse(args)
 	if *dir == "" {
 		return errors.New("init: -dir is required")
@@ -106,10 +115,19 @@ func cmdInit(args []string) error {
 	c.HeartbeatFile = filepath.Join(*dir, "heartbeat")
 	c.EgressSpool = filepath.Join(*dir, "egress.jsonl")
 	c.Intel.Dir = filepath.Join(*dir, "intel")
+	c.Upload.KeyFile = filepath.Join(*dir, "upload.key")
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if err := os.WriteFile(c.HMACKeyFile, []byte(randHex(32)+"\n"), 0o600); err != nil {
+	hmacKey := randHex(32)
+	if *hmacFrom != "" {
+		k, err := config.LoadKey(*hmacFrom)
+		if err != nil {
+			return err
+		}
+		hmacKey = hex.EncodeToString(k)
+	}
+	if err := os.WriteFile(c.HMACKeyFile, []byte(hmacKey+"\n"), 0o600); err != nil {
 		return err
 	}
 	b, _ := json.MarshalIndent(c, "", "  ")
@@ -127,13 +145,14 @@ func cmdInit(args []string) error {
 func cmdManagedSettings(args []string) error {
 	fs := flag.NewFlagSet("managed-settings", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "sensor config")
+	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor binary, run by Claude Code as otelHeadersHelper")
 	fs.Parse(args)
 	c, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
 	}
 	b, err := policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		CertStore: c.Endpoint.CertStore})
+		Usage: !c.DisableUsage, SensorPath: *sensorPath, CertStore: c.Endpoint.CertStore})
 	if err != nil {
 		return err
 	}
@@ -258,6 +277,9 @@ func cmdServe(args []string) error {
 
 	s := &server.Server{Engine: eng, Extractor: x, Evidence: ev, SIEM: exp, Spool: spool,
 		Token: []byte(token), PromptBlocking: c.PromptBlocking, Log: log}
+	if !c.DisableUsage {
+		s.EnableUsage()
+	}
 	h := s.Handler()
 
 	ln, err := net.Listen("tcp", c.Listen)
@@ -271,6 +293,29 @@ func cmdServe(args []string) error {
 	defer stop()
 	if err := startIntel(ctx, c.Intel, eng, log); err != nil {
 		return err
+	}
+	usageDone := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		close(usageDone)
+	}()
+	usageStopped := make(chan struct{})
+	go func() {
+		s.UsageLoop(usageDone, 10*time.Second)
+		close(usageStopped)
+	}()
+	var up *upload.Uploader
+	if c.Upload.URL != "" {
+		key, err := upload.LoadKey(c.Upload.KeyFile)
+		if err != nil {
+			return fmt.Errorf("serve: upload key (run enroll first): %w", err)
+		}
+		// The kernel layer (root) writes its own spool beside the
+		// evidence log; this sensor uploads both.
+		kspool := filepath.Join(filepath.Dir(c.EvidenceLog), "kernel-egress.jsonl")
+		up = &upload.Uploader{Cfg: c.Upload, Spools: []string{c.EgressSpool, kspool}, SensorID: c.SensorID, Key: key, Log: log}
+		go up.Run(ctx)
+		log.Info("uploading egress", "url", c.Upload.URL)
 	}
 	go runEndpointMonitor(ctx, c, eng, s, log)
 	go func() {
@@ -303,8 +348,76 @@ func cmdServe(args []string) error {
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-usageStopped
 	_ = server.WriteHeartbeat(c.HeartbeatFile, time.Now())
-	log.Info("sensor stopped", "stats", s.Stats())
+	stats := s.Stats()
+	if up != nil {
+		for k, v := range up.Stats() {
+			stats[k] = v
+		}
+	}
+	log.Info("sensor stopped", "stats", stats)
+	return nil
+}
+
+// cmdEnroll registers this sensor with the metrics server using a
+// single-use code from the tenant's admin page, then records the tenant ID
+// and URL in the config. The sensor's upload key is created if missing.
+func cmdEnroll(args []string) error {
+	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "sensor config")
+	base := fs.String("url", "https://metrics.aiaiowe.uk", "metrics server")
+	code := fs.String("code", "", "enrolment code from the admin page")
+	fs.Parse(args)
+	if *code == "" {
+		return errors.New("enroll: -code is required")
+	}
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if c.Upload.KeyFile == "" {
+		c.Upload.KeyFile = filepath.Join(filepath.Dir(*cfgPath), "upload.key")
+	}
+	key, err := upload.LoadOrCreateKey(c.Upload.KeyFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	tenant, err := upload.Enroll(ctx, nil, *base, *code, c.SensorID, semver(version), key)
+	if err != nil {
+		return err
+	}
+	c.TenantID, c.Upload.URL = tenant, *base
+	if err := c.Validate(); err != nil {
+		return fmt.Errorf("enroll: server returned an unusable tenant: %w", err)
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	tmp := *cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, *cfgPath); err != nil {
+		return err
+	}
+	fmt.Printf("enrolled sensor %s in tenant %s; restart the sensor to start uploading\n", c.SensorID, tenant)
+	return nil
+}
+
+// cmdOTelHeaders is Claude Code's otelHeadersHelper: it prints the bearer
+// header for the sensor's OTLP receiver from the token in the environment,
+// so the token is never written into managed settings.
+func cmdOTelHeaders(args []string) error {
+	fs := flag.NewFlagSet("otel-headers", flag.ExitOnError)
+	env := fs.String("env", "AIAIOWE_SENSOR_TOKEN", "environment variable holding the sensor token")
+	fs.Parse(args)
+	token := strings.TrimSpace(os.Getenv(*env))
+	if len(token) < 32 {
+		return fmt.Errorf("otel-headers: $%s is not set", *env)
+	}
+	b, _ := json.Marshal(map[string]string{"Authorization": "Bearer " + token})
+	fmt.Println(string(b))
 	return nil
 }
 

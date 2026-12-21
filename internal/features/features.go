@@ -1,7 +1,7 @@
 // Package features turns a local hook event into the egress record: the
 // only data that ever leaves the customer boundary.
 //
-// The egress contract (schema/egress-event.v3.json, docs/schema.md) is
+// The egress contract (schema/egress-event.v4.json, docs/schema.md) is
 // enforced three ways:
 //  1. The Event type has no free-text fields. Every string field carries an
 //     `egress` tag naming its validator (enum, hex64, rule, ...).
@@ -27,10 +27,10 @@ import (
 )
 
 // SchemaVersion is the published egress schema identifier.
-const SchemaVersion = "aiaiowe.egress.v3"
+const SchemaVersion = "aiaiowe.egress.v4"
 
 // Event is the egress record. Adding a field is a schema change: update
-// schema/egress-event.v3.json, docs/schema.md and Validate together.
+// schema/egress-event.v4.json, docs/schema.md and Validate together.
 type Event struct {
 	SchemaVersion   string   `json:"schema_version" egress:"enum"`
 	EventID         string   `json:"event_id" egress:"uuid"`
@@ -56,6 +56,31 @@ type Event struct {
 	LatencyMicros   int      `json:"latency_us"`
 	GapSeconds      int      `json:"gap_seconds,omitempty"`
 	EvidenceHash    string   `json:"evidence_hash,omitempty" egress:"hex64"`
+
+	// Usage fields (kind usage only, egress v3): one-minute rollups of
+	// Claude Code's OpenTelemetry data. Counts and enums only.
+	Model             string `json:"model,omitempty" egress:"model"`
+	QuerySource       string `json:"query_source,omitempty" egress:"enum"`
+	Speed             string `json:"speed,omitempty" egress:"enum"`
+	Effort            string `json:"effort,omitempty" egress:"enum"`
+	Requests          int    `json:"requests,omitempty"`
+	APIErrors         int    `json:"api_errors,omitempty"`
+	RateLimited       int    `json:"rate_limited,omitempty"`
+	TokensIn          int    `json:"tokens_in,omitempty"`
+	TokensOut         int    `json:"tokens_out,omitempty"`
+	TokensCacheRead   int    `json:"tokens_cache_read,omitempty"`
+	TokensCacheWrite  int    `json:"tokens_cache_write,omitempty"`
+	CostMicros        int    `json:"cost_usd_micros,omitempty"`
+	DurationMSP50     int    `json:"duration_ms_p50,omitempty"`
+	TTFTMSP50         int    `json:"ttft_ms_p50,omitempty"`
+	ActiveSecondsUser int    `json:"active_seconds_user,omitempty"`
+	ActiveSecondsCLI  int    `json:"active_seconds_cli,omitempty"`
+	LinesAdded        int    `json:"lines_added,omitempty"`
+	LinesRemoved      int    `json:"lines_removed,omitempty"`
+	Commits           int    `json:"commits,omitempty"`
+	PRs               int    `json:"prs,omitempty"`
+	EditsAccepted     int    `json:"edits_accepted,omitempty"`
+	EditsRejected     int    `json:"edits_rejected,omitempty"`
 }
 
 // Kinds of egress event.
@@ -65,17 +90,21 @@ const (
 	KindCoverageGap = "coverage_gap"
 	KindSensorStart = "sensor_start"
 	KindKernelEvent = "kernel_event"
+	KindUsage       = "usage"
 	KindEndpoint    = "endpoint_check"
 )
 
 var enums = map[string]map[string]bool{
 	"SchemaVersion":  set(SchemaVersion),
-	"Kind":           set(KindToolCall, KindPrompt, KindCoverageGap, KindSensorStart, KindKernelEvent, KindEndpoint),
+	"Kind":           set(KindToolCall, KindPrompt, KindCoverageGap, KindSensorStart, KindKernelEvent, KindUsage, KindEndpoint),
 	"HookEvent":      set("", hook.EventPreToolUse, hook.EventUserPromptSubmit),
 	"ToolClass":      set("", "shell", "web_fetch", "web_search", "mcp", "file_read", "file_write", "agent", "other"),
 	"ToolName":       set(append([]string{""}, builtinTools...)...),
 	"PermissionMode": set("", "default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "other"),
 	"Decision":       set("none", "ask", "deny", "block"),
+	"QuerySource":    set("", "main", "subagent", "auxiliary", "plugin_model_complete", "plugin_model_classify", "other"),
+	"Speed":          set("", "fast", "normal"),
+	"Effort":         set("", "low", "medium", "high", "xhigh", "max"),
 }
 
 // builtinTools are Claude Code tool names published by Anthropic. Anything
@@ -239,7 +268,7 @@ func (e *Event) Validate() error {
 	for field, v := range map[string]string{
 		"SchemaVersion": e.SchemaVersion, "Kind": e.Kind, "HookEvent": e.HookEvent,
 		"ToolClass": e.ToolClass, "ToolName": e.ToolName, "PermissionMode": e.PermissionMode,
-		"Decision": e.Decision,
+		"Decision": e.Decision, "QuerySource": e.QuerySource, "Speed": e.Speed, "Effort": e.Effort,
 	} {
 		if err := checkEnum(field, v); err != nil {
 			return err
@@ -269,6 +298,9 @@ func (e *Event) Validate() error {
 		if _, ok := rules.Registry[id]; !ok {
 			return fmt.Errorf("egress: unknown rule id")
 		}
+	}
+	if err := e.validateUsage(); err != nil {
+		return err
 	}
 	if e.RiskScore < 0 || e.RiskScore > 100 || e.InputSizeBucket < 0 || e.InputSizeBucket > 40 ||
 		e.LatencyMicros < 0 || e.GapSeconds < 0 {

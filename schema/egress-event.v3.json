@@ -60,7 +60,7 @@
         "coverage_gap",
         "sensor_start",
         "kernel_event",
-        "endpoint_check"
+        "usage"
       ]
     },
     "hook_event": {
@@ -152,16 +152,7 @@
           "aiw.kernel.unguarded_agent",
           "aiw.kernel.unaccounted_shell",
           "aiw.kernel.unaccounted_connect",
-          "aiw.kernel.sensor_contact",
-          "aiw.endpoint.dns_out_of_range",
-          "aiw.endpoint.hosts_override",
-          "aiw.endpoint.base_url_override",
-          "aiw.endpoint.tls_untrusted",
-          "aiw.endpoint.pin_mismatch",
-          "aiw.endpoint.tls_inspected",
-          "aiw.endpoint.ca_changed",
-          "aiw.endpoint.redirect_attempt",
-          "aiw.endpoint.spoof_active"
+          "aiw.kernel.sensor_contact"
         ]
       }
     },
@@ -182,7 +173,7 @@
       "items": {
         "$ref": "#/$defs/hex64"
       },
-      "description": "HMACs of destination host names; for kind kernel_event, of the destination IP address; for kind endpoint_check, of the Anthropic host name checked"
+      "description": "HMACs of destination host names; for kind kernel_event, of the destination IP address"
     },
     "session_hmac": {
       "$ref": "#/$defs/hex64",
@@ -205,6 +196,147 @@
     "evidence_hash": {
       "$ref": "#/$defs/hex64",
       "description": "Hash of the salted local evidence record; links SaaS findings to sealed evidence"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^(other|claude-(opus|sonnet|haiku|fable)-[0-9]{1,2}(-[0-9]{1,2})?|claude-[0-9](-[0-9])?-(opus|sonnet|haiku))$",
+      "description": "kind usage only. Published Claude model ID after removing cloud prefixes, date stamps and context suffixes; anything else is other"
+    },
+    "query_source": {
+      "enum": [
+        "main",
+        "subagent",
+        "auxiliary",
+        "plugin_model_complete",
+        "plugin_model_classify",
+        "other"
+      ],
+      "description": "kind usage only. Claude Code's query_source, folded to the five values it documents for metrics (sdk and repl_main_thread are main; compact and generate_session_title are auxiliary; agent* is subagent); unknown values become other"
+    },
+    "speed": {
+      "enum": [
+        "fast",
+        "normal"
+      ],
+      "description": "kind usage only"
+    },
+    "effort": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "kind usage only"
+    },
+    "requests": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. API requests in the minute"
+    },
+    "api_errors": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. API errors in the minute"
+    },
+    "rate_limited": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. API errors with status 429"
+    },
+    "tokens_in": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Input tokens"
+    },
+    "tokens_out": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Output tokens"
+    },
+    "tokens_cache_read": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Cache read tokens"
+    },
+    "tokens_cache_write": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Cache creation tokens"
+    },
+    "cost_usd_micros": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Claude Code's estimated cost, in millionths of a US dollar"
+    },
+    "duration_ms_p50": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Median request duration in the minute"
+    },
+    "ttft_ms_p50": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Median time to first token in the minute"
+    },
+    "active_seconds_user": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Seconds of user activity"
+    },
+    "active_seconds_cli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Seconds of CLI activity"
+    },
+    "lines_added": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Lines added by Claude Code"
+    },
+    "lines_removed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Lines removed by Claude Code"
+    },
+    "commits": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Commits made by Claude Code"
+    },
+    "prs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Pull requests opened by Claude Code"
+    },
+    "edits_accepted": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Edit tool suggestions accepted"
+    },
+    "edits_rejected": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Edit tool suggestions rejected"
     }
   }
 }

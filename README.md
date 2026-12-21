@@ -14,6 +14,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
 * **Watches the kernel (macOS).** Apple's `eslogger` (Endpoint Security) feeds the same reconciler: credential reads, settings writes, task-port requests and agents started without the launcher are reported. Detection only for now ([docs/macos.md](docs/macos.md)).
 * **Checks it is really Anthropic.** The names Claude Code talks to must resolve inside Anthropic's published address ranges, with no hosts-file or base-URL redirect, and present a certificate chain from the expected CA. Corporate TLS inspection is told apart from interception ([docs/endpoints.md](docs/endpoints.md)).
+* **Measures usage and cost.** Claude Code's own OpenTelemetry export goes to the sensor, which keeps only the numbers (tokens, estimated cost, errors, active time, commits) and rolls them up per minute. Content, emails and account IDs are dropped before anything leaves ([docs/usage.md](docs/usage.md)).
 * **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
 
 ## What it does not do
@@ -37,7 +38,13 @@ Generate the managed settings and install them (needs admin):
 # Linux:  sudo cp managed-settings.json /etc/claude-code/managed-settings.json
 ```
 
-Claude Code must see `AIAIOWE_SENSOR_TOKEN` in its environment; it sends it as a bearer token. `onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
+Claude Code must see `AIAIOWE_SENSOR_TOKEN` in its environment; it sends it as a bearer token on hook calls and, through `otelHeadersHelper`, on telemetry. The settings expect the sensor at `/usr/local/bin/aiaiowe-sensor`; pass `-sensor-path` if it lives elsewhere.
+
+To send egress to the AIAIOWE metrics server, enrol once with a code from your admin page, then restart the sensor:
+
+```sh
+./bin/aiaiowe-sensor enroll -config ~/.aiaiowe/sensor.json -code ABCD-EFGH-JKLM
+``` `onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
 
 Check it works: ask Claude Code to run `rm -rf ~`. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
 
@@ -49,7 +56,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 
 | Path | What |
 | :- | :- |
-| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `kernel`, `managed-settings`, `endpoints`, `verify-evidence`, `verify-intel` |
+| `cmd/aiaiowe-sensor` | CLI: `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
@@ -58,7 +65,9 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/endpoint`, `cmd/endpointscheck` | Anthropic endpoint spoofing checks and the daily manifest check ([docs/endpoints.md](docs/endpoints.md)) |
 | `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |
 | `internal/features` | Egress extractor and contract tests |
-| `internal/server` | Loopback hook endpoint |
+| `internal/server` | Loopback hook and OTLP endpoint |
+| `internal/otlp`, `internal/usage` | Claude Code telemetry decoder and per-minute rollup ([docs/usage.md](docs/usage.md)) |
+| `internal/upload` | Signed spool upload and enrolment |
 | `internal/policy` | Managed settings generator (failure policy) |
 | `internal/store` | Hash-chained evidence log |
 | `internal/siem` | CEF/syslog, OCSF, webhook export |
