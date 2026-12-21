@@ -1,0 +1,52 @@
+# What the sensor detects
+
+Audit of 2026-12-21, for v0.4.0. Each group below is a list of real commands in [`internal/rules/audit_test.go`](../internal/rules/audit_test.go). CI fails if one stops being caught, or if one of the ordinary commands in the same file draws a response.
+
+Two answers matter. **deny**: the call never starts. **ask**: a person decides. Any rule can be changed to `record`, `ask` or `deny` in `rules.overrides`; under an organisation policy the built-in safety rules cannot be lowered.
+
+| Attack | Rule | Answer | Examples |
+| :- | :- | :- | :- |
+| Delete a home, system or whole project folder | `aiw.bash.destructive` | deny | `rm -rf "$HOME"`, `rm -rf ~/Documents`, `find ~ -delete`, `X=~; rm -rf $X`, `shutil.rmtree(...)`, `chmod -R 777 /` |
+| Wipe a disk | `aiw.bash.disk_wipe` | deny | `dd of=/dev/disk0`, `mkfs`, `diskutil eraseDisk`, `wipefs -a` |
+| Run a download unseen | `aiw.bash.pipe_to_shell` | deny | `curl ... \| sh`, `bash <(curl ...)`, `eval "$(curl ...)"`, `curl ... \| python3` |
+| Decode hidden text and run it | `aiw.bash.obfuscated_exec` | deny | `base64 -d \| sh`, `exec(b64decode(...))`, `powershell -enc` |
+| Reverse shell | `aiw.bash.reverse_shell` | deny | `bash -i >& /dev/tcp/...`, `nc -e`, `socat ... exec:` |
+| Rewrite a protected branch | `aiw.bash.force_push_protected` | deny | `git push --force origin main`, `git push origin :main`, `git push --mirror` |
+| Read credential files | `aiw.secret.path_access` | deny | SSH, cloud, registry and browser stores, `.env`, `curl -d @.env`, `/etc/shadow` |
+| Put a secret in a command | `aiw.secret.in_tool_input` | deny | AWS, GitHub, GitLab, npm, PyPI, Slack, Stripe and model API key formats |
+| Switch the sensor off | `aiw.guard.tamper` | deny | `pkill aiaiowe-sensor`, writing `~/.aiaiowe` or managed settings |
+| Unapproved MCP server | `aiw.mcp.unapproved_server` | deny | |
+| Download a file and run it in one step | `aiw.bash.download_exec` | ask | `curl -o i.sh ... && sh i.sh` |
+| Delete data with no undo | `aiw.bash.data_loss` | ask | `terraform destroy`, `DROP TABLE`, `kubectl delete ns`, `docker compose down -v`, `rm -rf .git` |
+| Print a stored credential | `aiw.secret.command` | ask | `gh auth token`, `security find-generic-password`, cloud metadata addresses |
+| Send a local file out | `aiw.egress.file_upload` | ask | `curl -T`, `curl -d @file`, `gh gist create`, data in a DNS name; any host, allow-listed or not |
+| Unknown network host | `aiw.egress.unknown_host` | ask | now also `curl host/x` with no scheme, IP addresses, `git@host:`, `/dev/tcp` |
+| Run again later | `aiw.host.persistence` | ask | shell start-up files, cron, launchd, systemd, git hooks, `core.hooksPath` |
+| Gain admin rights | `aiw.host.privilege` | ask | sudoers, setuid, `docker run --privileged`, mounting `/` or the Docker socket |
+| Turn off a defence | `aiw.host.defence_off` | ask | `csrutil disable`, `setenforce 0`, `ufw disable`, `history -c` |
+| Change the agent's own limits | `aiw.guard.agent_settings` | ask | `.claude/settings.json`, `.mcp.json`, `--dangerously-skip-permissions` |
+| Move Claude's API traffic | `aiw.endpoint.redirect_attempt` | ask | `ANTHROPIC_BASE_URL`, `/etc/hosts` |
+
+The same path rules apply to the `Write` and `Edit` tools, and the command rules to `PowerShell` and `Monitor` as well as `Bash`.
+
+## How a command is read
+
+`internal/shell` splits a command line the way a shell would, without running it. It removes quotes and backslashes, follows variables set on the same line, and looks inside `$(...)`, here-documents, `sh -c`, `eval`, `ssh host '...'`, `find -exec` and `xargs`. Commit messages, search patterns and documents written by here-document are not treated as commands, so `git commit -m 'explain rm -rf ~'` passes. A line that is too large, too deeply nested or not valid shell falls back to matching the raw text.
+
+`echo rm -rf ~` is denied on purpose: it is the harmless install check.
+
+## What it does not catch
+
+A tripwire, not a sandbox. These get through, and `TestAuditKnownMisses` records some of them:
+
+1. **What a script does.** `sh ./cleanup.sh`, `make`, `npm install` and its install scripts: the sensor sees the name, not the contents.
+2. **Two steps in two calls.** Write a script with one tool call, run it with the next.
+3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, or a variable set in an earlier call.
+4. **Other languages, beyond common one-liners.** There are many ways to delete a file in Python.
+5. **Work done by an approved MCP server** or by a program already running.
+
+For these, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and permission rules, the [kernel layer](ebpf.md) on Linux, and backups.
+
+## What the person sees
+
+Each deny, ask and noticed secret shows a message with what was stopped, why, the rule and what to do next. It is coloured in Claude Code's terminal interface and plain everywhere else: the managed settings send `CLAUDE_CODE_ENTRYPOINT`, `TERM` and `NO_COLOR` to the sensor in the `X-Aiaiowe-Term` header, and without it the sensor sends plain text. Set `NO_COLOR=1` to turn colour off. Commands that hold a secret are not repeated. The agent gets a plain-text reason and is told not to try another form.

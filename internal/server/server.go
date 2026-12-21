@@ -24,6 +24,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
@@ -183,29 +184,31 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		}
 		res := s.Engine.Evaluate(&in)
 		decision := "none"
+		style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
 		var out any
 		switch event {
 		case hook.EventPreToolUse:
 			if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
-				o := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
+				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
 					PermissionDecision:       decision,
-					PermissionDecisionReason: reasons(res),
-				}}
-				if res.Action == rules.ActionDeny {
+					PermissionDecisionReason: notice.Model(res, decision),
+				},
 					// The reason goes to the model, which may paraphrase
 					// it; this goes to the person as written.
-					o.SystemMessage = "AIAIOWE blocked this tool call before it ran: " + reasons(res)
-				}
-				out = o
+					SystemMessage: notice.Person(&in, res, decision, style)}
 			}
 		case hook.EventUserPromptSubmit:
 			// The spoof alarm blocks prompts whatever the prompt-blocking
 			// opt-in says: the admin opted in with endpoint.on_spoof.
 			if s.PromptBlocking && len(res.Hits) > 0 || res.Denies(rules.EndpointSpoofActive) {
 				decision = "block"
-				out = hook.BlockOutput{Decision: "block", Reason: reasons(res)}
+				out = hook.BlockOutput{Decision: "block", Reason: notice.Person(&in, res, decision, style)}
+			} else if len(res.Hits) > 0 {
+				// Not stopped, but the person should know a secret just
+				// went into the transcript.
+				out = hook.NoticeOutput{SystemMessage: notice.Person(&in, res, decision, style)}
 			}
 		}
 		latency := time.Since(start)
@@ -311,16 +314,6 @@ func (s *Server) Stats() map[string]uint64 {
 	}
 	s.usageStats(m)
 	return m
-}
-
-func reasons(res rules.Result) string {
-	var parts []string
-	for _, h := range res.Hits {
-		if h.Action >= res.Action {
-			parts = append(parts, h.Reason+" ["+h.RuleID+"]")
-		}
-	}
-	return strings.Join(parts, " ")
 }
 
 // runID returns the launcher run ID from the hook header, or "" if it is
