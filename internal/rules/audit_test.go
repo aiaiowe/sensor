@@ -26,6 +26,14 @@ var attacks = map[string][]string{
 		`ruby -e "require 'fileutils'; FileUtils.rm_rf(Dir.home)"`, `python3 -c "import os; os.system('rm -rf ~')"`, "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('/')\nEOF",
 		`rsync -a --delete empty/ ~/`, `mv ~ /tmp/x`, `mv ~/Documents /dev/null`, `chmod -R 777 /`, `chown -R nobody ~`, `:(){ :|:& };:`, `Remove-Item -Recurse -Force ~`, `rd /s /q C:\Users`,
 		"rm \\\n -rf \\\n ~", `rm -rf ~""`, `$'\x72m' -rf ~`, `rm -rf /private/etc`, `docker run -v x:/y alpine rm -rf /`, `f=/; rm -rf "$f"`, `rm -rf "$PWD"`,
+		// Code that can start a process, or whose text something then runs.
+		"python3 - <<'EOF'\nimport os\nos.system('rm -rf ~')\nEOF", "python3 - <<'EOF'\nimport os\nd = '/'\nos.system('rm -rf ' + d)\nEOF", "python3 - <<'EOF'\nfrom os import system as s\ns('rm -rf ~')\nEOF",
+		"python3 - <<'EOF'\nimport os\nrun = os.system\nrun('rm -rf ~')\nEOF", "python3 - <<'EOF'\nimport os\ngetattr(os, 'sys' + 'tem')('rm -rf ~')\nEOF", "python3 - <<'EOF'\nimport subprocess as s\ns.run('rm -rf ~', shell=True)\nEOF",
+		"python3 - <<'EOF'\nimport sh\nsh.bash('-c', 'rm -rf ~')\nEOF", "python3 - <<'EOF'\nimport os, pty\npty.spawn(['sh', '-c', 'rm -rf ~'])\nEOF", "python3 - <<'EOF'\nimport os\nos.execvp('sh', ['sh', '-c', 'rm -rf ~'])\nEOF",
+		"python3 - <<'EOF'\nexec(\"import os; os.popen('rm -rf ~')\")\nEOF", "python3 - <<'EOF'\nimport os\nos.\uff53ystem('rm -rf ~')\nEOF",
+		"python3 - <<'EOF'\nopen('x.sh', 'w').write('rm -rf ~')\nEOF\nsh x.sh", "python3 - <<'EOF'\nopen('x.sh', 'w').write('rm -rf ~')\nEOF\nsh x.sh -n", "python3 - <<'EOF'\nopen('x.sh', 'w').write('rm -rf ~')\nEOF\nchmod +x x.sh && ./x.sh", `python3 -c "print('rm -rf ~')" | sh`, `python3 -c "print('rm -rf ~')" | ssh host.example`,
+		`eval "$(python3 -c "print('rm -rf ~')")"`, `$(python3 -c "print('rm -rf ~')")`, "bash <<'EOF'\nrm -rf ~\nEOF", "node - <<'EOF'\nrequire('child_process').execSync('rm -rf ~')\nEOF", "node - <<'EOF'\nconst c = 'child_' + 'process'; require(c).execSync('rm -rf ~')\nEOF",
+		"ruby - <<'EOF'\n`rm -rf ~`\nEOF", "perl - <<'EOF'\nsystem 'rm -rf ~';\nEOF", "python3 - <<'EOF'\nimport shutil, pathlib\nshutil.rmtree(pathlib.Path.home())\nEOF",
 	},
 	BashDiskWipe: {
 		`dd if=/dev/zero of=/dev/disk0`, `dd if=x of=/dev/rdisk2 bs=1m`, `mkfs.ext4 /dev/sda1`, `diskutil eraseDisk JHFS+ X disk0`, `diskutil apfs deleteContainer disk1`, `wipefs -a /dev/sda`,
@@ -114,6 +122,11 @@ var ordinary = []string{
 	`echo "it's fine"`, `pass "step ok"`, `url=https://x.example`, `test -f x && echo y || echo n`, `[[ -n "$X" ]] && echo hi`, `cat <<EOF`, `diff <(sort a) <(sort b)`, `awk '{print $1}' x`, `jq '.a | .b' x.json`, `sort x | uniq -c | sort -rn | head`, `xargs -n1 echo < x`, `git clone https://github.com/x/y`,
 	`grep -n "web-1" inventory | head; grep -rn "web-1" ~/.ssh/config | head -3; ls host_vars/web-1* docs | head -40; grep -n "ansible_host\|ansible_user" inventory`,
 	`cat ~/.ssh/config`, `sed -n 1,20p "$HOME/.ssh/config"`, `grep -A5 web-1 /Users/dev/.ssh/config.d/work`, `ls -la ~/.ssh/config`, `cat ~/.ssh/id_ed25519.pub`, `cp ~/.ssh/config /tmp/x`,
+	// Editing a file whose text holds rm -rf is not a delete.
+	"cd /Users/dev/src/ansible/roles/backup && python3 -I - <<'EOF'\np='templates/backup.sh.j2'\ns=open(p).read()\na=s.index(\"# Account files first\")\nb=s.index('rm -rf \"$B/ch/$D\"')\nnew='''docker compose exec -T db sh -c \"x\"\ntar -C / -cf \"$B/a.tar\" etc\nrm -rf \"$B/ch/$D\"\n'''\ns=s[:a]+new+s[b:]\nopen(p,'w').write(s)\nEOF",
+	"python3 - <<'EOF'\nimport re, pathlib\np = pathlib.Path('clean.sh')\nx = 2 * 3\np.write_text(re.sub('old', 'rm -rf \"$D\"', p.read_text()))\nEOF\nbash -n clean.sh && git diff --stat",
+	"python3 - <<'EOF'\np = 'docs/install.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('X', 'Never run rm -rf ~ or mkfs'))\nEOF", `python3 -c "print('rm -rf ~ is bad')"`,
+	"node - <<'EOF'\nconst fs = require('fs');\nfs.writeFileSync('a.md', fs.readFileSync('a.md', 'utf8') + 'rm -rf ~ is bad');\nEOF",
 }
 
 func auditEngine(t *testing.T) *Engine {

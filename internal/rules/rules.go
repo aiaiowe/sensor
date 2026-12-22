@@ -319,7 +319,7 @@ func (e *ConfigError) Error() string { return e.msg }
 
 var (
 	reRmRF       = regexp.MustCompile(`\brm\s+(?:-\S*\s+)*-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)[a-zA-Z]*\b|\brm\s+.*(?:--recursive|-r\b).*(?:--force|-f\b)|\brm\s+.*(?:--force|-f\b).*(?:--recursive|-r\b)`)
-	reRmTarget   = regexp.MustCompile(`(?:^|[\s'"])(?:/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|\$HOME/\*|\.\.|\*)(?:[\s;&|'")]|$)`)
+	reRmTarget   = regexp.MustCompile(`(?:^|[\s'"\x60])(?:/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|\$HOME/\*|\.\.|\*)(?:[\s;&|'")\x60]|$)`)
 	reDiskWipe   = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/dev/|>\s*/dev/(sd|nvme|disk|hd)\w*`)
 	rePipeShell  = regexp.MustCompile(`\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b`)
 	reForcePush  = regexp.MustCompile(`\bgit\s+push\b[^;&|]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)`)
