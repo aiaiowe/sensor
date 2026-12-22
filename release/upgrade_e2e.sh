@@ -87,7 +87,7 @@ ok "refuses a wrong key and a changed binary; nothing touched"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
 answers 9.0.1; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 0.2.0 ] || fail "previous version not kept"
-for want in "RUNNING  aiaiowe-sensor 9.0.1" "BLOCKED  echo rm -rf ~" "WIRED "; do
+for want in "RUNNING  aiaiowe-sensor 9.0.1" "CANARY TEST  " "BLOCKED  echo rm -rf ~" "CANARY TEST PASSED" "WIRED "; do
   grep -qF "$want" "$w/out" || fail "installer did not print: $want"
 done
 ok "upgrade 0.2.0 to 9.0.1; the installer shows a block"
