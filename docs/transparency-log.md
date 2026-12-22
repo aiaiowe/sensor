@@ -63,7 +63,9 @@ minutes, `internal/tlog.Witness`:
 
 1. once per hour, anchors the evidence head (after flushing the log to disk);
 2. fetches the checkpoint and checks the log's signature, with the key
-   pinned in `tlog.log_key` or, if none, the key it saw first;
+   pinned in `tlog.log_key`, else the one built into the release
+   (`internal/tlog/keys.go`), else, for another log server, the key it saw
+   first;
 3. checks the checkpoint extends the last one it accepted (consistency
    proof). A smaller tree is a **rollback**, a different root for the same
    size or a failed proof is a **split view**: the witness records the
@@ -87,7 +89,15 @@ because every claim it makes is checked by this code.
 
 ## Limits (v1)
 
-* Trust on first use for the log key until it is pinned in a release.
+* The key for `metrics.aiaiowe.uk` is built into the sensor since v0.5.0, so it
+  is covered by the release signature. For any other log server it is trust on
+  first use unless `tlog.log_key` is set.
+* The log key was replaced on 2026-12-22, before launch, because backups held a
+  copy of it. The old key (`24060e3c`) verifies old receipts only, up to tree
+  size 15. That is a limit, not full protection: whoever holds the old private
+  key could still sign a false tree of 15 or fewer entries, so treat an old
+  receipt as weaker evidence than a new one. Replacing the key again needs a sensor release: until a sensor has
+  it, it reports `aiw.log.bad_signature` and does not cosign.
 * Witnesses gossip only through the log server: a server that partitions
   customers for ever, never letting their views meet, is caught only when a
   sensor compares with an outside copy. Planned: publish cosigned

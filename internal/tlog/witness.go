@@ -32,7 +32,7 @@ const (
 type Witness struct {
 	Client    *Client
 	Origin    string // expected checkpoint origin, e.g. metrics.aiaiowe.uk/ce-log/v1
-	PinnedKey string // vkey from config; empty = trust on first use
+	PinnedKey string // vkey from config or this release; empty = trust on first use
 	StatePath string // witness state (JSON)
 	Receipts  string // inclusion receipts (JSONL), kept for auditors
 	Head      func() (seq uint64, hash string, err error)
