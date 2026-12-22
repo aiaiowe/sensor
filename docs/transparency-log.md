@@ -94,7 +94,9 @@ because every claim it makes is checked by this code.
   first use unless `tlog.log_key` is set.
 * The log key was replaced on 2026-12-22, before launch, because backups held a
   copy of it. The old key (`24060e3c`) verifies old receipts only, up to tree
-  size 15. Replacing the key again needs a sensor release: until a sensor has
+  size 15. That is a limit, not full protection: whoever holds the old private
+  key could still sign a false tree of 15 or fewer entries, so treat an old
+  receipt as weaker evidence than a new one. Replacing the key again needs a sensor release: until a sensor has
   it, it reports `aiw.log.bad_signature` and does not cosign.
 * Witnesses gossip only through the log server: a server that partitions
   customers for ever, never letting their views meet, is caught only when a
