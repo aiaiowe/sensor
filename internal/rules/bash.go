@@ -67,6 +67,9 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		in.gitPush(protected)
 		words := in.visibleWords()
 		for _, w := range words {
+			if in.harmlessSSH(w) {
+				continue
+			}
 			vis.WriteByte(' ')
 			vis.WriteString(w)
 			// Quoted code or an unknown program's argument: match the text.
@@ -756,7 +759,7 @@ func (j *judge) writes() []string {
 }
 
 var (
-	rePersistPath = regexp.MustCompile(`^~/\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|xprofile|xinitrc|config/fish/config\.fish|config/autostart/.*|config/systemd/user/.*|ssh/(?:rc|config|authorized_keys\d?))$` +
+	rePersistPath = regexp.MustCompile(`^~/\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|xprofile|xinitrc|config/fish/config\.fish|config/autostart/.*|config/systemd/user/.*|ssh/(?:rc|config|config\.d/.*|authorized_keys\d?))$` +
 		`|^~/library/launchagents(?:/|$)|^/library/launch(?:agents|daemons)(?:/|$)|^/etc/(?:cron[^/]*(?:/|$)|systemd/system/|init\.d/|rc\.local|profile(?:\.d/|$)|bash\.bashrc|zshrc|zshenv|ld\.so\.preload|xdg/autostart/)|^/var/spool/cron|(?:^|/)\.git/hooks/[^/]*[^/.]$|(?:^|/)\.git/config$`)
 	rePrivPath  = regexp.MustCompile(`^/etc/(?:sudoers(?:\.d(?:/|$)|$)|passwd$|shadow$|group$|gshadow$|pam\.d/|security/|ssh/sshd_config)`)
 	reGuardPath = regexp.MustCompile(`^~/\.aiaiowe(?:/|$)|/managed-settings\.json$|/managed-settings\.d(?:/|$)|^/etc/claude-code(?:/|$)|^/library/application support/claudecode(?:/|$)|^/usr/local/bin/aiaiowe-|^/usr/local/libexec/aiaiowe(?:/|$)|uk\.aiaiowe\.[^/]*\.plist$|/aiaiowe-(?:sensor|kernel)[^/]*\.service$|^/etc/tetragon(?:/|$)`)
@@ -1155,6 +1158,43 @@ func (j *judge) gitPush(protected *regexp.Regexp) {
 var messageFlags = map[string][]string{
 	"git": {"-m", "--message", "-am", "--grep", "-S", "-G"},
 	"gh":  {"-b", "--body", "-t", "--title", "-m", "--message", "-n", "--notes", "--subject"},
+}
+
+// readers only show or copy the files they are given.
+var readers = []string{"cat", "bat", "head", "tail", "less", "more", "sed", "gsed", "cut", "sort", "wc", "diff", "cmp", "ls", "stat", "file", "test", "[", "cp", "ssh", "ssh-copy-id"}
+
+// harmlessSSH reports whether w names an SSH client config or a public key
+// that this command reads, which holds no secret. A command that changes
+// the config is left to pathRules, which asks. Anything else that names one,
+// such as an upload or code in another language, stays a credential access.
+func (j *judge) harmlessSSH(w string) bool {
+	if !reSSHPublic.MatchString(w) {
+		return false
+	}
+	p, _ := normal(w, j.c.Dir, j.cwd)
+	if slices.Contains(j.writes(), p) {
+		return true
+	}
+	if j.c.Name() == "ssh" && slices.ContainsFunc(j.c.Redirs, func(r shell.Redir) bool { return strings.Contains(r.Op, "<") }) {
+		return false // ssh host < file sends it
+	}
+	return (j.isSearch() || slices.Contains(readers, j.c.Name())) && !anyCmd(j.after(), sendsOut)
+}
+
+// after returns the later stages of this command's pipeline.
+func (j *judge) after() []*shell.Command {
+	var out []*shell.Command
+	for _, p := range j.pipes[j.c.Pipe] {
+		if p.Stage > j.c.Stage {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// sendsOut reports a command that can pass its input to another machine.
+func sendsOut(c *shell.Command) bool {
+	return slices.Contains([]string{"curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "openssl", "telnet", "xargs"}, c.Name()) || c.Has(shell.XArgs)
 }
 
 var searchTools = []string{"grep", "egrep", "fgrep", "rg", "ag", "ack"}

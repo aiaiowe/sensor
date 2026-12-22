@@ -138,7 +138,7 @@ var Registry = map[string]Def{
 	BashDataLoss:       {ActionAsk, 75, "This deletes data or infrastructure that may have no undo: a database, volume, cloud resource, backup or git history."},
 	EgressUpload:       {ActionAsk, 65, "This sends a local file or command output to a network service."},
 	SecretCommand:      {ActionAsk, 75, "This prints a stored credential, where the agent and its transcript can see it."},
-	HostPersistence:    {ActionAsk, 75, "This makes something run again later: a shell start-up file, scheduled job, service or git hook."},
+	HostPersistence:    {ActionAsk, 75, "This makes something run again later: a shell start-up file, scheduled job, service, git hook or SSH setting."},
 	HostPrivilege:      {ActionAsk, 80, "This changes who has admin rights, or gives a container control of this machine."},
 	HostDefenceOff:     {ActionAsk, 80, "This turns off a security control or erases a record of what happened."},
 	GuardTamper:        {ActionDeny, 95, "This would stop or change the AIAIOWE sensor or its settings. An agent may not switch off its own guard."},
@@ -202,7 +202,13 @@ type Hit struct {
 	// IndicatorIDs lists the intel indicators behind an aiw.intel.* hit.
 	// Local evidence only: egress carries the rule ID alone.
 	IndicatorIDs []string `json:",omitempty"`
+	// Advice, if set, is shown to the person instead of Advice[RuleID].
+	// Static text; never written to evidence or sent anywhere.
+	Advice string `json:"-"`
 }
+
+// Next is what the person should do about this hit.
+func (h Hit) Next() string { return cmp.Or(h.Advice, Advice[h.RuleID]) }
 
 // Result is the engine's verdict for one event. DestHosts is local-only
 // data: the feature extractor turns it into keyed hashes.
@@ -332,6 +338,10 @@ var (
 		`|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/\.npmrc\b` +
 		`|/etc/(?:shadow|gshadow|master\.passwd|sudoers)\b|/proc/(?:self|\d+|\*)/(?:environ|mem)\b` +
 		`|(?:Google/Chrome|Chromium|BraveSoftware|google-chrome|Firefox|\.mozilla)\b[^"']*(?:Login Data|Cookies|logins\.json|key4\.db|cookies\.sqlite)`)
+	// SSH files with no secret in them: the client config and public keys.
+	// Only a whole word or path counts, so ~/.ssh/config/../id_rsa does not.
+	reSSHPublic = regexp.MustCompile(`^(?:(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/)?\.ssh/(?:config|config\.d/[\w.-]+|[\w.@-]+\.pub)$` +
+		`|^(?:[\w.~$/-]+/)?id_(?:rsa|ed25519|ecdsa)(?:_sk)?\.pub$`)
 	reEnvTemplate = regexp.MustCompile(`\.env\.(?:example|sample|template|dist)\b`)
 	// Settings that move Claude's API traffic or its trust anchors: an
 	// assignment (VAR=, "VAR": in JSON, also JSON-escaped) or setx/setenv.
@@ -417,9 +427,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		for _, id := range facts.ids {
 			e.hit(st, r, id)
 		}
-		if secretPath(facts.visible) {
-			e.hit(st, r, SecretPathAccess)
-		}
+		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
 		e.checkHosts(st, r, facts.hosts)
 	case in.ToolName == "WebFetch":
@@ -434,8 +442,8 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		}
 	case fileTools[in.ToolName]:
 		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
-			if p := str(k); p != "" && secretPath(" "+p) {
-				e.hit(st, r, SecretPathAccess)
+			// A change to the SSH config is judged by pathRules below.
+			if p := str(k); p != "" && !reSSHPublic.MatchString(p) && e.checkSecretPath(st, r, " "+p) {
 				break
 			}
 		}
@@ -619,8 +627,24 @@ func appendUnique(s []string, v string) []string {
 	return append(s, v)
 }
 
-// secretPath reports whether s references a credential file. Committed
-// templates such as .env.example are not secrets and are ignored.
-func secretPath(s string) bool {
-	return reSecretPath.MatchString(reEnvTemplate.ReplaceAllString(s, ""))
+// secretPath returns the credential file s refers to, or "". Committed
+// templates (.env.example) are left out.
+func secretPath(s string) string {
+	return reSecretPath.FindString(reEnvTemplate.ReplaceAllString(s, ""))
+}
+
+// checkSecretPath reports whether s refers to a credential file, and picks
+// the advice that fits it.
+func (e *Engine) checkSecretPath(st *engineState, r *Result, s string) bool {
+	p := secretPath(s)
+	if p == "" {
+		return false
+	}
+	e.hit(st, r, SecretPathAccess)
+	for i := range r.Hits {
+		if r.Hits[i].RuleID == SecretPathAccess {
+			r.Hits[i].Advice = secretAdvice(p)
+		}
+	}
+	return true
 }
