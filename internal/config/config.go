@@ -122,6 +122,11 @@ type Intel struct {
 	URL string `json:"url"`
 	// RefreshMinutes is the pull interval. Default 15.
 	RefreshMinutes int `json:"refresh_minutes"`
+	// LiveURL is the paid live feed (https://feed.aiaiowe.uk/network/).
+	// The sensor asks the metrics server (upload.url) for a daily pass
+	// with its enrolment key, and uses URL whenever the account has no
+	// live feed or the pass fails.
+	LiveURL string `json:"live_url,omitempty"`
 }
 
 var (
@@ -206,6 +211,14 @@ func (c *Config) Validate() error {
 		}
 		if err := intel.CheckURL(c.Intel.URL); err != nil {
 			return fmt.Errorf("config: %w", err)
+		}
+	}
+	if c.Intel.LiveURL != "" {
+		if c.Intel.URL == "" || c.Upload.URL == "" {
+			return fmt.Errorf("config: intel.live_url needs intel.url (the fallback) and upload.url (where passes come from)")
+		}
+		if err := intel.CheckURL(c.Intel.LiveURL); err != nil {
+			return fmt.Errorf("config: intel.live_url: %w", err)
 		}
 	}
 	if err := c.Endpoint.Validate(); err != nil {

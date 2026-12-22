@@ -101,7 +101,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, root: newKey(t, true), feedK: newKey(t, false), tsK: newKey(t, false), now: t0}
 	f.dlg = Delegation{Type: DelegationType, Serial: 1, Expires: t0.AddDate(1, 0, 0),
 		FeedKeys: []string{f.feedK.pub.String()}, TimestampKeys: []string{f.tsK.pub.String()}}
-	f.feed = Feed{Type: FeedType, Serial: 5, Issued: t0, Tier: "network", Indicators: []Indicator{
+	f.feed = Feed{Type: FeedType, Serial: 5, Issued: t0, Tier: "community", Indicators: []Indicator{
 		{ID: "01JF0000000000000000000001", Type: TypeDest, MatchForm: "plain", Match: Match{Host: "evil.example"}, Action: "deny", Severity: 90, Confidence: 80},
 		{ID: "01JF0000000000000000000002", Type: TypePackage, MatchForm: "plain", Match: Match{Ecosystem: "npm", Name: "reqeusts-async", Versions: []string{"1.0.2"}}, Action: "ask", Severity: 70, Confidence: 60},
 	}}

@@ -88,6 +88,7 @@ func TestLoadErrors(t *testing.T) {
 		{"invalid action", "{" + validIDs + `,"rules":{"overrides":{"aiw.bash.destructive":"allow"}}}`, "bad action"},
 		{"intel url without dir", "{" + validIDs + `,"intel":{"url":"https://intel.example/"}}`, "intel.url needs intel.dir"},
 		{"intel url not https", "{" + validIDs + `,"intel":{"dir":"i","url":"http://intel.example/"}}`, "must be https"},
+		{"live url without upload", "{" + validIDs + `,"intel":{"dir":"i","url":"https://intel.example/c/","live_url":"https://intel.example/n/"}}`, "intel.live_url needs"},
 		{"intel refresh too long", "{" + validIDs + `,"intel":{"dir":"i","refresh_minutes":5000}}`, "refresh_minutes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -248,7 +248,8 @@ func cmdVerifyIntel(args []string) error {
 // startIntel loads the verified feed on disk and, if a URL is set, keeps it
 // fresh. A feed that fails verification is logged and not used; the sensor
 // still runs on its built-in rules.
-func startIntel(ctx context.Context, c config.Intel, eng *rules.Engine, log *slog.Logger) error {
+func startIntel(ctx context.Context, cfg *config.Config, eng *rules.Engine, log *slog.Logger) error {
+	c := cfg.Intel
 	if c.Dir == "" {
 		return nil
 	}
@@ -262,6 +263,20 @@ func startIntel(ctx context.Context, c config.Intel, eng *rules.Engine, log *slo
 			log.Info("intel feed loaded", "serial", s.Serial, "tier", s.Tier, "active", s.Active,
 				"newer_types", s.Unmatched, "stale", v.Stale)
 		}}
+	if c.LiveURL != "" {
+		key, err := upload.LoadKey(cfg.Upload.KeyFile)
+		if err != nil {
+			return fmt.Errorf("intel: live feed needs the upload key (run enroll first): %w", err)
+		}
+		m.LiveURL = c.LiveURL
+		m.Pass = func(ctx context.Context) (string, time.Time, error) {
+			p, exp, err := upload.FeedPass(ctx, nil, cfg.Upload.URL, cfg.SensorID, key, time.Now())
+			if errors.Is(err, upload.ErrNoLiveFeed) {
+				err = intel.ErrNoLiveFeed
+			}
+			return p, exp, err
+		}
+	}
 	if _, err := m.Load(); err != nil {
 		log.Warn("intel feed on disk failed verification; not used", "err", err)
 	}
@@ -341,7 +356,7 @@ func cmdServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := startIntel(ctx, c.Intel, eng, log); err != nil {
+	if err := startIntel(ctx, c, eng, log); err != nil {
 		return err
 	}
 	if err := startPolicy(ctx, c, eng, s, log); err != nil {

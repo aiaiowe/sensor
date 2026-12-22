@@ -55,7 +55,7 @@ Unknown fields are rejected: a signed document means exactly what this version r
 ## Verification, in order
 
 1. `delegation.json` is signed by a root key, with the FIDO touch and PIN flags set, has not expired, and its serial is not lower than the last accepted one.
-2. `timestamp.json` is signed by a delegated timestamp key, names this delegation's serial, and its feed serial is not lower than the last accepted one. If it has expired, the feed is still used but marked **stale** and a warning is logged.
+2. `timestamp.json` is signed by a delegated timestamp key, names this delegation's serial, and its feed serial is not lower than the last accepted one for that tier. If it has expired, the feed is still used but marked **stale** and a warning is logged.
 3. `feed.json` hashes to the value in the timestamp, is signed by a delegated feed key, has the timestamp's serial, and every indicator validates.
 
 A feed that fails any step is discarded and the previous one stays in use. With no valid feed the sensor runs on its built-in rules alone.
@@ -69,6 +69,20 @@ A feed that fails any step is discarded and the previous one stays in use. With 
 ```
 
 `init` sets `dir`. With no `url`, place a feed in `dir` by other means (offline install). The URL must be HTTPS, except a loopback mirror. Fetches every 15 minutes, plus up to 10% jitter.
+
+### Live feed (paid)
+
+```json
+"intel": {"dir": "...", "url": "https://feed.aiaiowe.uk/community/", "live_url": "https://feed.aiaiowe.uk/network/"}
+```
+
+The free community feed runs 72 hours behind for our own verdicts. With `live_url` set, the sensor asks the metrics server (`upload.url`) for a pass. The request is signed with its enrolment key under the context `aiaiowe-feed-pass-v1`. The pass lasts 25 hours and is renewed when it has under an hour left. The sensor sends it in `X-Aiaiowe-Pass`, and CloudFront checks it at the edge.
+
+- If the account has no live feed (`402`), or the edge refuses the pass, the sensor uses `url` at once. Protection never stops.
+- A failed renewal keeps a pass that is still valid. A metrics server outage costs nothing for up to a day.
+- Each tier numbers its releases on its own, and `state.json` keeps the highest serial per tier (`tier_serials`). Moving between tiers never weakens rollback protection. Someone who blocks the pass request can push a sensor down to the current community feed at worst, and that feed is still signed and fresh.
+- Every file is verified exactly as above. The pass only opens the door.
+- The pass request tells the metrics server which sensor asked, and when. Matching stays on the sensor, so nobody learns what it matched.
 
 ## Publishing (AIAIOWE side)
 

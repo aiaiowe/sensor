@@ -71,7 +71,49 @@ func ParseAllowedSigners(data []byte, ns string) ([]PublicKey, error) {
 // the feed so a restart cannot be rolled back either.
 type State struct {
 	DelegationSerial uint64 `json:"delegation_serial"`
-	FeedSerial       uint64 `json:"feed_serial"`
+	// FeedSerial is the community tier's serial, kept where older sensors
+	// read it.
+	FeedSerial uint64 `json:"feed_serial"`
+	// Tier is the tier of the feed in use; empty means community.
+	Tier string `json:"tier,omitempty"`
+	// TierSerials holds the highest serial accepted per tier. Each tier
+	// numbers its releases on its own, so a sensor that moves between the
+	// live and the community feed keeps rollback protection on both.
+	TierSerials map[string]uint64 `json:"tier_serials,omitempty"`
+}
+
+// CurrentTier is the tier of the feed in use.
+func (s State) CurrentTier() string {
+	if s.Tier == "" {
+		return "community"
+	}
+	return s.Tier
+}
+
+// ForTier is the state to verify a feed of tier t against.
+func (s State) ForTier(t string) State {
+	out := State{DelegationSerial: s.DelegationSerial, FeedSerial: s.TierSerials[t], Tier: t}
+	if t == "community" && s.FeedSerial > out.FeedSerial {
+		out.FeedSerial = s.FeedSerial
+	}
+	return out
+}
+
+// Accept is the state after v becomes the feed in use.
+func (s State) Accept(v *Verified) State {
+	n := State{DelegationSerial: v.Delegation.Serial, FeedSerial: s.FeedSerial, Tier: v.Feed.Tier,
+		TierSerials: map[string]uint64{}}
+	for k, x := range s.TierSerials {
+		n.TierSerials[k] = x
+	}
+	if s.FeedSerial > n.TierSerials["community"] {
+		n.TierSerials["community"] = s.FeedSerial
+	}
+	n.TierSerials[v.Feed.Tier] = v.Feed.Serial
+	if v.Feed.Tier == "community" {
+		n.FeedSerial = v.Feed.Serial
+	}
+	return n
 }
 
 // ReadState reads dir/state.json; a missing file is the zero state.
