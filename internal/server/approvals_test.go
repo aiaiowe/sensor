@@ -59,7 +59,7 @@ func (r *rig) say(t *testing.T, path, event, entry, session, id, cmd string) str
 func TestYesIsRemembered(t *testing.T) {
 	r := knownRig(t)
 	cmd := "curl https://docs.example/x"
-	if out := r.say(t, pre, "PreToolUse", "cli", "s1", "t1", cmd); !strings.Contains(out, "First contact with docs.example. Yes: allow, and remember") {
+	if out := r.say(t, pre, "PreToolUse", "cli", "s1", "t1", cmd); !strings.Contains(out, `HOST:  docs.example\nFirst contact. Yes: allow, and remember`) {
 		t.Fatal(out)
 	}
 	r.say(t, perm, "PermissionRequest", "cli", "s1", "", cmd)

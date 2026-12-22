@@ -49,4 +49,13 @@ For these, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxin
 
 ## What the person sees
 
-Each deny, ask and noticed secret shows a message with what was stopped, why, the rule and what to do next. It is coloured in Claude Code's terminal interface and plain everywhere else: the managed settings send `CLAUDE_CODE_ENTRYPOINT`, `TERM` and `NO_COLOR` to the sensor in the `X-Aiaiowe-Term` header, and without it the sensor sends plain text. Set `NO_COLOR=1` to turn colour off. Commands that hold a secret are not repeated. The agent gets a plain-text reason and is told not to try another form.
+Every message starts with the exact thing that set the rule off, so that is where the eye lands: the host, file, package, MCP server or part of the command. What was done about it, why, and what to do next follow.
+
+```
+ BLOCKED  FILE  ~/.ssh/id_ed25519
+ CHECK THIS  HOST  paste.example
+```
+
+That text comes from the agent, so it is made safe to show. It stays on one line, hidden and look-alike characters are spelled out (`g<U+0456>thub.com`), and a long name keeps its end, because the end of a host name says who owns it. A secret is named by type, such as "GitHub token", and never repeated.
+
+Messages are coloured in Claude Code's terminal interface and plain everywhere else: the managed settings send `CLAUDE_CODE_ENTRYPOINT`, `TERM` and `NO_COLOR` to the sensor in the `X-Aiaiowe-Term` header, and without it the sensor sends plain text. Set `NO_COLOR=1` to turn colour off. Commands that hold a secret are not repeated. The agent gets a plain-text reason and is told not to try another form.

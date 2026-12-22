@@ -205,6 +205,9 @@ type Hit struct {
 	// Advice, if set, is shown to the person instead of Advice[RuleID].
 	// Static text; never written to evidence or sent anywhere.
 	Advice string `json:"-"`
+	// Found is what set the rule off, most telling first. Shown to the
+	// person and the agent; never written to evidence or sent anywhere.
+	Found []Trigger `json:"-"`
 }
 
 // Next is what the person should do about this hit.
@@ -392,6 +395,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	case hook.EventUserPromptSubmit:
 		if reSecretValue.MatchString(in.Prompt) {
 			e.hit(st, &r, SecretInPrompt)
+			r.found(SecretInPrompt, secretKind(in.Prompt))
 		}
 		if e.spoof.Load() {
 			e.hit(st, &r, EndpointSpoofActive)
@@ -426,6 +430,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		facts := inspectBash(cmd, in.CWD, st.protected)
 		for _, id := range facts.ids {
 			e.hit(st, r, id)
+			r.found(id, facts.found[id]...)
 		}
 		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
@@ -439,6 +444,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			e.checkPolicyMCP(st, in, r)
 		} else if !st.mcpApproved(mcpServer(in.ToolName)) {
 			e.hit(st, r, MCPUnapproved)
+			r.found(MCPUnapproved, Trigger{KindServer, mcpServer(in.ToolName)})
 		}
 	case fileTools[in.ToolName]:
 		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
@@ -451,11 +457,13 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			p, _ := normal(cmp.Or(str("file_path"), str("notebook_path")), "", in.CWD)
 			if id := pathRules(p); id != "" {
 				e.hit(st, r, id)
+				r.found(id, Trigger{KindFile, cmp.Or(str("file_path"), str("notebook_path"))})
 			}
 		}
 	}
 	if redirectAttempt(in, str) {
 		e.hit(st, r, EndpointRedirect)
+		r.found(EndpointRedirect, redirectFound(in, str))
 	}
 	e.checkIntel(st, in, r, str)
 	e.checkPolicyPackages(st, in, r, str)
@@ -463,6 +471,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	if shellTool(in.ToolName) || in.ToolName == "WebFetch" || strings.HasPrefix(in.ToolName, "mcp__") {
 		if reSecretValue.Match(in.ToolInput) {
 			e.hit(st, r, SecretInToolInput)
+			r.found(SecretInToolInput, secretKind(string(in.ToolInput)))
 		}
 	}
 }
@@ -491,11 +500,17 @@ func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func
 		return
 	}
 	for _, h := range r.DestHosts {
-		e.intelHit(st, r, IntelDest, set.MatchHost(h))
+		if m := set.MatchHost(h); len(m) > 0 {
+			e.intelHit(st, r, IntelDest, m)
+			r.found(IntelDest, Trigger{KindHost, h})
+		}
 	}
 	if shellTool(in.ToolName) {
 		for _, p := range intel.PackagesInCommand(str("command")) {
-			e.intelHit(st, r, IntelPackage, set.MatchPackage(p))
+			if m := set.MatchPackage(p); len(m) > 0 {
+				e.intelHit(st, r, IntelPackage, m)
+				r.found(IntelPackage, packageFound(p))
+			}
 		}
 	}
 }
@@ -548,6 +563,7 @@ func (e *Engine) checkHosts(st *engineState, r *Result, hosts []string) {
 		}
 		r.NewHosts = appendUnique(r.NewHosts, h)
 		e.hit(st, r, EgressUnknownHost)
+		r.found(EgressUnknownHost, Trigger{KindHost, h})
 	}
 }
 
@@ -646,5 +662,7 @@ func (e *Engine) checkSecretPath(st *engineState, r *Result, s string) bool {
 			r.Hits[i].Advice = secretAdvice(p)
 		}
 	}
+	s = reEnvTemplate.ReplaceAllString(s, "")
+	r.found(SecretPathAccess, Trigger{KindFile, wordAt(s, reSecretPath.FindStringIndex(s))})
 	return true
 }

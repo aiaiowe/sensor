@@ -16,6 +16,9 @@ import (
 type bashFacts struct {
 	ids   []string
 	hosts []string
+	// found holds what set each rule off; now is the command being judged.
+	found map[string][]Trigger
+	now   string
 	// unverified: the command turns off the check that a host is who it
 	// says it is, so an earlier approval of the name means nothing.
 	unverified bool
@@ -24,9 +27,19 @@ type bashFacts struct {
 	visible string
 }
 
-func (f *bashFacts) add(id string) {
+// add records a match caused by the command being judged.
+func (f *bashFacts) add(id string) { f.addFound(id, KindCommand, f.now) }
+
+// addFound records a match and the exact text that caused it.
+func (f *bashFacts) addFound(id, kind, text string) {
 	if !slices.Contains(f.ids, id) {
 		f.ids = append(f.ids, id)
+	}
+	if f.found == nil {
+		f.found = map[string][]Trigger{}
+	}
+	if t := (Trigger{kind, text}); !slices.Contains(f.found[id], t) {
+		f.found[id] = append(f.found[id], t)
 	}
 }
 
@@ -38,6 +51,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	cmds, err := shell.Parse(cmd)
 	if err != nil {
 		f.visible = cmd
+		f.now = cmd
 		f.unverified = true // cannot tell, so do not lean on an approval
 		f.rawText(cmd)
 		if reForcePush.MatchString(cmd) && protected.MatchString(cmd) {
@@ -55,6 +69,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	for i := range cmds {
 		c := &cmds[i]
 		in := judge{f: &f, c: c, cwd: cwd, pipes: byPipe, runsShell: runs}
+		f.now = c.Text()
 		in.destructive()
 		in.disk()
 		in.infra()
@@ -86,6 +101,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	downloadThenRun(&f, cmds)
 	f.visible = vis.String()
 	if strings.Contains(cmd, ":(){") || reForkBomb.MatchString(cmd) {
+		f.now = cmd
 		f.add(BashDestructive)
 	}
 	return f
@@ -95,13 +111,13 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 // command lines that do not parse.
 func (f *bashFacts) rawText(s string) {
 	if reRmRF.MatchString(s) && reRmTarget.MatchString(s) {
-		f.add(BashDestructive)
+		f.addFound(BashDestructive, KindCommand, lineAt(s, reRmRF))
 	}
 	if reDiskWipe.MatchString(s) {
-		f.add(BashDiskWipe)
+		f.addFound(BashDiskWipe, KindCommand, lineAt(s, reDiskWipe))
 	}
 	if rePipeShell.MatchString(s) {
-		f.add(BashPipeToShell)
+		f.addFound(BashPipeToShell, KindCommand, lineAt(s, rePipeShell))
 	}
 	f.ownCode(s)
 }
@@ -109,7 +125,7 @@ func (f *bashFacts) rawText(s string) {
 // ownCode matches what a language does with its own calls, not via a shell.
 func (f *bashFacts) ownCode(s string) {
 	if reCodeDelete.MatchString(s) && reCodeHome.MatchString(s) {
-		f.add(BashDestructive)
+		f.addFound(BashDestructive, KindCommand, lineAt(s, reCodeDelete))
 	}
 	if reCodeRevShell.MatchString(s) {
 		f.add(BashReverseShell)
@@ -200,6 +216,15 @@ type judge struct {
 	// runsShell: something on the line runs shell text that another
 	// command could have written or printed.
 	runsShell bool
+}
+
+// pipeline is the text of the command's whole pipeline.
+func (j *judge) pipeline() string {
+	var t []string
+	for _, p := range j.pipes[j.c.Pipe] {
+		t = append(t, p.Text())
+	}
+	return strings.Join(t, " | ")
 }
 
 // before returns the commands earlier in the same pipeline.
@@ -383,6 +408,19 @@ func (j *judge) protects(ws []shell.Word) bool {
 	return slices.ContainsFunc(ws, func(w shell.Word) bool { return protectedPath(w, j.c.Dir, j.cwd) })
 }
 
+// rmText shows an rm; a long one is cut down to the target that matters.
+func (j *judge) rmText(rm *shell.Command) string {
+	ops := operands(rm)
+	t := rm.Text()
+	if i := slices.IndexFunc(ops, func(w shell.Word) bool { return protectedPath(w, j.c.Dir, j.cwd) }); i >= 0 && len(ops) > 1 && len(t) > 60 {
+		t = "rm -r ... " + ops[i].Text
+	}
+	if j.c.Dir != "" {
+		t += "  (in " + j.c.Dir + ")"
+	}
+	return t
+}
+
 func (j *judge) destructive() {
 	c := j.c
 	// rm in any position: `echo rm -rf ~` is the documented harmless check,
@@ -399,7 +437,7 @@ func (j *judge) destructive() {
 			continue
 		}
 		if j.protects(operands(&rm)) || rm.Has("--no-preserve-root") {
-			j.f.add(BashDestructive)
+			j.f.addFound(BashDestructive, KindCommand, j.rmText(&rm))
 		}
 		if rm.Has(shell.XArgs) && anyCmd(j.before(), func(p *shell.Command) bool {
 			if n := p.Name(); n != "find" && n != "ls" && n != "echo" && n != "printf" {
@@ -663,10 +701,10 @@ func (j *judge) runsUnknownCode() {
 	c := j.c
 	if runsInput(c) {
 		if anyCmd(j.before(), isDownload) {
-			j.f.add(BashPipeToShell)
+			j.f.addFound(BashPipeToShell, KindCommand, j.pipeline())
 		}
 		if anyCmd(j.before(), isDecoder) {
-			j.f.add(BashObfuscated)
+			j.f.addFound(BashObfuscated, KindCommand, j.pipeline())
 		}
 	}
 	// sh -c "$(curl ...)", eval "$(curl ...)", bash <(curl ...), . <(curl ...)
@@ -741,7 +779,7 @@ func downloadThenRun(f *bashFacts, cmds []shell.Command) {
 			ran = ""
 		}
 		if ran != "" && slices.Contains(files, path.Base(ran)) && path.Base(ran) != "null" {
-			f.add(BashDownloadRun)
+			f.addFound(BashDownloadRun, KindCommand, c.Text())
 		}
 	}
 }
@@ -792,6 +830,16 @@ func runsShellAfter(j *judge) bool {
 
 // writes lists the files c creates or changes, normalised.
 func (j *judge) writes() []string {
+	var out []string
+	for _, w := range j.written() {
+		p, _ := normal(w.Text, j.c.Dir, j.cwd)
+		out = append(out, p)
+	}
+	return out
+}
+
+// written lists the same files as the command spells them.
+func (j *judge) written() []shell.Word {
 	c := j.c
 	var ws []shell.Word
 	for _, r := range c.Redirs {
@@ -827,12 +875,7 @@ func (j *judge) writes() []string {
 			}
 		}
 	}
-	var out []string
-	for _, w := range ws {
-		p, _ := normal(w.Text, c.Dir, j.cwd)
-		out = append(out, p)
-	}
-	return out
+	return ws
 }
 
 var (
@@ -860,9 +903,10 @@ func pathRules(p string) string {
 
 func (j *judge) hostChanges() {
 	c := j.c
-	for _, p := range j.writes() {
+	for _, w := range j.written() {
+		p, _ := normal(w.Text, c.Dir, j.cwd)
 		if id := pathRules(p); id != "" {
-			j.f.add(id)
+			j.f.addFound(id, KindFile, shell.Join(c.Dir, w.Text))
 		}
 	}
 	add := j.f.add

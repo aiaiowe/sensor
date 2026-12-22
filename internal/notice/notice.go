@@ -62,76 +62,98 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 	if in.HookEventName == hook.EventUserPromptSubmit {
 		what = "prompt"
 	}
+	tag, status := s.WarnTag(" WARNING "), "AIAIOWE noticed something in this "+what+". It was not stopped."
 	switch decision {
 	case "deny", "block":
-		fmt.Fprintf(&b, "%s %s\n", s.BadTag(" BLOCKED "), s.Bold("AIAIOWE stopped this "+what+". It did not run."))
+		tag, status = s.BadTag(" BLOCKED "), "AIAIOWE stopped this "+what+". It did not run."
 	case "ask":
-		fmt.Fprintf(&b, "%s %s\n", s.WarnTag(" CHECK THIS "), s.Bold("AIAIOWE wants you to decide on this "+what+"."))
-	default:
-		fmt.Fprintf(&b, "%s %s\n", s.WarnTag(" WARNING "), s.Bold("AIAIOWE noticed something in this "+what+". It was not stopped."))
+		tag, status = s.WarnTag(" CHECK THIS "), "AIAIOWE wants you to decide on this "+what+"."
+	}
+	// The thing to look at comes first, then what happened to it.
+	hits := shown(res)
+	first := ""
+	if len(hits) > 0 {
+		first = headline(hits[0], s)
+	}
+	if first != "" {
+		fmt.Fprintf(&b, "%s %s\n  %s\n", tag, first, s.Bold(status))
+	} else {
+		fmt.Fprintf(&b, "%s %s\n", tag, s.Bold(status))
+	}
+	for i, h := range hits {
+		if l := headline(h, s); i > 0 && l != "" {
+			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Also: "), l)
+		}
+		why, next := h.Reason, h.Next()
+		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
+			why, next = contact(res), ""
+		}
+		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Why:  "), why)
+		if next != "" {
+			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Next: "), next)
+		}
+		fmt.Fprintf(&b, "  %s\n", s.Dim(fmt.Sprintf("Rule:  %s (severity %d of 100)", h.RuleID, h.Severity)))
 	}
 	if t := subject(in, res); t != "" {
-		fmt.Fprintf(&b, "  %s %s\n", s.Dim("What: "), t)
-	}
-	for _, h := range shown(res) {
-		colour := s.Warn
-		if h.Action == rules.ActionDeny {
-			colour = s.Bad
-		}
-		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Why:  "), h.Reason)
-		fmt.Fprintf(&b, "  %s %s %s\n", s.Dim("Rule: "), colour(h.RuleID), s.Dim(fmt.Sprintf("(severity %d of 100)", h.Severity)))
-		a := h.Next()
-		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
-			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Host: "), contact(res))
-		}
-		if a != "" {
-			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Next: "), a)
-		}
+		fmt.Fprintf(&b, "  %s\n", s.Dim("From:  "+t))
 	}
 	b.WriteString("  " + s.Dim("Logged on this machine. See recent blocks: aiaiowe-sensor check"))
 	return b.String()
+}
+
+// headline is a hit's trigger, painted to catch the eye.
+func headline(h rules.Hit, s Style) string {
+	kind, t := lead(h)
+	if t == "" {
+		return ""
+	}
+	if h.Action == rules.ActionDeny {
+		return kind + "  " + s.Bad(t)
+	}
+	return kind + "  " + s.Warn(t)
 }
 
 // NoRetry tells the agent not to look for a way round a block.
 const NoRetry = " Do not retry this in another form. Tell the user what you were trying to do and let them decide."
 
 // Model is the reason given to the agent, and shown in the permission
-// dialog. Always plain text.
+// dialog. Always plain text, so the trigger gets a line of its own.
 func Model(res rules.Result, decision string) string {
 	var parts []string
 	for _, h := range shown(res) {
-		t := h.Reason + " [" + h.RuleID + "]"
+		t := h.Reason
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
-			parts = append(parts, contact(res)+" ["+h.RuleID+"]")
-			continue
-		}
-		if a := h.Next(); a != "" && decision == "ask" {
+			t = contact(res)
+		} else if a := h.Next(); a != "" && decision == "ask" {
 			t += " " + a
+		}
+		t += " [" + h.RuleID + "]"
+		if kind, l := lead(h); l != "" {
+			t = kind + ":  " + l + "\n" + t
 		}
 		parts = append(parts, t)
 	}
-	t := strings.Join(parts, " ")
+	t := strings.Join(parts, "\n")
 	if decision == "deny" {
 		t += NoRetry
 	}
 	return t
 }
 
-// contact asks about hosts the way ssh does on first contact: it names them
-// and says what each answer does.
+// contact asks about hosts the way ssh does on first contact, and says what
+// each answer does. The hosts themselves are on the line above.
 func contact(res rules.Result) string {
-	hosts := HostList(res.NewHosts)
+	it, them := "this host", "it"
+	if len(res.NewHosts) > 1 {
+		it, them = "these hosts", "them"
+	}
 	switch {
 	case res.Remember:
-		it := "this host"
-		if len(res.NewHosts) > 1 {
-			it = "these hosts"
-		}
-		return "First contact with " + hosts + ". Yes: allow, and remember " + it + " so later calls pass. No: stop."
+		return "First contact. Yes: allow, and remember " + it + " so later calls pass. No: stop."
 	case res.Unverified:
-		return "This contacts " + hosts + " in a way that cannot prove it is the real host, so any earlier approval does not count. Yes: allow this call only. No: stop."
+		return "The command cannot prove " + it + " to be real, so any earlier approval does not count. Yes: allow this call only. No: stop."
 	}
-	return "This contacts " + hosts + ", which you have not approved. Yes: allow this call only. No: stop."
+	return "You have not approved " + them + ". Yes: allow this call only. No: stop."
 }
 
 // HostList joins host names for display. They come from the agent's command.
@@ -142,14 +164,14 @@ func HostList(hosts []string) string {
 			out = append(out, fmt.Sprintf("and %d more", len(hosts)-i))
 			break
 		}
-		out = append(out, Printable(h, 80))
+		out = append(out, Exact(rules.KindHost, h))
 	}
 	return strings.Join(out, ", ")
 }
 
 // Remembered confirms an approval that was kept.
 func Remembered(hosts []string, s Style) string {
-	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(hosts[0], 80)
+	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(hosts[0], 253)
 }
 
 // shown are the hits that led to the decision.
@@ -160,7 +182,7 @@ func shown(res rules.Result) []rules.Hit {
 			out = append(out, h)
 		}
 	}
-	return out
+	return bySeverity(out)
 }
 
 // subject names what was stopped, without repeating a secret.
@@ -183,7 +205,7 @@ func subject(in *hook.Input, res rules.Result) string {
 	name := Printable(in.ToolName, 60)
 	for _, v := range []string{t.Command, t.FilePath, t.Path, t.URL} {
 		if v != "" {
-			return name + ": " + Printable(v, 160)
+			return name + ": " + Exact(rules.KindCommand, v)
 		}
 	}
 	return name

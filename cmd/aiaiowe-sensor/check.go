@@ -165,7 +165,11 @@ func probe(cl *http.Client, base, token string) (string, error) {
 	if d.PermissionDecision != "deny" || !strings.Contains(d.PermissionDecisionReason, rules.BashDestructive) {
 		return "", fmt.Errorf("the sensor did not deny it with %s (is the rule overridden in the config?)", rules.BashDestructive)
 	}
-	return strings.TrimSuffix(d.PermissionDecisionReason, notice.NoRetry), nil
+	reason := strings.TrimSuffix(d.PermissionDecisionReason, notice.NoRetry)
+	if _, r, ok := strings.Cut(reason, "\n"); ok {
+		reason = r // the first line repeats the command
+	}
+	return reason, nil
 }
 
 // recentBlocks lists the last n denied tool calls in the evidence log, oldest

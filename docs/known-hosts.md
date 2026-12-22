@@ -3,7 +3,8 @@
 ssh asks once about a new host and then stays quiet. The sensor does the same for the agent's network calls. The first time an agent contacts a host that is not on the allow-list, Claude Code shows:
 
 ```
-First contact with docs.example. Yes: allow, and remember this host so later calls pass. No: stop.
+HOST:  docs.example
+First contact. Yes: allow, and remember this host so later calls pass. No: stop.
 ```
 
 **Yes** runs the call and remembers the host. **No** stops it, and the next attempt asks again. Claude Code's dialog for a hook question offers only Yes and No, so there is no separate "always": as in ssh, Yes is always.
