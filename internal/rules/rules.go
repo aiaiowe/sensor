@@ -375,7 +375,10 @@ func redirectAttempt(in *hook.Input, str func(string) string) bool {
 	switch in.ToolName {
 	case "Bash", "PowerShell", "Monitor":
 		cmd := str("command")
-		return reRedirectSet.MatchString(cmd) || reHostsWrite.MatchString(cmd)
+		// Every match holds a _ or "etc". Checking that first spares most
+		// commands two slow searches.
+		return strings.Contains(cmd, "_") && reRedirectSet.MatchString(cmd) ||
+			strings.Contains(strings.ToLower(cmd), "etc") && reHostsWrite.MatchString(cmd)
 	case "Write", "Edit", "MultiEdit":
 		p := strings.ToLower(strings.ReplaceAll(str("file_path"), `\`, "/"))
 		if p == "/etc/hosts" || p == "/private/etc/hosts" || strings.HasSuffix(p, "/drivers/etc/hosts") {
