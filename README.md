@@ -13,6 +13,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The format and code are open; the feed data has its own licence.
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
 * **Watches the kernel (macOS).** Apple's `eslogger` (Endpoint Security) feeds the same reconciler: credential reads, settings writes, task-port requests and agents started without the launcher are reported. Detection only for now ([docs/macos.md](docs/macos.md)).
+* **Lets you ask someone you trust.** `aiaiowe-sensor ask last` seals one blocked call, without the command unless you add it, for a contact to give an opinion on. You send the file; no server of ours sees it ([docs/ask-a-contact.md](docs/ask-a-contact.md)).
 * **Checks it is really Anthropic.** The names Claude Code talks to must resolve inside Anthropic's published address ranges, with no hosts-file or base-URL redirect, and present a certificate chain from the expected CA. Corporate TLS inspection is told apart from interception ([docs/endpoints.md](docs/endpoints.md)).
 * **Measures usage and cost.** Claude Code's own OpenTelemetry export goes to the sensor, which keeps only the numbers (tokens, estimated cost, errors, active time, commits) and rolls them up per minute. Content, emails and account IDs are dropped before anything leaves ([docs/usage.md](docs/usage.md)).
 * **Feeds your SIEM.** CEF over syslog (UDP/TCP/TLS), OCSF 1.3 Detection Findings, or a signed webhook.
@@ -69,12 +70,13 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `release/` | `install.sh` (install, upgrade, rollback), `uninstall.sh`, maintainer `sign-release.sh` and `bump-tap.sh`, Homebrew formula generator, release keys |
-| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `contact`, `ask`, `answer`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
 | `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
 | `internal/rules` | Rules engine and rule registry |
+| `internal/help` | Ask a contact: cards, reports, redaction, sealing ([docs/ask-a-contact.md](docs/ask-a-contact.md)) |
 | `internal/endpoint`, `cmd/endpointscheck` | Anthropic endpoint spoofing checks and the daily manifest check ([docs/endpoints.md](docs/endpoints.md)) |
 | `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |
 | `internal/orgpolicy` | Organisation policy: format, verify (root delegation, online key, admin passkeys), compile, sync ([docs/policy.md](docs/policy.md)) |

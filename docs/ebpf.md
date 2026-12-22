@@ -52,7 +52,7 @@ The launcher is an anchor, not a boundary: a user can start `claude` directly. T
 | File | Hook | Scope | Action | Ships as |
 | :- | :- | :- | :- | :- |
 | `10-sensor-port.yaml` | `security_socket_bind` on port 47811 | Whole host, every binary except `/usr/local/bin/aiaiowe-sensor` | Refuse with `EADDRINUSE`, report | **enforce** |
-| `20-agent-secrets.yaml` | `security_file_open`, `security_path_link`, `security_path_rename` on SSH keys, cloud and registry credentials, the sensor's token and HMAC key | Agent tree | Refuse with `EACCES`, report | monitor |
+| `20-agent-secrets.yaml` | `security_file_open`, `security_path_link`, `security_path_rename` on SSH keys, cloud and registry credentials, the sensor's token, HMAC key and contact key | Agent tree | Refuse with `EACCES`, report | monitor |
 | `30-agent-tamper.yaml` | `security_file_permission` with `MAY_WRITE` on Claude Code settings, `.mcp.json`, `authorized_keys`, shell rc files | Agent tree | Report, at most once a minute per file per process | report only |
 | `40-agent-kernel.yaml` | `security_bpf`, `security_kernel_load_data`, `security_kernel_read_file` (refuse: BPF, module and kexec loads); `ptrace`, `process_vm_readv` (report) | Agent tree | `EPERM`, report | monitor |
 | `50-agent-connect.yaml` | `security_socket_connect`, IPv4 and IPv6, not loopback | Agent tree | Report | report only |

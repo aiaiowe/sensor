@@ -87,6 +87,12 @@ func main() {
 		err = cmdCheck(os.Args[2:])
 	case "hosts":
 		err = cmdHosts(os.Args[2:])
+	case "contact":
+		err = cmdContact(os.Args[2:])
+	case "ask":
+		err = cmdAsk(os.Args[2:])
+	case "answer":
+		err = cmdAnswer(os.Args[2:])
 	case "setup":
 		err = cmdSetup(os.Args[2:])
 	case "otel-headers":
@@ -117,7 +123,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hosts|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hosts|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -373,6 +379,19 @@ func cmdServe(args []string) error {
 		go w.Run(ctx, 5*time.Minute)
 		log.Info("transparency log witness on", "origin", w.Origin)
 	}
+	go func() {
+		// Questions asked of contacts are deleted after 7 days.
+		for {
+			if _, err := helpDir(*cfgPath).Asked(time.Now()); err != nil {
+				log.Error("expired questions", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()

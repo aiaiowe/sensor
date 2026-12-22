@@ -152,6 +152,18 @@ Design: [known-hosts.md](known-hosts.md).
 | T72 | An approved name later belongs to someone else, or is impersonated (S) | Exact names only, no wildcards; internationalised names are never kept; unused for 90 days means asked again; a command that turns off TLS or SSH identity checks gets no benefit from an approval | Partly mitigated: a name that changes hands while in weekly use is left to threat intel (`TestUnusedHostLapses`, `TestApprovalNeedsIdentityChecks`) |
 | T73 | Prompt fatigue: people say Yes without reading, and now it lasts (E) | Far fewer questions, each naming the host; one Yes covers at most five hosts and only when nothing else is being asked; every approval is in the evidence log and can be listed and undone | Accepted residual risk. Organisations that do not accept it set the rule to `deny` |
 
+### Ask a contact
+
+Design: [ask-a-contact.md](ask-a-contact.md). A person sends one report about one blocked call to someone they chose, as a sealed file. No server of ours is involved.
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T74 | A report reveals more than its sender meant (I) | Fixed list of fields with no place for prompts, file contents, folders or names; private hosts masked; command and path off by default and redacted; a command that tripped a secret rule cannot be added; every field shown before a typed yes | Mitigated for the listed fields (`TestReportLeavesOut`, `TestPreviewShowsEveryField`). Redaction is pattern-based: a confidential word in a command is left to the person's reading |
+| T75 | Text in a report or an answer steers an agent (prompt injection) (T, E) | Commands denied to agents, also through terminal wrappers; questions and contents go to the terminal device, never stdout; the state folder is a protected path; received text is not stored | Mitigated for commands the sensor can read (`TestAudit*`). A script run by the agent has the user's rights; on Linux the kernel layer reports a read of the key file, and refuses it in enforce mode. A person can still copy text to an agent: the viewer says not to |
+| T76 | Text in a report draws on the reader's terminal or imitates the sensor (S, T) | Each line quoted behind a bar and broken under 80 columns; control, hidden and look-alike characters spelled out | Mitigated (`TestReportCannotDriveTheTerminal`) |
+| T77 | A card is swapped on its way, or a stranger poses as a contact (S) | 30-digit fingerprint read out on another channel and typed in, never shown first; changed keys refused; unknown senders are not displayed; signature bound to the recipient | Mitigated if the call is really made (`TestContacts`, `TestAskAndAnswer`) |
+| T78 | A contact, or malware on their machine, says a bad call is fine (S, E) | An answer changes no decision and no list; it is shown beside the block with that reminder; the command suggests asking two people | Accepted residual risk: the person decides |
+
 ### Kernel layer (Linux, Tetragon)
 
 Design and policy list: [ebpf.md](ebpf.md). Adds trust boundary **B6**: Tetragon (root daemon and BPF programs) to the sensor, through a root-owned export file.

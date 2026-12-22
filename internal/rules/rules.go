@@ -334,7 +334,7 @@ var (
 	reSecretPath = regexp.MustCompile(`(?:^|[\s"'=/@<>:(,])(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)?/?` +
 		`(?:\.ssh/|\.aws/(?:credentials|config|sso)|\.netrc\b|\.git-credentials|\.config/(?:gh/hosts\.yml|gcloud/|op/)|\.docker/config\.json|\.kube/config|\.gnupg/` +
 		`|\.azure/|\.vault-token|\.pgpass|\.my\.cnf|\.pypirc|\.cargo/credentials|\.terraform\.d/credentials|\.password-store/|\.claude/\.credentials\.json` +
-		`|\.aiaiowe/(?:token|hmac\.key|upload\.key)|Library/Keychains/)` +
+		`|\.aiaiowe/(?:token|hmac\.key|upload\.key|help\b)|Library/Keychains/)` +
 		`|(?:^|[\s"'=/@<>:(,])(?:id_rsa|id_ed25519|id_ecdsa)(?:_sk)?(?:\.pub)?\b` +
 		`|(?:^|[\s"'=/@<>:(,])\.env(?:\.[\w-]+)?(?:$|[\s"';|&<>),:])` +
 		`|\.(?:pem|p12|pfx|key|kdbx|keychain-db)(?:$|[\s"';|&<>),])` +
@@ -353,6 +353,11 @@ var (
 	reHostsWrite  = regexp.MustCompile(`(?i)(?:>>?\s*|\btee\b(?:\s+-\S+)*\s+|\bsed\b[^;&|]*\s-i\S*[^;&|]*\s|\b(?:cp|mv|install|ln|dd)\b[^;&|]*\s(?:of=)?)(?:/private)?/etc/hosts\b|drivers[\\/]etc[\\/]hosts`)
 	reSecretValue = regexp.MustCompile(`AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|gh[usr]_[A-Za-z0-9]{36}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|dckr_pat_[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|rk_live_[A-Za-z0-9]{20,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|AIza[0-9A-Za-z_-]{35}`)
 )
+
+// RedactSecrets replaces every value in a known secret format.
+func RedactSecrets(s, with string) string {
+	return reSecretValue.ReplaceAllLiteralString(s, with)
+}
 
 // shellTool reports tools that run the shell text in their "command" input.
 func shellTool(name string) bool {

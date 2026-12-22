@@ -1082,6 +1082,11 @@ func gitSub(c *shell.Command) (string, []string) {
 
 // ---- the sensor itself ----
 
+var (
+	helpCommands  = []string{"ask", "answer", "contact"}
+	reHelpCommand = regexp.MustCompile(`aiaiowe-sensor(?:\.exe)?["']?\s+(?:ask|answer|contact)\b`)
+)
+
 func (j *judge) guard() {
 	c := j.c
 	t := strings.ToLower(c.Text())
@@ -1106,7 +1111,12 @@ func (j *judge) guard() {
 		hit = true
 	case "aiaiowe-sensor":
 		// Only a person approves a host. hosts and hosts list just read.
-		hit = c.Has("hosts") && c.Has("trust", "forget")
+		// Only a person asks a contact for help, and only a person reads what
+		// a contact wrote: it is someone else's text, and could steer an agent.
+		hit = c.Has("hosts") && c.Has("trust", "forget") || c.Has(helpCommands...)
+	case "script", "expect", "unbuffer", "tmux", "screen", "socat", "osascript":
+		// These can stand in for the person's terminal.
+		hit = reHelpCommand.MatchString(t)
 	}
 	if hit {
 		j.f.add(GuardTamper)
