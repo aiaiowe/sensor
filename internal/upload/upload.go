@@ -383,3 +383,57 @@ func Enroll(ctx context.Context, client *http.Client, base, code, sensorID, vers
 	}
 	return out.TenantID, nil
 }
+
+// Live-feed passes (metrics server POST /v1/feed-pass).
+const (
+	FeedPassPath        = "/v1/feed-pass"
+	FeedPassSignContext = "aiaiowe-feed-pass-v1"
+)
+
+// ErrNoLiveFeed is the metrics server's 402: this account has no live
+// feed, so the sensor uses the free community feed.
+var ErrNoLiveFeed = errors.New("upload: this account has no live feed")
+
+// FeedPass asks the metrics server at base for a live-feed pass. The
+// request is signed with the enrolment key, like ingest, over an empty
+// body. It returns the pass and when it expires.
+func FeedPass(ctx context.Context, client *http.Client, base, sensorID string, key ed25519.PrivateKey, now time.Time) (string, time.Time, error) {
+	if err := CheckURL(base); err != nil {
+		return "", time.Time{}, err
+	}
+	ts := now.Unix()
+	sig := ed25519.Sign(key, SigningMessageFor(FeedPassSignContext, sensorID, ts, nil))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+FeedPassPath, nil)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	req.Header.Set(HeaderSensor, sensorID)
+	req.Header.Set(HeaderTimestamp, strconv.FormatInt(ts, 10))
+	req.Header.Set(HeaderSignature, base64.StdEncoding.EncodeToString(sig))
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusPaymentRequired:
+		return "", time.Time{}, ErrNoLiveFeed
+	default:
+		return "", time.Time{}, fmt.Errorf("upload: feed pass: %s", resp.Status)
+	}
+	var out struct {
+		Pass    string `json:"pass"`
+		Expires int64  `json:"expires"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out); err != nil {
+		return "", time.Time{}, fmt.Errorf("upload: feed pass: %w", err)
+	}
+	if out.Pass == "" || strings.ContainsAny(out.Pass, "\r\n ") || len(out.Pass) > 200 {
+		return "", time.Time{}, errors.New("upload: feed pass: malformed")
+	}
+	return out.Pass, time.Unix(out.Expires, 0), nil
+}

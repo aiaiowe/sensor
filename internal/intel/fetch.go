@@ -34,18 +34,32 @@ const CurrentFile = "current"
 //	DIR/state.json       highest accepted serials (rollback protection)
 //	DIR/feed-<serial>-<random>/    delegation, timestamp and feed, each with .sig
 type Manager struct {
-	Dir    string
-	URL    string // base URL of the published feed; empty means local only
-	Roots  []PublicKey
-	Client *http.Client
-	Log    *slog.Logger
-	Now    func() time.Time
+	Dir string
+	URL string // base URL of the published feed; empty means local only
+	// LiveURL is the live (network) tier, fetched with a pass from Pass.
+	// When Pass reports ErrNoLiveFeed or fails, the sensor uses URL.
+	LiveURL string
+	Pass    func(ctx context.Context) (string, time.Time, error)
+	Roots   []PublicKey
+	Client  *http.Client
+	Log     *slog.Logger
+	Now     func() time.Time
 	// OnUpdate receives each newly verified set; it must not block.
 	OnUpdate func(*Set, *Verified)
 
 	mu   sync.Mutex
 	last *Verified
+
+	pass       string
+	passExpiry time.Time
+	passNote   string // last pass outcome logged, so a steady state logs once
 }
+
+// ErrNoLiveFeed means the account has no live feed: use the community one.
+var ErrNoLiveFeed = errors.New("intel: no live feed for this account")
+
+// PassHeader carries the live-feed pass.
+const PassHeader = "X-Aiaiowe-Pass"
 
 func (m *Manager) now() time.Time {
 	if m.Now != nil {
@@ -69,12 +83,57 @@ func (m *Manager) Load() (*Verified, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := Verify(cur, m.Roots, st, m.now())
+	v, err := Verify(cur, m.Roots, st.ForTier(st.CurrentTier()), m.now())
 	if err != nil {
 		return nil, err
 	}
+	if v.Feed.Tier != st.CurrentTier() {
+		return nil, fmt.Errorf("intel: feed on disk is the %s tier, state says %s", v.Feed.Tier, st.CurrentTier())
+	}
 	m.accept(v)
 	return v, nil
+}
+
+// source picks the live feed when a pass is at hand, else the community
+// feed. A pass is renewed when it has under an hour left; a failed renewal
+// keeps using a pass that is still valid.
+func (m *Manager) source(ctx context.Context) (base, tier, pass string) {
+	if m.LiveURL == "" || m.Pass == nil {
+		return m.URL, "community", ""
+	}
+	now := m.now()
+	if m.pass == "" || now.Add(time.Hour).After(m.passExpiry) {
+		p, exp, err := m.Pass(ctx)
+		switch {
+		case err == nil:
+			m.pass, m.passExpiry = p, exp
+			m.note("live", "intel: using the live feed", "pass_expires", exp)
+		case errors.Is(err, ErrNoLiveFeed):
+			m.pass = ""
+			m.note("none", "intel: this account has no live feed; using the community feed")
+		default:
+			if m.pass == "" || !now.Before(m.passExpiry) {
+				m.pass = ""
+				m.note("failed", "intel: live feed pass failed; using the community feed", "err", err)
+			}
+		}
+	}
+	if m.pass == "" {
+		return m.URL, "community", ""
+	}
+	return m.LiveURL, "network", m.pass
+}
+
+func (m *Manager) note(key, msg string, args ...any) {
+	if m.passNote == key {
+		return
+	}
+	m.passNote = key
+	if key == "failed" {
+		m.log().Warn(msg, args...)
+	} else {
+		m.log().Info(msg, args...)
+	}
 }
 
 // Refresh fetches the published feed, verifies it and swaps it in. A feed
@@ -83,11 +142,26 @@ func (m *Manager) Refresh(ctx context.Context) (*Verified, error) {
 	if m.URL == "" {
 		return nil, errors.New("intel: no feed URL configured")
 	}
-	if err := CheckURL(m.URL); err != nil {
-		return nil, err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	base, tier, pass := m.source(ctx)
+	v, err := m.refresh(ctx, base, tier, pass)
+	if err != nil && pass != "" && errors.Is(err, errPassRefused) {
+		// The edge refused the pass (a rotated key, a lapsed account):
+		// drop it and fall back to the community feed now.
+		m.pass = ""
+		m.note("refused", "intel: live feed refused the pass; using the community feed")
+		return m.refresh(ctx, m.URL, "community", "")
+	}
+	return v, err
+}
+
+var errPassRefused = errors.New("intel: live feed pass refused")
+
+func (m *Manager) refresh(ctx context.Context, base, tier, pass string) (*Verified, error) {
+	if err := CheckURL(base); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(m.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -104,7 +178,7 @@ func (m *Manager) Refresh(ctx context.Context) (*Verified, error) {
 
 	small := []string{DelegationFile, DelegationFile + SigSuffix, TimestampFile, TimestampFile + SigSuffix, FeedFile + SigSuffix}
 	for _, name := range small {
-		if err := m.download(ctx, name, filepath.Join(stage, name), maxDocBytes); err != nil {
+		if err := m.download(ctx, base, pass, name, filepath.Join(stage, name), maxDocBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -121,7 +195,7 @@ func (m *Manager) Refresh(ctx context.Context) (*Verified, error) {
 		}
 	}
 	if !reused {
-		if err := m.download(ctx, FeedFile, filepath.Join(stage, FeedFile), maxFeedBytes); err != nil {
+		if err := m.download(ctx, base, pass, FeedFile, filepath.Join(stage, FeedFile), maxFeedBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -130,9 +204,12 @@ func (m *Manager) Refresh(ctx context.Context) (*Verified, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := Verify(stage, m.Roots, st, m.now())
+	v, err := Verify(stage, m.Roots, st.ForTier(tier), m.now())
 	if err != nil {
 		return nil, err
+	}
+	if v.Feed.Tier != tier {
+		return nil, fmt.Errorf("intel: %s serves the %s tier, expected %s", base, v.Feed.Tier, tier)
 	}
 	name := "feed-" + strconv.FormatUint(v.Feed.Serial, 10) + "-" + randHex(8)
 	if err := os.Rename(stage, filepath.Join(m.Dir, name)); err != nil {
@@ -140,7 +217,7 @@ func (m *Manager) Refresh(ctx context.Context) (*Verified, error) {
 	}
 	keep = true
 	old, _ := m.currentDir()
-	if err := WriteState(m.Dir, State{DelegationSerial: v.Delegation.Serial, FeedSerial: v.Feed.Serial}); err != nil {
+	if err := WriteState(m.Dir, st.Accept(v)); err != nil {
 		return nil, err
 	}
 	if err := writeAtomic(filepath.Join(m.Dir, CurrentFile), []byte(name+"\n")); err != nil {
@@ -196,14 +273,17 @@ func (m *Manager) currentDir() (string, error) {
 	return filepath.Join(m.Dir, name), nil
 }
 
-func (m *Manager) download(ctx context.Context, name, dst string, limit int64) error {
-	u, err := url.JoinPath(m.URL, name)
+func (m *Manager) download(ctx context.Context, base, pass, name, dst string, limit int64) error {
+	u, err := url.JoinPath(base, name)
 	if err != nil {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
+	}
+	if pass != "" {
+		req.Header.Set(PassHeader, pass)
 	}
 	c := m.Client
 	if c == nil {
@@ -214,6 +294,9 @@ func (m *Manager) download(ctx context.Context, name, dst string, limit int64) e
 		return fmt.Errorf("intel: get %s: %w", name, err)
 	}
 	defer resp.Body.Close()
+	if pass != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		return fmt.Errorf("%w: get %s: %s", errPassRefused, name, resp.Status)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("intel: get %s: %s", name, resp.Status)
 	}
