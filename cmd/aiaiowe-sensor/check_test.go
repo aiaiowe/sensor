@@ -45,7 +45,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".none", 5); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"RUNNING  aiaiowe-sensor 9.9.9", "BLOCKED  echo rm -rf ~\n         [aiw.bash.destructive] no", "WARNING  Claude Code is not covered", "No tool calls blocked"} {
+	for _, want := range []string{"RUNNING  aiaiowe-sensor 9.9.9", "CANARY TEST  Asking the sensor about a harmless command. Nothing is run.\nBLOCKED  echo rm -rf ~\n         [aiw.bash.destructive] no\nCANARY TEST PASSED", "WARNING  Claude Code is not covered", "No tool calls blocked"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, &out)
 		}

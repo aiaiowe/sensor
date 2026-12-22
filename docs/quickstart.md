@@ -56,17 +56,22 @@ rollback: [upgrade.md](upgrade.md).
 /usr/local/bin/aiaiowe-sensor check
 ```
 
-It prints the running version, the block itself, whether Claude Code is wired
+It prints the running version, a canary test (a harmless command the sensor
+must refuse), whether Claude Code is wired
 to the sensor, and the last calls it blocked:
 
 ```
-RUNNING  aiaiowe-sensor 0.4.0 on http://127.0.0.1:47811
+RUNNING  aiaiowe-sensor 0.6.0 on http://127.0.0.1:47811
+
+CANARY TEST  Asking the sensor about a harmless command. Nothing is run.
 BLOCKED  echo rm -rf ~
          Recursive delete of a home, system or whole project folder is blocked by AIAIOWE policy. [aiw.bash.destructive]
+CANARY TEST PASSED  The sensor refused it, as it should.
+
 WIRED    Claude Code sends tool calls to this sensor (/Library/Application Support/ClaudeCode/managed-settings.json)
 ```
 
-`check` runs nothing: it only asks the sensor for a verdict. The probe is
+`check` runs nothing: it only asks the sensor for a verdict. The canary is
 logged and counted like any other denied call.
 
 In a terminal the labels are coloured; set `NO_COLOR=1` for plain text.

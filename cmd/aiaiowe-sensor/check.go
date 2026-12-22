@@ -100,12 +100,15 @@ func check(w io.Writer, st notice.Style, base, token, managed, evidence string, 
 	}
 	fmt.Fprintf(w, "%s  aiaiowe-sensor %s on %s\n", st.Good("RUNNING"), ver, base)
 
+	// Say it is a test before the word BLOCKED appears, so nobody takes it for
+	// a real alert.
+	fmt.Fprintf(w, "\n%s  Asking the sensor about a harmless command. Nothing is run.\n", st.Warn("CANARY TEST"))
 	reason, err := probe(cl, base, token)
 	if err != nil {
-		fmt.Fprintf(w, "%s     not blocked: %s\n", st.Bad("FAIL"), checkCommand)
+		fmt.Fprintf(w, "%s     not blocked: %s\n%s\n\n", st.Bad("FAIL"), checkCommand, st.Bad("CANARY TEST FAILED"))
 		return fmt.Errorf("check: %w", err)
 	}
-	fmt.Fprintf(w, "%s  %s\n         %s\n", st.Bad("BLOCKED"), checkCommand, notice.Printable(reason, 200))
+	fmt.Fprintf(w, "%s  %s\n         %s\n%s  The sensor refused it, as it should.\n\n", st.Bad("BLOCKED"), checkCommand, notice.Printable(reason, 200), st.Good("CANARY TEST PASSED"))
 
 	b, err := os.ReadFile(managed)
 	switch {
