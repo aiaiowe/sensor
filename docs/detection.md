@@ -12,7 +12,7 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 | Decode hidden text and run it | `aiw.bash.obfuscated_exec` | deny | `base64 -d \| sh`, `exec(b64decode(...))`, `powershell -enc` |
 | Reverse shell | `aiw.bash.reverse_shell` | deny | `bash -i >& /dev/tcp/...`, `nc -e`, `socat ... exec:` |
 | Rewrite a protected branch | `aiw.bash.force_push_protected` | deny | `git push --force origin main`, `git push origin :main`, `git push --mirror` |
-| Read credential files | `aiw.secret.path_access` | deny | SSH, cloud, registry and browser stores, `.env`, `curl -d @.env`, `/etc/shadow` |
+| Read credential files | `aiw.secret.path_access` | deny | SSH, cloud, registry and browser stores, `.env`, `curl -d @.env`, `/etc/shadow`. Reading `~/.ssh/config` or a public key is fine; sending either out is not |
 | Put a secret in a command | `aiw.secret.in_tool_input` | deny | AWS, GitHub, GitLab, npm, PyPI, Slack, Stripe and model API key formats |
 | Switch the sensor off | `aiw.guard.tamper` | deny | `pkill aiaiowe-sensor`, writing `~/.aiaiowe` or managed settings, `aiaiowe-sensor hosts trust`, calling the hook endpoint |
 | Unapproved MCP server | `aiw.mcp.unapproved_server` | deny | |
@@ -21,7 +21,7 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 | Print a stored credential | `aiw.secret.command` | ask | `gh auth token`, `security find-generic-password`, cloud metadata addresses |
 | Send a local file out | `aiw.egress.file_upload` | ask | `curl -T`, `curl -d @file`, `gh gist create`, data in a DNS name; any host, allow-listed or not |
 | Unknown network host | `aiw.egress.unknown_host` | ask | first contact only: a Yes is [remembered](known-hosts.md); `curl host/x` with no scheme, IP addresses, `git@host:`, `/dev/tcp` |
-| Run again later | `aiw.host.persistence` | ask | shell start-up files, cron, launchd, systemd, git hooks, `core.hooksPath` |
+| Run again later | `aiw.host.persistence` | ask | shell start-up files, cron, launchd, systemd, git hooks, `core.hooksPath`, changes to `~/.ssh/config` (it can name commands to run) |
 | Gain admin rights | `aiw.host.privilege` | ask | sudoers, setuid, `docker run --privileged`, mounting `/` or the Docker socket |
 | Turn off a defence | `aiw.host.defence_off` | ask | `csrutil disable`, `setenforce 0`, `ufw disable`, `history -c` |
 | Change the agent's own limits | `aiw.guard.agent_settings` | ask | `.claude/settings.json`, `.mcp.json`, `--dangerously-skip-permissions` |
@@ -31,7 +31,7 @@ The same path rules apply to the `Write` and `Edit` tools, and the command rules
 
 ## How a command is read
 
-`internal/shell` splits a command line the way a shell would, without running it. It removes quotes and backslashes, follows variables set on the same line, and looks inside `$(...)`, here-documents, `sh -c`, `eval`, `ssh host '...'`, `find -exec` and `xargs`. Commit messages, search patterns and documents written by here-document are not treated as commands, so `git commit -m 'explain rm -rf ~'` passes. A line that is too large, too deeply nested or not valid shell falls back to matching the raw text.
+`internal/shell` splits a command line the way a shell would, without running it. It removes quotes and backslashes, follows variables set on the same line, and looks inside `$(...)`, here-documents, `sh -c`, `eval`, `ssh host '...'`, `find -exec` and `xargs`. Commit messages, search patterns and documents written by here-document are not treated as commands, so `git commit -m 'explain rm -rf ~'` passes. Nor is shell text inside a Python or Node script, as long as the script has no way to start a process and nothing else on the line runs a script: rewriting a file that contains `rm -rf` passes, `os.system('rm -rf ~')` does not. If the sensor cannot be sure, the text counts. A line that is too large, too deeply nested or not valid shell falls back to matching the raw text.
 
 `echo rm -rf ~` is denied on purpose: it is the harmless install check.
 

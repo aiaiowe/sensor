@@ -3,6 +3,8 @@
 
 package rules
 
+import "regexp"
+
 // Advice tells the person what to do about each rule that can stop or
 // question an action. Static text, like Registry's reasons.
 var Advice = map[string]string{
@@ -16,7 +18,7 @@ var Advice = map[string]string{
 	BashForcePush:         "Push to a branch and open a pull request.",
 	EgressUnknownHost:     "Say yes only if you know this host and expected the agent to use it. See approved hosts: aiaiowe-sensor hosts",
 	EgressUpload:          "Check which file is leaving and where it is going. Say no if you did not ask for this.",
-	SecretPathAccess:      "Give the agent a template such as .env.example, not the real file.",
+	SecretPathAccess:      "If the agent needs one setting from this file, look it up yourself and pass on that value, not the secret.",
 	SecretInToolInput:     "Take the secret out of the command and replace it at its source: it is already in the transcript.",
 	SecretInPrompt:        "The secret is now in the transcript. Replace it at its source, and refer to it by name next time.",
 	SecretCommand:         "Say no unless you asked for this. Run it yourself if you need the value.",
@@ -34,4 +36,24 @@ var Advice = map[string]string{
 	PolicyPackageUnlisted: "Ask whoever runs your organisation's policy to add this package.",
 	PolicyMCP:             "Ask whoever runs your organisation's policy about this server.",
 	PolicyMCPUnlisted:     "Ask whoever runs your organisation's policy to add this server.",
+}
+
+// secretAdvice picks the next step that fits the credential file p names.
+func secretAdvice(p string) string {
+	for _, a := range secretKinds {
+		if a.re.MatchString(p) {
+			return a.next
+		}
+	}
+	return Advice[SecretPathAccess]
+}
+
+var secretKinds = []struct {
+	re   *regexp.Regexp
+	next string
+}{
+	{regexp.MustCompile(`\.env\b`), "Give the agent a template such as .env.example, not the real file."},
+	{regexp.MustCompile(`\.ssh/|id_(?:rsa|ed25519|ecdsa)|\.gnupg/|\.(?:pem|p12|pfx|key)\b`), "Keep private keys away from the agent. If it needs to connect somewhere, load the key into ssh-agent yourself."},
+	{regexp.MustCompile(`\.aws/|gcloud/|\.azure/|\.kube/|\.docker/|gh/hosts|\.terraform\.d/`), "Have the agent run the tool itself (aws, gcloud, kubectl, gh): it signs in without the agent reading this file."},
+	{regexp.MustCompile(`Login Data|Cookies|cookies\.sqlite|logins\.json|key4\.db|Keychains|keychain-db|\.kdbx|\.password-store|/etc/|/proc/`), "Find out why the agent wanted this. Ordinary coding work does not read saved passwords, cookies or system accounts."},
 }

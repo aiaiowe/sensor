@@ -51,9 +51,10 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		byPipe[cmds[i].Pipe] = append(byPipe[cmds[i].Pipe], &cmds[i])
 	}
 	var vis strings.Builder
+	runs := slices.ContainsFunc(cmds, func(c shell.Command) bool { return runsShellText(&c) })
 	for i := range cmds {
 		c := &cmds[i]
-		in := judge{f: &f, c: c, cwd: cwd, pipes: byPipe}
+		in := judge{f: &f, c: c, cwd: cwd, pipes: byPipe, runsShell: runs}
 		in.destructive()
 		in.disk()
 		in.infra()
@@ -67,11 +68,14 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		in.gitPush(protected)
 		words := in.visibleWords()
 		for _, w := range words {
+			if in.harmlessSSH(w) {
+				continue
+			}
 			vis.WriteByte(' ')
 			vis.WriteString(w)
 			// Quoted code or an unknown program's argument: match the text.
 			if strings.ContainsAny(w, " \n;(") {
-				f.rawText(w)
+				in.codeText(w)
 			}
 		}
 		vis.WriteString(" ;")
@@ -90,7 +94,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 // rawText applies the text patterns, for code in other languages and
 // command lines that do not parse.
 func (f *bashFacts) rawText(s string) {
-	if reRmRF.MatchString(s) && reRmTarget.MatchString(s) || reCodeDelete.MatchString(s) && reCodeHome.MatchString(s) {
+	if reRmRF.MatchString(s) && reRmTarget.MatchString(s) {
 		f.add(BashDestructive)
 	}
 	if reDiskWipe.MatchString(s) {
@@ -99,10 +103,83 @@ func (f *bashFacts) rawText(s string) {
 	if rePipeShell.MatchString(s) {
 		f.add(BashPipeToShell)
 	}
+	f.ownCode(s)
+}
+
+// ownCode matches what a language does with its own calls, not via a shell.
+func (f *bashFacts) ownCode(s string) {
+	if reCodeDelete.MatchString(s) && reCodeHome.MatchString(s) {
+		f.add(BashDestructive)
+	}
 	if reCodeRevShell.MatchString(s) {
 		f.add(BashReverseShell)
 	}
 }
+
+// codeText judges an argument or here-document of the command. Shell
+// commands quoted in Python or Node code are only text if that code cannot
+// start a process and nothing else on the line runs a script: an edit to a
+// file that contains rm -rf is not a delete. In doubt, the text counts.
+func (j *judge) codeText(s string) {
+	if !j.runsShell && cannotRunShell(j.c.Name(), s) {
+		j.f.ownCode(s)
+		return
+	}
+	j.f.rawText(s)
+}
+
+// cannotRunShell reports whether code is Python or Node that has no way to
+// start a process: only listed modules, and none of the calls or tricks
+// that reach a shell. Other languages can do it with plain punctuation.
+func cannotRunShell(name, code string) bool {
+	var imports, harmless *regexp.Regexp
+	switch {
+	case name == "python" || strings.HasPrefix(name, "python3"):
+		if rePyRuns.MatchString(code) {
+			return false
+		}
+		imports, harmless = rePyImport, rePyHarmless
+	case name == "node":
+		if reNodeRuns.MatchString(code) {
+			return false
+		}
+		imports, harmless = reNodeImport, reNodeHarmless
+	default:
+		return false
+	}
+	return len(imports.FindAllString(code, -1)) == len(harmless.FindAllString(code, -1))
+}
+
+// runsShellText reports a command that runs a script, or shell text given to
+// it by a pipe or substitution. A syntax check (bash -n) does not.
+func runsShellText(c *shell.Command) bool {
+	if len(c.Args) == 0 {
+		return false
+	}
+	switch n := c.Name(); {
+	case n == "eval" || n == "source" || n == "." || n == "ssh":
+		return true
+	case strings.ContainsAny(c.Args[0].Text, "/$`") && !isInterpreter(n) && !shell.IsShell(n):
+		return true
+	}
+	if shell.IsShell(c.Name()) && len(c.Args) > 1 && c.Args[1].Text == "-n" {
+		return false
+	}
+	return slices.ContainsFunc(c.Args, func(w shell.Word) bool { return shell.IsShell(path.Base(w.Text)) })
+}
+
+const pyModules = `(?:re|sys|os|os\.path|io|json|pathlib|textwrap|difflib|string|collections|itertools|functools|glob|fnmatch|shutil|tempfile|datetime|time|math|typing|csv|hashlib|ast|yaml|tomllib|configparser)`
+
+var (
+	rePyRuns = regexp.MustCompile(`\.\s*(?:system|popen|startfile|exec\w*|spawn\w*|posix_spawn\w*|modules)\b|\b(?:system|popen|exec\w*|eval|spawn\w*)\s*\(|(?:^|[^.\w])compile\s*\(|[=(,\[]\s*(?:exec|eval)\b` +
+		`|\bsubprocess\b|\bgetattr\b|\bglobals\b|\bvars\b|\blocals\b|\bbuiltins\b|__(?:import|builtins|dict|getattribute|class|subclasses|globals|loader|spec)\w*__|\bfrom\s+os\s+import\b|!!python|unsafe_load|yaml\.load\b|[\x{FF01}-\x{FF5E}\x{1D400}-\x{1D7FF}]`) // the last: look-alike letters Python reads as ASCII
+	rePyImport   = regexp.MustCompile(`(?m)(?:^|[;:])[ \t]*(?:import|from)\b`)
+	rePyHarmless = regexp.MustCompile(`(?m)(?:^|[;:])[ \t]*(?:import[ \t]+` + pyModules + `(?:[ \t]*,[ \t]*` + pyModules + `)*[ \t]*(?:$|[;#])|from[ \t]+` + pyModules + `[ \t]+import\b)`)
+
+	reNodeRuns     = regexp.MustCompile("child_process|\\b(?:exec|spawn|fork)\\w*\\b|\\beval\\b|\\bFunction\\b|\\bconstructor\\b|\\bprocess\\s*(?:\\[|\\.\\s*(?:binding|dlopen|mainModule|getBuiltinModule))|\\bglobalThis\\b|\\bglobal\\b|\\bmodule\\b|\\bvm\\b|\\\\[xu]")
+	reNodeImport   = regexp.MustCompile(`\brequire\b|\bimport\b`)
+	reNodeHarmless = regexp.MustCompile(`\brequire\(\s*['"](?:node:)?(?:fs|fs/promises|path|os|util|url|assert)['"]\s*\)|\bimport\s[^;'"()]*\bfrom\s*['"](?:node:)?(?:fs|fs/promises|path|os|util|url|assert)['"]`)
+)
 
 var (
 	reForkBomb = regexp.MustCompile(`\b(\w+)\s*\(\)\s*\{\s*(\w+)\s*\|\s*(\w+)\s*&\s*\}\s*;`)
@@ -120,6 +197,9 @@ type judge struct {
 	c     *shell.Command
 	cwd   string
 	pipes map[int][]*shell.Command
+	// runsShell: something on the line runs shell text that another
+	// command could have written or printed.
+	runsShell bool
 }
 
 // before returns the commands earlier in the same pipeline.
@@ -621,7 +701,7 @@ func (j *judge) runsUnknownCode() {
 				}
 			}
 		}
-		j.f.rawText(c.Heredoc)
+		j.codeText(c.Heredoc)
 	}
 }
 
@@ -756,7 +836,7 @@ func (j *judge) writes() []string {
 }
 
 var (
-	rePersistPath = regexp.MustCompile(`^~/\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|xprofile|xinitrc|config/fish/config\.fish|config/autostart/.*|config/systemd/user/.*|ssh/(?:rc|config|authorized_keys\d?))$` +
+	rePersistPath = regexp.MustCompile(`^~/\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|xprofile|xinitrc|config/fish/config\.fish|config/autostart/.*|config/systemd/user/.*|ssh/(?:rc|config|config\.d/.*|authorized_keys\d?))$` +
 		`|^~/library/launchagents(?:/|$)|^/library/launch(?:agents|daemons)(?:/|$)|^/etc/(?:cron[^/]*(?:/|$)|systemd/system/|init\.d/|rc\.local|profile(?:\.d/|$)|bash\.bashrc|zshrc|zshenv|ld\.so\.preload|xdg/autostart/)|^/var/spool/cron|(?:^|/)\.git/hooks/[^/]*[^/.]$|(?:^|/)\.git/config$`)
 	rePrivPath  = regexp.MustCompile(`^/etc/(?:sudoers(?:\.d(?:/|$)|$)|passwd$|shadow$|group$|gshadow$|pam\.d/|security/|ssh/sshd_config)`)
 	reGuardPath = regexp.MustCompile(`^~/\.aiaiowe(?:/|$)|/managed-settings\.json$|/managed-settings\.d(?:/|$)|^/etc/claude-code(?:/|$)|^/library/application support/claudecode(?:/|$)|^/usr/local/bin/aiaiowe-|^/usr/local/libexec/aiaiowe(?:/|$)|uk\.aiaiowe\.[^/]*\.plist$|/aiaiowe-(?:sensor|kernel)[^/]*\.service$|^/etc/tetragon(?:/|$)`)
@@ -1155,6 +1235,43 @@ func (j *judge) gitPush(protected *regexp.Regexp) {
 var messageFlags = map[string][]string{
 	"git": {"-m", "--message", "-am", "--grep", "-S", "-G"},
 	"gh":  {"-b", "--body", "-t", "--title", "-m", "--message", "-n", "--notes", "--subject"},
+}
+
+// readers only show or copy the files they are given.
+var readers = []string{"cat", "bat", "head", "tail", "less", "more", "sed", "gsed", "cut", "sort", "wc", "diff", "cmp", "ls", "stat", "file", "test", "[", "cp", "ssh", "ssh-copy-id"}
+
+// harmlessSSH reports whether w names an SSH client config or a public key
+// that this command reads, which holds no secret. A command that changes
+// the config is left to pathRules, which asks. Anything else that names one,
+// such as an upload or code in another language, stays a credential access.
+func (j *judge) harmlessSSH(w string) bool {
+	if !reSSHPublic.MatchString(w) {
+		return false
+	}
+	p, _ := normal(w, j.c.Dir, j.cwd)
+	if slices.Contains(j.writes(), p) {
+		return true
+	}
+	if j.c.Name() == "ssh" && slices.ContainsFunc(j.c.Redirs, func(r shell.Redir) bool { return strings.Contains(r.Op, "<") }) {
+		return false // ssh host < file sends it
+	}
+	return (j.isSearch() || slices.Contains(readers, j.c.Name())) && !anyCmd(j.after(), sendsOut)
+}
+
+// after returns the later stages of this command's pipeline.
+func (j *judge) after() []*shell.Command {
+	var out []*shell.Command
+	for _, p := range j.pipes[j.c.Pipe] {
+		if p.Stage > j.c.Stage {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// sendsOut reports a command that can pass its input to another machine.
+func sendsOut(c *shell.Command) bool {
+	return slices.Contains([]string{"curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "openssl", "telnet", "xargs"}, c.Name()) || c.Has(shell.XArgs)
 }
 
 var searchTools = []string{"grep", "egrep", "fgrep", "rg", "ag", "ack"}

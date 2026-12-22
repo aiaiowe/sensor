@@ -80,7 +80,7 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		}
 		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Why:  "), h.Reason)
 		fmt.Fprintf(&b, "  %s %s %s\n", s.Dim("Rule: "), colour(h.RuleID), s.Dim(fmt.Sprintf("(severity %d of 100)", h.Severity)))
-		a := rules.Advice[h.RuleID]
+		a := h.Next()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Host: "), contact(res))
 		}
@@ -105,7 +105,7 @@ func Model(res rules.Result, decision string) string {
 			parts = append(parts, contact(res)+" ["+h.RuleID+"]")
 			continue
 		}
-		if a := rules.Advice[h.RuleID]; a != "" && decision == "ask" {
+		if a := h.Next(); a != "" && decision == "ask" {
 			t += " " + a
 		}
 		parts = append(parts, t)
