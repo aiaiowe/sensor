@@ -108,7 +108,8 @@ type Policy struct {
 // TLog configures the transparency-log witness (docs/transparency-log.md).
 type TLog struct {
 	Disabled bool `json:"disabled"`
-	// LogKey pins the log's verifier key (vkey). Empty = trust on first use.
+	// LogKey pins the log's verifier key (vkey). Empty = the key built into
+	// this release for that log, or trust on first use if there is none.
 	LogKey string `json:"log_key,omitempty"`
 }
 

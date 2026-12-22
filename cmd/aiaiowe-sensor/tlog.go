@@ -43,11 +43,15 @@ func newWitness(c *config.Config, ev *store.Log, s *server.Server, log *slog.Log
 	if err != nil {
 		return nil, err
 	}
+	pinned := c.TLog.LogKey
+	if pinned == "" {
+		pinned = tlog.BuiltinKey(origin)
+	}
 	state, receipts := tlogPaths(c)
 	return &tlog.Witness{
 		Client:    &tlog.Client{Base: c.Upload.URL, SensorID: c.SensorID, Key: key},
 		Origin:    origin,
-		PinnedKey: c.TLog.LogKey,
+		PinnedKey: pinned,
 		StatePath: state,
 		Receipts:  receipts,
 		Head: func() (uint64, string, error) {
@@ -67,15 +71,22 @@ func newWitness(c *config.Config, ev *store.Log, s *server.Server, log *slog.Log
 func cmdVerifyReceipts(args []string) error {
 	fs := flag.NewFlagSet("verify-receipts", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "sensor config")
-	key := fs.String("key", "", "log verifier key (default: the one the witness recorded)")
+	key := fs.String("key", "", "check against this log key only (default: the one in the config, this release or the witness state, and keys retired before it)")
 	fs.Parse(args)
 	c, err := config.Load(*cfgPath)
 	if err != nil {
 		return err
 	}
 	statePath, receipts := tlogPaths(c)
+	verify := tlog.VerifyReceipt // -key means that key and no other
 	if *key == "" {
+		verify = tlog.VerifyReceiptHistoric
 		*key = c.TLog.LogKey
+	}
+	if *key == "" {
+		if origin, err := tlogOrigin(c); err == nil {
+			*key = tlog.BuiltinKey(origin)
+		}
 	}
 	if *key == "" {
 		b, err := os.ReadFile(statePath)
@@ -101,7 +112,7 @@ func cmdVerifyReceipts(args []string) error {
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			return fmt.Errorf("receipt %d: %w", n+1, err)
 		}
-		if err := tlog.VerifyReceipt(r, *key); err != nil {
+		if err := verify(r, *key); err != nil {
 			return fmt.Errorf("receipt %d (leaf %d): %w", n+1, r.Index, err)
 		}
 		n++
