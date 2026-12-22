@@ -80,7 +80,11 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		}
 		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Why:  "), h.Reason)
 		fmt.Fprintf(&b, "  %s %s %s\n", s.Dim("Rule: "), colour(h.RuleID), s.Dim(fmt.Sprintf("(severity %d of 100)", h.Severity)))
-		if a := rules.Advice[h.RuleID]; a != "" {
+		a := rules.Advice[h.RuleID]
+		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
+			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Host: "), contact(res))
+		}
+		if a != "" {
 			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Next: "), a)
 		}
 	}
@@ -97,6 +101,10 @@ func Model(res rules.Result, decision string) string {
 	var parts []string
 	for _, h := range shown(res) {
 		t := h.Reason + " [" + h.RuleID + "]"
+		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
+			parts = append(parts, contact(res)+" ["+h.RuleID+"]")
+			continue
+		}
 		if a := rules.Advice[h.RuleID]; a != "" && decision == "ask" {
 			t += " " + a
 		}
@@ -107,6 +115,41 @@ func Model(res rules.Result, decision string) string {
 		t += NoRetry
 	}
 	return t
+}
+
+// contact asks about hosts the way ssh does on first contact: it names them
+// and says what each answer does.
+func contact(res rules.Result) string {
+	hosts := HostList(res.NewHosts)
+	switch {
+	case res.Remember:
+		it := "this host"
+		if len(res.NewHosts) > 1 {
+			it = "these hosts"
+		}
+		return "First contact with " + hosts + ". Yes: allow, and remember " + it + " so later calls pass. No: stop."
+	case res.Unverified:
+		return "This contacts " + hosts + " in a way that cannot prove it is the real host, so any earlier approval does not count. Yes: allow this call only. No: stop."
+	}
+	return "This contacts " + hosts + ", which you have not approved. Yes: allow this call only. No: stop."
+}
+
+// HostList joins host names for display. They come from the agent's command.
+func HostList(hosts []string) string {
+	var out []string
+	for i, h := range hosts {
+		if i == 8 {
+			out = append(out, fmt.Sprintf("and %d more", len(hosts)-i))
+			break
+		}
+		out = append(out, Printable(h, 80))
+	}
+	return strings.Join(out, ", ")
+}
+
+// Remembered confirms an approval that was kept.
+func Remembered(hosts []string, s Style) string {
+	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(hosts[0], 80)
 }
 
 // shown are the hits that led to the decision.

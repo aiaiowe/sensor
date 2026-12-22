@@ -6,7 +6,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 ## What it does
 
-* **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list, credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
+* **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list ([asked once, then remembered](docs/known-hosts.md), like ssh), credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
 * **Fails safely, split by risk.** If the sensor is down, shell, web, MCP and unknown tools are blocked; read and edit tools carry on, and the gap is raised to your SIEM when the sensor returns. Prompt blocking is off unless an admin turns it on.
 * **Keeps evidence locally, anchored publicly.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it). Once enrolled, the sensor anchors the chain head hourly in a shared transparency log and witnesses that log for everyone else: hashes only ([docs/transparency-log.md](docs/transparency-log.md)).
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
@@ -69,7 +69,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `release/` | `install.sh` (install, upgrade, rollback), `uninstall.sh`, maintainer `sign-release.sh` and `bump-tap.sh`, Homebrew formula generator, release keys |
-| `cmd/aiaiowe-sensor` | CLI: `setup`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |

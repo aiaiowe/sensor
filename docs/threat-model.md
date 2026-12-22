@@ -141,6 +141,17 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T65 | A broken or hostile policy stops Claude Code starting on every machine (D) | The helper always exits 0, re-verifies locally, falls back to hooks-only settings and stays under 1 MiB | Mitigated (`TestPolicyHelper*`) |
 | T66 | Policy content leaks the customer's internal tool and package lists (I) | Lists stay on the endpoint and in the tenant's store; egress carries only four rule IDs | Mitigated for egress; the hosted store holds the lists (customer-controlled data) |
 
+### Remembered hosts
+
+Design: [known-hosts.md](known-hosts.md).
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T70 | AD1: the agent approves a host for itself (E) | A host is kept only after the sensor asked, Claude Code showed a dialog for that same call, and the call then ran. `hosts trust`, writes to `~/.aiaiowe` and hook calls made by the agent are denied. SDK programs, which answer dialogs in code, approve nothing | Mitigated for commands the sensor can read (`TestNotRemembered`, `TestAgentCannotApproveItself`). A script run by the agent has the user's rights and can still write the file or forge the calls; on Linux `aiw.kernel.sensor_contact` reports the second |
+| T71 | An approved host is used to leak data or serve malware (I, T) | An approval silences `aiw.egress.unknown_host` alone. Upload, secret, pipe-to-shell, download-and-run and threat-intel rules still run | Mitigated for what those rules see (`TestKnownHostKeepsOtherRules`). Data placed in a URL sent to an approved host is not seen |
+| T72 | An approved name later belongs to someone else, or is impersonated (S) | Exact names only, no wildcards; internationalised names are never kept; unused for 90 days means asked again; a command that turns off TLS or SSH identity checks gets no benefit from an approval | Partly mitigated: a name that changes hands while in weekly use is left to threat intel (`TestUnusedHostLapses`, `TestApprovalNeedsIdentityChecks`) |
+| T73 | Prompt fatigue: people say Yes without reading, and now it lasts (E) | Far fewer questions, each naming the host; one Yes covers at most five hosts and only when nothing else is being asked; every approval is in the evidence log and can be listed and undone | Accepted residual risk. Organisations that do not accept it set the rule to `deny` |
+
 ### Kernel layer (Linux, Tetragon)
 
 Design and policy list: [ebpf.md](ebpf.md). Adds trust boundary **B6**: Tetragon (root daemon and BPF programs) to the sensor, through a root-owned export file.

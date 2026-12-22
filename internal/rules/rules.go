@@ -25,6 +25,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/intel"
+	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/mcpcfg"
 	"github.com/aiaiowe/sensor/internal/orgpolicy"
 )
@@ -210,7 +211,22 @@ type Result struct {
 	Action    Action
 	Score     int
 	DestHosts []string
+	// NewHosts are the hosts behind an aiw.egress.unknown_host hit, and
+	// KnownHosts the ones that passed because a person approved them
+	// before. Both are local only, like DestHosts.
+	NewHosts   []string
+	KnownHosts []string
+	// Unverified: the command turns off TLS or SSH identity checks, so
+	// earlier approvals were not used.
+	Unverified bool
+	// Remember: a Yes to this ask answers exactly one question, whether
+	// NewHosts may be contacted, so it can be kept.
+	Remember bool
 }
+
+// maxRemember bounds how many hosts one Yes can approve. Nobody reads a
+// longer list.
+const maxRemember = 5
 
 // Denies reports whether rule id matched with action deny.
 func (r *Result) Denies(id string) bool {
@@ -230,6 +246,9 @@ type Engine struct {
 	spoof atomic.Bool
 	// MCP resolves MCP tool labels to the server behind them, for policy.
 	MCP mcpcfg.Resolver
+	// Known holds the hosts a person has approved; nil asks every time.
+	// Set before use.
+	Known *knownhosts.Store
 }
 
 // engineState is everything a policy change swaps at once.
@@ -382,6 +401,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		}
 	}
 	sort.Strings(r.DestHosts)
+	r.Remember = e.canRemember(&r)
 	return r
 }
 
@@ -400,6 +420,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		if secretPath(facts.visible) {
 			e.hit(st, r, SecretPathAccess)
 		}
+		r.Unverified = facts.unverified
 		e.checkHosts(st, r, facts.hosts)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
@@ -445,11 +466,15 @@ func (e *Engine) hit(st *engineState, r *Result, id string) {
 		}
 	}
 	d := Registry[id]
-	a := d.Default
+	r.Hits = append(r.Hits, Hit{RuleID: id, Action: st.action(id), Severity: d.Severity, Reason: d.Reason})
+}
+
+// action is what rule id does here: its default unless overridden.
+func (st *engineState) action(id string) Action {
 	if o, ok := st.overrides[id]; ok {
-		a = o
+		return o
 	}
-	r.Hits = append(r.Hits, Hit{RuleID: id, Action: a, Severity: d.Severity, Reason: d.Reason})
+	return Registry[id].Default
 }
 
 func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func(string) string) {
@@ -504,10 +529,37 @@ func (e *Engine) intelHit(st *engineState, r *Result, id string, hits []intel.Hi
 func (e *Engine) checkHosts(st *engineState, r *Result, hosts []string) {
 	for _, h := range hosts {
 		r.DestHosts = appendUnique(r.DestHosts, h)
-		if !st.hostAllowed(h) {
-			e.hit(st, r, EgressUnknownHost)
+		if st.hostAllowed(h) {
+			continue
+		}
+		// An earlier Yes answers an ask, never a deny: an organisation
+		// that denies unknown hosts is not asking the person.
+		if e.Known != nil && !r.Unverified && st.action(EgressUnknownHost) == ActionAsk && e.Known.Known(h) {
+			r.KnownHosts = appendUnique(r.KnownHosts, h)
+			continue
+		}
+		r.NewHosts = appendUnique(r.NewHosts, h)
+		e.hit(st, r, EgressUnknownHost)
+	}
+}
+
+// canRemember reports whether a Yes would mean "these hosts are fine" and
+// nothing else.
+func (e *Engine) canRemember(r *Result) bool {
+	if e.Known == nil || r.Action != ActionAsk || r.Unverified || len(r.NewHosts) == 0 || len(r.NewHosts) > maxRemember {
+		return false
+	}
+	for _, h := range r.Hits {
+		if h.Action >= ActionAsk && h.RuleID != EgressUnknownHost {
+			return false
 		}
 	}
+	for _, h := range r.NewHosts {
+		if _, ok := knownhosts.Normal(h); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (st *engineState) hostAllowed(h string) bool {

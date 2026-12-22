@@ -120,7 +120,7 @@ func TestTerminalHintHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(b, []byte(`"X-Aiaiowe-Term": "$CLAUDE_CODE_ENTRYPOINT;$TERM;$NO_COLOR"`)) || bytes.Count(b, []byte(`"NO_COLOR"`)) != 6 {
+	if !bytes.Contains(b, []byte(`"X-Aiaiowe-Term": "$CLAUDE_CODE_ENTRYPOINT;$TERM;$NO_COLOR"`)) || bytes.Count(b, []byte(`"NO_COLOR"`)) != 9 {
 		t.Errorf("terminal header not wired in every hook:\n%s", b)
 	}
 }

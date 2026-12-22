@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/intel"
+	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
 	"github.com/aiaiowe/sensor/internal/upload"
@@ -63,6 +65,27 @@ type Config struct {
 	// Policy is the organisation policy (docs/policy.md). Pulled from the
 	// metrics server when enrolled; verified here before use.
 	Policy Policy `json:"policy"`
+	// KnownHosts remembers hosts a person approved (docs/known-hosts.md).
+	KnownHosts KnownHosts `json:"known_hosts"`
+}
+
+// KnownHosts configures the approved-host memory. On by default.
+type KnownHosts struct {
+	// Disabled asks about an unlisted host every time.
+	Disabled bool `json:"disabled"`
+	// File is the list. Default "known_hosts.json" beside this config.
+	File string `json:"file"`
+	// ExpireDays forgets a host unused for this long. Default 90.
+	ExpireDays int `json:"expire_days"`
+}
+
+// Open returns the store, or nil when disabled. On error the store is still
+// usable: it treats every host as new.
+func (k KnownHosts) Open() (*knownhosts.Store, error) {
+	if k.Disabled {
+		return nil, nil
+	}
+	return knownhosts.Open(k.File, time.Duration(k.ExpireDays)*24*time.Hour)
 }
 
 // Policy configures the organisation policy.
@@ -131,8 +154,11 @@ func (c *Config) resolvePaths(dir string) {
 	if c.Policy.Dir == "" {
 		c.Policy.Dir = "policy"
 	}
+	if c.KnownHosts.File == "" {
+		c.KnownHosts.File = "known_hosts.json"
+	}
 	for _, p := range []*string{&c.HMACKeyFile, &c.EvidenceLog, &c.HeartbeatFile, &c.EgressSpool,
-		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir} {
+		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir, &c.KnownHosts.File} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(abs, *p)
 		}

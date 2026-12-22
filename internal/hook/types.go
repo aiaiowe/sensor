@@ -15,6 +15,12 @@ import "encoding/json"
 const (
 	EventPreToolUse       = "PreToolUse"
 	EventUserPromptSubmit = "UserPromptSubmit"
+	// Together these show that a person answered Yes to a sensor ask:
+	// PermissionRequest fires when the dialog is about to appear, and a
+	// PostToolUse event only if the call then ran.
+	EventPermissionRequest  = "PermissionRequest"
+	EventPostToolUse        = "PostToolUse"
+	EventPostToolUseFailure = "PostToolUseFailure"
 )
 
 // Input is the union of the fields the sensor reads from any hook event.
