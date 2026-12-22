@@ -16,6 +16,9 @@ import (
 type bashFacts struct {
 	ids   []string
 	hosts []string
+	// unverified: the command turns off the check that a host is who it
+	// says it is, so an earlier approval of the name means nothing.
+	unverified bool
 	// visible is the command without message text (commit messages, search
 	// patterns, documents written by here-doc), for the text rules.
 	visible string
@@ -35,6 +38,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	cmds, err := shell.Parse(cmd)
 	if err != nil {
 		f.visible = cmd
+		f.unverified = true // cannot tell, so do not lean on an approval
 		f.rawText(cmd)
 		if reForcePush.MatchString(cmd) && protected.MatchString(cmd) {
 			f.add(BashForcePush)
@@ -57,6 +61,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		in.reverseShell()
 		in.hostChanges()
 		in.guard()
+		in.identity()
 		in.credentialCommands()
 		in.uploads()
 		in.gitPush(protected)
@@ -956,6 +961,10 @@ func gitSub(c *shell.Command) (string, []string) {
 func (j *judge) guard() {
 	c := j.c
 	t := strings.ToLower(c.Text())
+	// A hook call the agent makes itself could forge a person's approval.
+	if strings.Contains(t, "/v0/hook/") && allLoopback(commandHosts(c, texts(c.Args))) {
+		j.f.add(GuardTamper)
+	}
 	if !strings.Contains(t, "aiaiowe") && !strings.Contains(t, "tetragon") {
 		return
 	}
@@ -971,9 +980,27 @@ func (j *judge) guard() {
 		hit = c.Has("uninstall", "remove", "rm", "unlink", "purge")
 	case "aiaiowe-uninstall", "uninstall.sh":
 		hit = true
+	case "aiaiowe-sensor":
+		// Only a person approves a host. hosts and hosts list just read.
+		hit = c.Has("hosts") && c.Has("trust", "forget")
 	}
 	if hit {
 		j.f.add(GuardTamper)
+	}
+}
+
+// reUnverified: options that skip the TLS or SSH identity check, or send a
+// host name to an address of the caller's choosing.
+var reUnverified = regexp.MustCompile(`(?i)(?:^|\s)(?:--insecure|--no-check-certificate|--resolve|--connect-to|--trusted-host|-SkipCertificateCheck)\b` +
+	`|StrictHostKeyChecking\W+(?:no|off)\b|UserKnownHostsFile\W+/dev/null|(?:^|\s)-o\s*HostName\b` +
+	`|http\.(?:\S+\.)?sslVerify\W+(?:false|0|no|off)\b|\bGIT_SSL_NO_VERIFY=|\bPYTHONHTTPSVERIFY=0|strict-ssl\W+false` +
+	`|\bverify\s*=\s*False\b|_create_unverified_context|rejectUnauthorized\W+false|\bNODE_TLS_REJECT_UNAUTHORIZED`)
+
+// identity spots a command that would not notice an impostor.
+func (j *judge) identity() {
+	t := strings.Join(append(j.visibleWords(), j.c.Assign...), " ")
+	if j.c.Name() == "curl" && shortFlag(j.c, "k") || reUnverified.MatchString(t) {
+		j.f.unverified = true
 	}
 }
 
@@ -1223,6 +1250,7 @@ func commandHosts(c *shell.Command, words []string) []string {
 			if m := reRemote.FindStringSubmatch(o); m != nil && !strings.Contains(o, "://") {
 				add(m[1])
 			} else if n == "ssh" && i == 0 {
+				o = sshDest(c)
 				_, h, ok := strings.Cut(o, "@")
 				if !ok {
 					h = o
@@ -1255,6 +1283,23 @@ func commandHosts(c *shell.Command, words []string) []string {
 		}
 	}
 	return out
+}
+
+// sshDest returns ssh's destination: the first word that is neither an
+// option nor an option's value.
+func sshDest(c *shell.Command) string {
+	for i := 1; i < len(c.Args); i++ {
+		t := c.Args[i].Text
+		if len(t) < 2 || t[0] != '-' {
+			return t
+		}
+		// In a cluster such as -vp 22 the first letter that takes a value
+		// ends it; the value is the rest of the word or the next one.
+		if at := strings.IndexAny(t, "BbcDEeFIiJLlmOoPpQRSWw"); at == len(t)-1 {
+			i++
+		}
+	}
+	return ""
 }
 
 var (

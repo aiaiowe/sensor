@@ -14,7 +14,7 @@ var Advice = map[string]string{
 	BashDownloadRun:       "Say no, read the downloaded file, then allow it if it is what you expect.",
 	BashDataLoss:          "Check the target and that a backup exists. Say no if you did not ask for this.",
 	BashForcePush:         "Push to a branch and open a pull request.",
-	EgressUnknownHost:     "Say yes only if you know this host and expected the agent to use it.",
+	EgressUnknownHost:     "Say yes only if you know this host and expected the agent to use it. See approved hosts: aiaiowe-sensor hosts",
 	EgressUpload:          "Check which file is leaving and where it is going. Say no if you did not ask for this.",
 	SecretPathAccess:      "Give the agent a template such as .env.example, not the real file.",
 	SecretInToolInput:     "Take the secret out of the command and replace it at its source: it is already in the transcript.",

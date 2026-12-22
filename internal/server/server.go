@@ -24,6 +24,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
@@ -51,21 +52,28 @@ type Server struct {
 	Log            *slog.Logger
 	Now            func() time.Time
 	Version        string // reported on /v0/healthz
+	// Known keeps the hosts a person approves; nil keeps none.
+	Known *knownhosts.Store
 
 	spoolMu      sync.Mutex
 	actor        string
 	egressDrops  atomic.Uint64
 	evidenceErrs atomic.Uint64
 	usage        *otlpState
+	asks         asks
 }
 
 // evidenceBody is the full local record. It never leaves the machine.
 type evidenceBody struct {
-	Kind      string       `json:"kind"`
-	Input     *hook.Input  `json:"input,omitempty"`
-	Hits      []rules.Hit  `json:"hits,omitempty"`
-	Decision  string       `json:"decision"`
-	DestHosts []string     `json:"dest_hosts,omitempty"`
+	Kind      string      `json:"kind"`
+	Input     *hook.Input `json:"input,omitempty"`
+	Hits      []rules.Hit `json:"hits,omitempty"`
+	Decision  string      `json:"decision"`
+	DestHosts []string    `json:"dest_hosts,omitempty"`
+	// KnownHosts passed because a person approved them earlier.
+	KnownHosts []string `json:"known_hosts,omitempty"`
+	// Approval is a person's Yes to new hosts (kind "host_approval").
+	Approval  *approval    `json:"approval,omitempty"`
 	LatencyUS int64        `json:"latency_us"`
 	Actor     string       `json:"actor,omitempty"`
 	Run       string       `json:"run,omitempty"`
@@ -135,6 +143,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v0/hook/pre-tool-use", s.guard(s.handleHook(hook.EventPreToolUse)))
 	mux.HandleFunc("POST /v0/hook/user-prompt-submit", s.guard(s.handleHook(hook.EventUserPromptSubmit)))
+	mux.HandleFunc("POST /v0/hook/permission-request", s.guard(s.handleAnswer(hook.EventPermissionRequest)))
+	mux.HandleFunc("POST /v0/hook/post-tool-use", s.guard(s.handleAnswer(hook.EventPostToolUse, hook.EventPostToolUseFailure)))
 	if s.usage != nil {
 		// OTLP/HTTP paths: Claude Code appends them to the managed
 		// OTEL_EXPORTER_OTLP_ENDPOINT. Same guard as the hooks; the token
@@ -190,6 +200,9 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		case hook.EventPreToolUse:
 			if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
+				if res.Remember {
+					s.asks.add(&in, res.NewHosts, s.Now())
+				}
 				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
 					PermissionDecision:       decision,
@@ -227,7 +240,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
-			DestHosts: res.DestHosts, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, LatencyUS: latency.Microseconds(), Actor: s.actor,
 			Run: runID(r.Header.Get(policy.RunHeader)),
 		}, now)
 		if err != nil {

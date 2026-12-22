@@ -36,6 +36,8 @@ const (
 	MatchFailClosed = "Bash|WebFetch|WebSearch"
 	MatchMCP        = "^mcp__.*"
 	MatchFailOpen   = "Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit"
+	// MatchNetwork are the tools whose hosts the sensor reads.
+	MatchNetwork = "Bash|PowerShell|Monitor|WebFetch"
 	// MatchOther catches every other tool (Task, Agent, Skill, future
 	// tools). Unknown tools fail closed: a new tool should not be an
 	// unmonitored path by default.
@@ -166,6 +168,12 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 				{Matcher: MatchOther, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "block")}},
 				{Matcher: MatchFailOpen, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "continue")}},
 			},
+			// How the sensor learns that a person said Yes to a new host
+			// (docs/known-hosts.md). Never a gate: if one fails, the host
+			// is simply asked about again.
+			"PermissionRequest":  {{Matcher: MatchNetwork, Hooks: []httpHook{mk("/v0/hook/permission-request", "continue")}}},
+			"PostToolUse":        {{Matcher: MatchNetwork, Hooks: []httpHook{mk("/v0/hook/post-tool-use", "continue")}}},
+			"PostToolUseFailure": {{Matcher: MatchNetwork, Hooks: []httpHook{mk("/v0/hook/post-tool-use", "continue")}}},
 			"UserPromptSubmit": {
 				{Hooks: []httpHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
 			},
