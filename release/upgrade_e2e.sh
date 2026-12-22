@@ -150,6 +150,20 @@ inst -rollback || fail "rollback with edited settings"
 answers 9.0.1; [ "$(cat "$managed")" = "$before" ] || fail "hand-edited settings changed"
 ok "hand-edited managed settings are left alone"
 
+# Edited settings without a helper: the first run installs the helper but must
+# leave the file, so the second finds a helper that the settings do not name.
+"$bin" managed-settings -config "$HOME/.aiaiowe/sensor.json" |
+  sed 's/"allowManagedHooksOnly": true/"allowManagedHooksOnly": true, "cleanupPeriodDays": 30/' > "$w/edited"
+sudo cp "$w/edited" "$managed"
+inst -from "$w/9.0.2" -policy-helper || fail "helper with edited settings"
+cmp -s "$w/edited" "$managed" || fail "hand-edited settings changed"
+grep -q "helper is installed but NOT in use" "$w/out" || fail "no warning that the helper is unused"
+inst -from "$w/9.0.2" -policy-helper -replace-managed || fail "replace edited settings"
+grep -q policyHelper "$managed" || fail "-policy-helper -replace-managed dropped the helper"
+if grep -q cleanupPeriodDays "$managed"; then fail "edited settings not replaced"; fi
+answers 9.0.2
+ok "-policy-helper -replace-managed wires the helper in, even if it was already installed"
+
 sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail uninstall
 for f in "$bin" /usr/local/bin/aiaiowe-policy-helper /usr/local/libexec/aiaiowe "$managed" "$HOME/.aiaiowe"; do
   [ ! -e "$f" ] || fail "uninstall left $f"

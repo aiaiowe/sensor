@@ -48,7 +48,7 @@ set -eu
 
 REPO_URL=https://github.com/aiaiowe/sensor
 code='' url=https://metrics.aiaiowe.uk version='' from='' managed='' dry=0
-rollback=0 downgrade=0 want_helper=0 replace=0
+rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -code) code=${2:?-code needs a value}; shift 2 ;;
@@ -57,7 +57,7 @@ while [ $# -gt 0 ]; do
     -from) from=${2:?-from needs a directory}; shift 2 ;;
     -rollback) rollback=1; shift ;;
     -allow-downgrade) downgrade=1; shift ;;
-    -policy-helper) want_helper=1; shift ;;
+    -policy-helper) want_helper=1 asked_helper=1; shift ;;
     -no-managed) managed=0; shift ;;
     -managed) managed=1; shift ;;
     -replace-managed) replace=1; shift ;;
@@ -326,7 +326,8 @@ if [ "$managed" -eq 1 ]; then
     state=plain
     case "$current" in *'"policyHelper"'*) state=helper ;; esac
   fi
-  if [ "$had_helper" -eq 0 ] && [ "$want_helper" -eq 1 ] && [ "$state" = plain ]; then state=helper; fi
+  # A helper left by an earlier run does not mean these settings name it.
+  if [ "$asked_helper" -eq 1 ] && [ "$state" = plain ]; then state=helper; fi
   case "$state" in
     foreign)
       msg="$managed_path is not ours; merge ~/.aiaiowe/managed-settings.json into it by hand (or use -no-managed)"
@@ -334,7 +335,12 @@ if [ "$managed" -eq 1 ]; then
       echo "Note: $msg" ;;
     edited)
       echo "Note: $managed_path was edited by hand, so it was left alone."
-      echo "To replace it with the generated one (a backup is kept), add -replace-managed" ;;
+      echo "To replace it with the generated one (a backup is kept), add -replace-managed"
+      if [ "$asked_helper" -eq 1 ]; then
+        case "$current" in *'"policyHelper"'*) ;; *)
+          echo "WARNING: the policy helper is installed but NOT in use, because this file does not name it." >&2 ;;
+        esac
+      fi ;;
     *)
       if [ "$state" = helper ]; then
         new=$("$bin" managed-settings -config "$cfg" -policy-helper "$helper")
