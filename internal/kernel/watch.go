@@ -24,6 +24,7 @@ var SecretSuffixes = []string{
 	"/.git-credentials",
 	"/.aiaiowe/token",
 	"/.aiaiowe/hmac.key",
+	"/.aiaiowe/help/contact.key",
 	"/.config/gcloud/application_default_credentials.json",
 	"/.config/gh/hosts.yml",
 }

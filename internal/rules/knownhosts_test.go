@@ -114,3 +114,17 @@ func TestAgentCannotApproveItself(t *testing.T) {
 		}
 	}
 }
+
+// The quick look for a word must not hide anything the full pattern finds.
+func TestUnverifiedWordsCoverThePattern(t *testing.T) {
+	for _, c := range []string{`x --insecure`, `x --no-check-certificate`, `x --resolve a:1:b`, `x --connect-to a`, `x --trusted-host a`, `x -SkipCertificateCheck`,
+		`x -o StrictHostKeyChecking=no`, `x -o stricthostkeychecking off`, `x -o UserKnownHostsFile=/dev/null`, `x -oHostName=a`, `x -c http.sslVerify=false`, `x http.https://a/.sslverify 0`,
+		`GIT_SSL_NO_VERIFY=1 x`, `PYTHONHTTPSVERIFY=0 x`, `x strict-ssl false`, `x verify = False`, `x _create_unverified_context`, `x rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0 x`} {
+		if !reUnverified.MatchString(c) || !unverified(c) {
+			t.Errorf("%q: pattern %v, words %v", c, reUnverified.MatchString(c), unverified(c))
+		}
+	}
+	if unverified(`curl https://docs.example`) {
+		t.Error("an ordinary command")
+	}
+}

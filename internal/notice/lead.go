@@ -102,3 +102,37 @@ func bySeverity(hits []rules.Hit) []rules.Hit {
 	slices.SortStableFunc(hits, func(a, b rules.Hit) int { return cmp.Compare(b.Severity, a.Severity) })
 	return hits
 }
+
+const quoteWidth = 62 // with a label and the bar, under 80 columns
+
+// Quote lays out text someone else wrote for reading in a terminal. Hidden
+// and look-alike characters are spelled out, and every line on screen starts
+// with a bar: long lines are broken here, because one the terminal wrapped
+// itself could start with text that looks like ours.
+func Quote(s string) []string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		words := strings.Split(strings.ReplaceAll(line, "\t", "    "), " ")
+		for i, w := range words {
+			mixed := strings.ContainsFunc(w, func(r rune) bool { return r < 0x80 && unicode.IsLetter(r) })
+			words[i], _ = spell(w, func(r rune) bool { return unicode.IsPrint(r) && !unicode.Is(unicode.Mn, r) && !(mixed && lookAlike(r)) })
+		}
+		var b strings.Builder
+		width := 0
+		for _, r := range strings.Join(words, " ") {
+			n := 1
+			if r >= 0x1100 {
+				n = 2 // may take two columns
+			}
+			if width+n > quoteWidth {
+				out = append(out, "| "+b.String())
+				b.Reset()
+				width = 0
+			}
+			b.WriteRune(r)
+			width += n
+		}
+		out = append(out, "| "+b.String())
+	}
+	return out
+}

@@ -1082,6 +1082,11 @@ func gitSub(c *shell.Command) (string, []string) {
 
 // ---- the sensor itself ----
 
+var (
+	helpCommands  = []string{"ask", "answer", "contact"}
+	reHelpCommand = regexp.MustCompile(`aiaiowe-sensor(?:\.exe)?["']?\s+(?:ask|answer|contact)\b`)
+)
+
 func (j *judge) guard() {
 	c := j.c
 	t := strings.ToLower(c.Text())
@@ -1106,7 +1111,12 @@ func (j *judge) guard() {
 		hit = true
 	case "aiaiowe-sensor":
 		// Only a person approves a host. hosts and hosts list just read.
-		hit = c.Has("hosts") && c.Has("trust", "forget")
+		// Only a person asks a contact for help, and only a person reads what
+		// a contact wrote: it is someone else's text, and could steer an agent.
+		hit = c.Has("hosts") && c.Has("trust", "forget") || c.Has(helpCommands...)
+	case "script", "expect", "unbuffer", "tmux", "screen", "socat", "osascript":
+		// These can stand in for the person's terminal.
+		hit = reHelpCommand.MatchString(t)
 	}
 	if hit {
 		j.f.add(GuardTamper)
@@ -1120,10 +1130,20 @@ var reUnverified = regexp.MustCompile(`(?i)(?:^|\s)(?:--insecure|--no-check-cert
 	`|http\.(?:\S+\.)?sslVerify\W+(?:false|0|no|off)\b|\bGIT_SSL_NO_VERIFY=|\bPYTHONHTTPSVERIFY=0|strict-ssl\W+false` +
 	`|\bverify\s*=\s*False\b|_create_unverified_context|rejectUnauthorized\W+false|\bNODE_TLS_REJECT_UNAUTHORIZED`)
 
+// unverifiedWords: every match of reUnverified holds one of these. Looking
+// for them first is much faster on a long command.
+var unverifiedWords = []string{"host", "insecure", "no-check-certificate", "resolve", "connect-to", "skipcertificatecheck",
+	"verify", "strict-ssl", "unverified", "unauthorized"}
+
+func unverified(t string) bool {
+	l := strings.ToLower(t)
+	return slices.ContainsFunc(unverifiedWords, func(w string) bool { return strings.Contains(l, w) }) && reUnverified.MatchString(t)
+}
+
 // identity spots a command that would not notice an impostor.
 func (j *judge) identity() {
 	t := strings.Join(append(j.visibleWords(), j.c.Assign...), " ")
-	if j.c.Name() == "curl" && shortFlag(j.c, "k") || reUnverified.MatchString(t) {
+	if j.c.Name() == "curl" && shortFlag(j.c, "k") || unverified(t) {
 		j.f.unverified = true
 	}
 }
