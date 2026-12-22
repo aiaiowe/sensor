@@ -122,6 +122,7 @@ func (e *Engine) checkPolicyMCP(st *engineState, in *hook.Input, r *Result) {
 		id = PolicyMCP
 	}
 	e.hitAction(r, id, d.Action)
+	r.found(id, Trigger{KindServer, mcpServer(in.ToolName)})
 }
 
 func (e *Engine) checkPolicyPackages(st *engineState, in *hook.Input, r *Result, str func(string) string) {
@@ -134,25 +135,28 @@ func (e *Engine) checkPolicyPackages(st *engineState, in *hook.Input, r *Result,
 		if d.Explicit {
 			id = PolicyPackage
 		}
-		e.hitAction(r, id, d.Action)
+		if e.hitAction(r, id, d.Action) {
+			r.found(id, packageFound(p))
+		}
 	}
 }
 
 // hitAction records a hit whose action comes from the policy; "none" is
 // no hit. Repeated hits on one rule keep the strictest action.
-func (e *Engine) hitAction(r *Result, id, action string) {
+func (e *Engine) hitAction(r *Result, id, action string) bool {
 	a, ok := ParseAction(action)
 	if !ok {
-		return // none
+		return false // none
 	}
 	d := Registry[id]
 	for i := range r.Hits {
 		if r.Hits[i].RuleID == id {
 			r.Hits[i].Action = max(r.Hits[i].Action, a)
-			return
+			return true
 		}
 	}
 	r.Hits = append(r.Hits, Hit{RuleID: id, Action: a, Severity: d.Severity, Reason: d.Reason})
+	return true
 }
 
 func unionStrings(a, b []string) []string {
