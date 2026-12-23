@@ -112,7 +112,8 @@ class AiaioweSensor < Formula
     <<~EOS
       Nothing is running yet, and an upgrade is not live yet. To switch to #{version}:
         aiaiowe-install
-      It asks for sudo, restarts the sensor and goes back if the new one fails.
+      It shows what it will change and why, and asks first. It needs sudo,
+      restarts the sensor, and goes back if the new one fails.
       To go back later: aiaiowe-install -rollback
       Before "brew uninstall", remove the running sensor: aiaiowe-uninstall
     EOS

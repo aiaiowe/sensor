@@ -20,7 +20,12 @@ sh install.sh -code ABCD-EFGH-JKLM
 ```
 
 We ask you to read the installer because piping a script from the internet
-into a shell is one of the things the sensor blocks. The installer:
+into a shell is one of the things the sensor blocks.
+
+Before it changes anything, the installer lists every file it will add or
+change, why, and how to undo it. Then it asks. `-yes` skips the question. What
+it did is written down in `/var/log/aiaiowe-changes.log`, which only root can
+change. The installer:
 
 1. downloads the binaries for your OS and CPU, `SHA256SUMS` and
    `SHA256SUMS.sig`;
@@ -37,7 +42,13 @@ into a shell is one of the things the sensor blocks. The installer:
    managed settings from someone else, it stops and asks you to merge by
    hand. `-no-managed` skips this step.
 
-`sh install.sh -dry-run` downloads and verifies without installing.
+`sh install.sh -dry-run` downloads, verifies and shows the list of changes,
+and installs nothing.
+
+Know this before you agree: with the managed settings in place, Claude Code
+runs only the sensor's hooks. Hooks and a status line from your own settings,
+projects and plugins are ignored, and `/goal` stops working. That is on
+purpose: a hook an agent can write must not stand in for the checks.
 
 ### Or with Homebrew (macOS)
 
@@ -68,8 +79,14 @@ BLOCKED  echo rm -rf ~
          Recursive delete of a home, system or whole project folder is blocked by AIAIOWE policy. [aiw.bash.destructive]
 CANARY TEST PASSED  The sensor refused it, as it should.
 
-WIRED    Claude Code sends tool calls to this sensor (/Library/Application Support/ClaudeCode/managed-settings.json)
+WIRED    Claude Code sends tool calls to this sensor. The setting is in this file:
+         '/Library/Application Support/ClaudeCode/managed-settings.json'
+RECORD   What the installer changed on this machine, and why, is written down here:
+         /var/log/aiaiowe-changes.log
 ```
+
+The quotes are there so that you can paste the path into a shell. Claude Code
+[reads the file only from that place](https://code.claude.com/docs/en/managed-settings).
 
 `check` runs nothing: it only asks the sensor for a verdict. The canary is
 logged and counted like any other denied call.
@@ -112,6 +129,8 @@ curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/uninstall
 sh uninstall.sh          # keeps ~/.aiaiowe (evidence log, keys)
 sh uninstall.sh -purge   # deletes it too
 ```
+
+It also shows what it will remove and asks first.
 
 Installed with Homebrew: `aiaiowe-uninstall`, then `brew uninstall aiaiowe-sensor`.
 

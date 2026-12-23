@@ -60,7 +60,7 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	return check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, c.EvidenceLog, *recent)
+	return check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, installRecord, c.EvidenceLog, *recent)
 }
 
 // terminal reports whether f is a terminal that wants colour. Piped output
@@ -85,6 +85,23 @@ func block(st notice.Style, tag func(string) string, label string) string {
 	return tag(label)
 }
 
+// installRecord is where install.sh writes down what it changed.
+const installRecord = "/var/log/aiaiowe-changes.log"
+
+// shellPath quotes a path that holds a space or the like, so that it can be
+// pasted into a shell.
+func shellPath(p string) string {
+	if strings.Contains(p, `\`) {
+		return `"` + p + `"` // Windows
+	}
+	if !strings.ContainsFunc(p, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._~-", r))
+	}) {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
+
 func managedSettingsPath(goos string) string {
 	switch goos {
 	case "darwin":
@@ -95,7 +112,7 @@ func managedSettingsPath(goos string) string {
 	return "/etc/claude-code/managed-settings.json"
 }
 
-func check(w io.Writer, st notice.Style, base, token, managed, evidence string, recent int) error {
+func check(w io.Writer, st notice.Style, base, token, managed, record, evidence string, recent int) error {
 	// No proxy: the token must only ever go to the loopback sensor.
 	cl := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 
@@ -128,11 +145,14 @@ func check(w io.Writer, st notice.Style, base, token, managed, evidence string, 
 	b, err := os.ReadFile(managed)
 	switch {
 	case err != nil:
-		fmt.Fprintf(w, "%s  Claude Code is not covered: cannot read %s\n", st.Warn("WARNING"), managed)
+		fmt.Fprintf(w, "%s  Claude Code is not covered: cannot read %s\n", st.Warn("WARNING"), shellPath(managed))
 	case !bytes.Contains(b, []byte(base+hookPath)):
-		fmt.Fprintf(w, "%s  Claude Code is not covered: %s does not send tool calls to this sensor\n", st.Warn("WARNING"), managed)
+		fmt.Fprintf(w, "%s  Claude Code is not covered: %s does not send tool calls to this sensor\n", st.Warn("WARNING"), shellPath(managed))
 	default:
-		fmt.Fprintf(w, "%s    Claude Code sends tool calls to this sensor (%s)\n", st.Good("WIRED"), managed)
+		fmt.Fprintf(w, "%s    Claude Code sends tool calls to this sensor. The setting is in this file:\n         %s\n", st.Good("WIRED"), shellPath(managed))
+	}
+	if _, err := os.Stat(record); err == nil {
+		fmt.Fprintf(w, "%s   What the installer changed on this machine, and why, is written down here:\n         %s\n", st.Good("RECORD"), shellPath(record))
 	}
 
 	if recent <= 0 {

@@ -1,6 +1,6 @@
 # Upgrade and roll back
 
-Status: v0, 2026-12-21. Code: [`release/install.sh`](../release/install.sh).
+Status: v0, 2026-12-23. Code: [`release/install.sh`](../release/install.sh).
 Threats: T56, T57, T67 to T69 in [threat-model.md](threat-model.md).
 
 ## Commands
@@ -26,6 +26,28 @@ two commands, `aiaiowe-install` and `aiaiowe-uninstall`. `aiaiowe-install`
 checks the hardware root signature and puts the sensor in root-owned
 `/usr/local`. `brew upgrade`, `brew cleanup` and `brew uninstall` therefore
 never touch the running sensor and cannot leave Claude Code without one.
+
+## What it changes on your machine
+
+The installer shows this list before it starts, with the reasons, and asks.
+`-dry-run` shows it and stops.
+
+| Where | What | Who can change it |
+| :- | :- | :- |
+| `/usr/local/bin/aiaiowe-sensor` | The sensor | root |
+| `/usr/local/bin/aiaiowe-policy-helper` | Only with `-policy-helper` | root |
+| `/usr/local/libexec/aiaiowe/` | The launcher, and the version before the last upgrade | root |
+| macOS: `~/Library/LaunchAgents/uk.aiaiowe.sensor.plist`<br>Linux: `~/.config/systemd/user/aiaiowe-sensor.service` | Starts the sensor when you log in | you |
+| `~/.aiaiowe/` | Settings, keys, evidence log | you |
+| `~/.claude/settings.json` | One added line: the token for the sensor | you |
+| macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls to the sensor and allows no other hooks | root |
+| `/var/log/aiaiowe-changes.log` | The record of all this | root |
+
+Each install, upgrade, rollback, failed upgrade and removal adds an entry to
+the record: when, who, each file that was added, changed or removed, why it is
+there, and where a backup is. An agent running as you can read it but not
+rewrite it. `less /var/log/aiaiowe-changes.log` shows it, and `aiaiowe-sensor
+check` says where it is.
 
 ## What an upgrade does
 
