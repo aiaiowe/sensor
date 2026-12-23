@@ -71,6 +71,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		byPipe[cmds[i].Pipe] = append(byPipe[cmds[i].Pipe], &cmds[i])
 	}
 	var vis strings.Builder
+	var imports jqFiles
 	runs := slices.ContainsFunc(cmds, func(c shell.Command) bool { return runsShellText(&c) })
 	for i := range cmds {
 		c := &cmds[i]
@@ -102,15 +103,16 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 				in.codeText(w)
 			}
 		}
+		imports.add(c)
 		vis.WriteString(" ;")
 		for _, h := range commandHosts(c, words) {
 			f.hosts = appendUnique(f.hosts, h)
 		}
 	}
 	downloadThenRun(&f, cmds)
-	f.visible = vis.String()
+	f.visible = vis.String() + imports.text.String()
 	if f.unread != nil {
-		f.visible = cmd
+		f.visible = cmd + imports.text.String()
 		f.now = cmd
 		f.rawText(cmd)
 		if reForcePush.MatchString(cmd) && protected.MatchString(cmd) {
@@ -119,6 +121,9 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		for _, h := range textHosts(cmd) {
 			f.hosts = appendUnique(f.hosts, h)
 		}
+	} else if imports.near != "" {
+		f.unread = &shell.UnreadError{Near: imports.near}
+		f.unverified = true
 	}
 	if strings.Contains(cmd, ":(){") || strings.Contains(cmd, "(") && reForkBomb.MatchString(cmd) {
 		f.now = cmd
