@@ -52,9 +52,9 @@ func (c Card) words(cost int) string {
 	return strings.Join(out[:], " ")
 }
 
-// SameWords compares what a person typed, by its letters alone: nobody can
-// hear a capital, a space or a hyphen.
-func (c Card) SameWords(typed string) bool { return letters(typed) == letters(c.Words()) }
+// SameWords compares what a person typed with a card's words, by the letters
+// alone: nobody can hear a capital, a space or a hyphen.
+func SameWords(typed, words string) bool { return words != "" && letters(typed) == letters(words) }
 
 func letters(s string) string {
 	return strings.Map(func(r rune) rune {

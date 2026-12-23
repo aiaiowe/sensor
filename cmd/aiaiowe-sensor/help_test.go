@@ -6,6 +6,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"os"
@@ -57,12 +59,18 @@ func evidence(t *testing.T, commands ...string) string {
 // swap makes each a contact of the other, through the commands.
 func swap(t *testing.T, a, b help.Dir, aName, bName string) {
 	t.Helper()
+	slow := cardWords
+	t.Cleanup(func() { cardWords = slow })
+	cardWords = func(c help.Card) string {
+		h := sha256.Sum256([]byte(c.Armor()))
+		return base32.StdEncoding.EncodeToString(h[:])
+	}
 	add := func(d, other help.Dir, name string) {
 		k, err := other.Key()
 		if err != nil {
 			t.Fatal(err)
 		}
-		words := k.Card().Words()
+		words := cardWords(k.Card())
 		card := filepath.Join(t.TempDir(), "card")
 		os.WriteFile(card, []byte(k.Card().Armor()), 0o600)
 		p, _ := typing("New England Clam Chowder")
