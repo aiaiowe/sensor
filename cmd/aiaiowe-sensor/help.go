@@ -127,7 +127,7 @@ func cmdContact(args []string) error {
 			return err
 		}
 		fmt.Print(k.Card().Armor())
-		fmt.Fprintf(os.Stderr, "\nSend that card to your contact. Then, on a call, read them these numbers:\n\n  %s\n\n", k.Card().Fingerprint())
+		fmt.Fprintf(os.Stderr, "\nSend that card to your contact. Then, on a call, read them these four words:\n\n  %s\n\n", k.Card().Words())
 		return nil
 	}
 	p, done, err := openPerson()
@@ -149,7 +149,7 @@ func contact(p *person, dir help.Dir, args []string) error {
 			p.say("No contacts yet. Swap cards with someone you trust: aiaiowe-sensor contact card")
 		}
 		for _, c := range cs {
-			p.say("%-32s  %s  added %s", c.Name, c.Fingerprint(), c.Added.Local().Format("2006-01-02"))
+			p.say("%-32s  added %s", c.Name, c.Added.Local().Format("2006-01-02"))
 		}
 		return nil
 	case len(args) == 3 && args[0] == "add":
@@ -168,7 +168,7 @@ func contact(p *person, dir help.Dir, args []string) error {
 	return errors.New(contactUsage)
 }
 
-// addContact has the person type the numbers the contact reads out. Showing
+// addContact has the person type the words the contact reads out. Showing
 // them first would invite a yes from someone who never made the call.
 func addContact(p *person, dir help.Dir, name, path string) error {
 	b, err := readSmall(path)
@@ -182,13 +182,13 @@ func addContact(p *person, dir help.Dir, name, path string) error {
 	if err := dir.CheckNew(name, card); err != nil {
 		return err
 	}
-	p.say("Call %s, on a number you already had or in person. Ask them to run:\n\n  aiaiowe-sensor contact card\n\nand to read out the 30 digits at the end.\n", name)
-	typed, err := p.question("Type what they read:")
+	p.say("Call %s, on a number you already had or in person. Ask them to run:\n\n  aiaiowe-sensor contact card\n\nand to read out the four words at the end.\n", name)
+	typed, err := p.question("Type the four words:")
 	if err != nil {
 		return err
 	}
-	if !card.SameFingerprint(typed) {
-		return errors.New("contact: the numbers do not match this card. Try again. If they still differ, someone may have swapped the card on its way to you, so do not use it")
+	if !card.SameWords(typed) {
+		return errors.New("contact: those words do not match this card. Try again. If they still differ, someone may have swapped the card on its way to you, so do not use it")
 	}
 	if err := dir.Add(name, card); err != nil {
 		return err
