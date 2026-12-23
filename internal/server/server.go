@@ -61,6 +61,7 @@ type Server struct {
 	evidenceErrs atomic.Uint64
 	usage        *otlpState
 	asks         asks
+	policyNotice atomic.Pointer[string]
 }
 
 // evidenceBody is the full local record. It never leaves the machine.
@@ -121,6 +122,10 @@ func (s *Server) PolicyFinding(rule, detail string) {
 	}
 	s.Log.Warn("organisation policy finding", "rule", rule, "detail", detail)
 }
+
+// PolicyNotice queues text for the person at this machine; it goes out
+// with their next prompt, once. A newer notice replaces an unsent one.
+func (s *Server) PolicyNotice(text string) { s.policyNotice.Store(&text) }
 
 type gapEvidence struct {
 	LastHeartbeat time.Time `json:"last_heartbeat"`
@@ -226,6 +231,17 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				// Not stopped, but the person should know a secret just
 				// went into the transcript.
 				out = hook.NoticeOutput{SystemMessage: notice.Person(&in, res, decision, style)}
+			}
+			if pn := s.policyNotice.Swap(nil); pn != nil {
+				switch o := out.(type) {
+				case nil:
+					out = hook.NoticeOutput{SystemMessage: *pn}
+				case hook.NoticeOutput:
+					o.SystemMessage = *pn + "\n\n" + o.SystemMessage
+					out = o
+				default:
+					s.policyNotice.CompareAndSwap(nil, pn) // keep it for the next prompt
+				}
 			}
 		}
 		latency := time.Since(start)

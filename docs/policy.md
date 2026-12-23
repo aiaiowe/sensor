@@ -19,7 +19,7 @@ There is no `allow` verb anywhere. A policy can make the sensor stricter or quie
 
 Matching rules:
 
-1. The strictest matching entry wins. `default` applies only when no entry matches.
+1. The strictest matching entry wins. `default` applies only when no entry matches. An `mcp` section without a `default` leaves the servers it does not list with the sensor's own rule: denied unless named in the local `mcp_approved`. So a server list alone can add decisions but never switches that rule off; only an explicit `default` does.
 2. A version range is checked only when the command names an exact version. An entry with a range that cannot be checked counts at most as `ask`: the sensor will not deny `npm install foo` because some versions of `foo` are listed.
 3. Ranges use `||`, comparators `< <= > >= = == !=` joined by commas or spaces, and `*`. Caret, tilde and `x` wildcards are refused because ecosystems disagree on them. Ordering understands semver pre-releases and PEP 440 `dev`, `a`, `b`, `rc` and `post`.
 4. MCP servers are resolved from the label in the hook call to their real URL or command, in Claude Code's order: `managed-mcp.json`, `~/.claude.json` project entry, `.mcp.json` walking up from the working directory, then user scope. A server that cannot be resolved is treated as unlisted. Claude Code's documentation says `serverName` "is not a security control"; this is why.
@@ -31,7 +31,7 @@ Highest first:
 1. **Floor rules** (destructive Bash, disk wipe, pipe-to-shell, secret paths and secrets in tool input, endpoint redirect and active spoofing). No policy and no local setting can lower them.
 2. **Intel and policy rules** (`aiw.intel.*`, `aiw.policy.*`). A policy cannot override these by rule ID; it lowers a single intel `deny` only through `intel_exceptions`, which expire.
 3. **The policy's own entries.**
-4. **Local `sensor.json`**, which may only tighten once a policy is in force: `egress_allow` comes from the policy alone, protected branches are the union of both, a local override applies only if it is stricter, and local `mcp_approved` names are ignored when the policy speaks about MCP.
+4. **Local `sensor.json`**, which may only tighten once a policy is in force: `egress_allow` comes from the policy alone, protected branches are the union of both, a local override applies only if it is stricter, and local `mcp_approved` names are ignored when the policy sets an `mcp.default`.
 5. **A developer's [remembered hosts](known-hosts.md)**, which count only while `aiw.egress.unknown_host` is `ask`: the policy has then left the question to the person. Set it to `deny` and remembered hosts are ignored.
 
 ## Trust chain
@@ -55,6 +55,8 @@ A policy is used only if all of these hold, checked in this order:
 So AIAIOWE alone cannot push a policy to a customer: the online key countersigns, but the customer's passkeys decide. A stolen admin passkey alone cannot either: it needs the online signature.
 
 An expired policy is never accepted new. The policy already in force is kept after it expires (marked stale, finding `aiw.policy.stale`) rather than dropping to no policy. A policy that fails any check is discarded with finding `aiw.policy.invalid` and the one in force stays.
+
+When a new policy comes into force, the sensor works out what it changes from the one it replaces, from the signed document itself, and marks every change that lets through something the old policy stopped. The list, the policy's serial and its SHA-256 go to the log, to local evidence (finding `aiw.policy.changed`), and to the person at the machine with their next prompt (weaker changes first, up to 20 lines; evidence has all of them). Policy text in the list is quoted and stripped of control characters. A difference the sensor cannot describe is still reported, as weaker. It is not sent to egress. This does not depend on the policy service describing the policy honestly.
 
 ## Sync
 

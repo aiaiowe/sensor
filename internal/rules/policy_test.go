@@ -144,3 +144,48 @@ func TestPolicyMCPByCommandNotLabel(t *testing.T) {
 }
 
 var _ = hook.EventPreToolUse
+
+// A policy MCP section without a default must not switch off the sensor's
+// own deny of unapproved servers: unlisted servers go to the local rule.
+func TestPolicyMCPNoDefaultKeepsLocalRule(t *testing.T) {
+	home := t.TempDir()
+	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		"listed": map[string]any{"type": "http", "url": "https://listed.example/mcp"},
+		"local":  map[string]any{"type": "http", "url": "https://local.example/mcp"},
+		"other":  map[string]any{"type": "http", "url": "https://other.example/mcp"},
+	}})
+	os.WriteFile(filepath.Join(home, ".claude.json"), cfg, 0o600)
+	for _, mode := range []string{"", "monitor"} {
+		eng, _ := New(Config{MCPApproved: []string{"local"}})
+		eng.MCP = mcpcfg.Resolver{Home: home, ManagedMCP: filepath.Join(home, "none.json")}
+		p := &orgpolicy.Policy{MCP: orgpolicy.MCP{Mode: mode, Servers: []orgpolicy.MCPServer{
+			{URL: "https://listed.example/*", Action: "none"},
+		}}}
+		if err := eng.SetPolicy(compiled(p)); err != nil {
+			t.Fatal(err)
+		}
+		call := func(name string) Result {
+			in := tool(name, map[string]any{})
+			in.CWD = home
+			return eng.Evaluate(in)
+		}
+		if r := call("mcp__other__x"); r.Action != ActionDeny || findHit(r, MCPUnapproved) == nil {
+			t.Errorf("mode %q: unlisted, unapproved server not denied: %+v", mode, r.Hits)
+		}
+		if r := call("mcp__local__x"); len(r.Hits) != 0 {
+			t.Errorf("mode %q: locally approved server: %+v", mode, r.Hits)
+		}
+		if r := call("mcp__listed__x"); len(r.Hits) != 0 {
+			t.Errorf("mode %q: listed server: %+v", mode, r.Hits)
+		}
+	}
+	// An explicit default is the admins' decision and replaces the local list.
+	eng, _ := New(Config{MCPApproved: []string{"local"}})
+	eng.MCP = mcpcfg.Resolver{Home: home, ManagedMCP: filepath.Join(home, "none.json")}
+	eng.SetPolicy(compiled(&orgpolicy.Policy{MCP: orgpolicy.MCP{Default: "ask"}}))
+	in := tool("mcp__local__x", map[string]any{})
+	in.CWD = home
+	if r := eng.Evaluate(in); r.Action != ActionAsk || findHit(r, PolicyMCPUnlisted) == nil {
+		t.Errorf("explicit default: %+v", r.Hits)
+	}
+}

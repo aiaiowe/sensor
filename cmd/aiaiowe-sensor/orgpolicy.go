@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,9 +14,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/config"
+	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/orgpolicy"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
@@ -46,6 +50,9 @@ func startPolicy(ctx context.Context, c *config.Config, eng *rules.Engine, s *se
 	m := &orgpolicy.Manager{Dir: c.Policy.Dir, URL: c.Upload.URL, SensorID: c.SensorID, Version: semver(version),
 		Trust: trust, Log: log,
 		Check: func(v *orgpolicy.Verified) error { return rules.CheckPolicy(&v.Policy) },
+		OnChange: func(prev, next *orgpolicy.Verified) {
+			reportPolicyChange(prev, next, c.Policy.Dir, s, log)
+		},
 		OnUpdate: func(v *orgpolicy.Verified) {
 			if err := eng.SetPolicy(orgpolicy.Compile(&v.Policy, time.Now())); err != nil {
 				log.Error("organisation policy refused by the rules engine", "serial", v.Policy.Serial, "err", err)
@@ -178,4 +185,74 @@ func cmdVerifyPolicy(args []string) error {
 		p.Serial, p.Tenant, p.Expires.Format(time.RFC3339), v.ApprovedBy, p.Admins.Fingerprint(),
 		p.Admins.Threshold, len(p.Admins.Keys), len(p.Packages.Rules), len(p.MCP.Servers))
 	return nil
+}
+
+// reportPolicyChange tells the person at this machine, the log and local
+// evidence what a newly fetched policy changes. It is worked out here
+// from the signed document, so a policy service that showed its admins
+// one document and had them approve another cannot hide what arrived.
+// Evidence gets every change; the person gets the weaker ones first,
+// up to noticeLines.
+func reportPolicyChange(prev, next *orgpolicy.Verified, dir string, s *server.Server, log *slog.Logger) {
+	var was *orgpolicy.Policy
+	if prev != nil {
+		was = &prev.Policy
+	}
+	changes := rules.PolicyChanges(was, &next.Policy)
+	sum := sha256.Sum256(next.Raw)
+	hexSum := hex.EncodeToString(sum[:])
+	log.Warn("organisation policy changed", "serial", next.Policy.Serial, "sha256", hexSum, "changes", len(changes), "weaker", rules.Weaker(changes))
+	s.PolicyFinding("aiw.policy.changed", policyChangeText(prev, next, changes, hexSum, dir, 0))
+	s.PolicyNotice(policyChangeText(prev, next, changes, hexSum, dir, noticeLines))
+}
+
+// noticeLines caps the changes shown to the person; the rest are counted.
+const noticeLines = 20
+
+// policyChangeText renders the changes, weaker ones first. limit 0 means
+// all of them. Every change line goes through notice.Printable, on top
+// of the quoting PolicyChanges already does, so policy text cannot add
+// lines or terminal control sequences.
+func policyChangeText(prev, next *orgpolicy.Verified, changes []rules.PolicyChange, sum, dir string, limit int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "AIAIOWE: your organisation's policy %d is now in force (sha256 %s, approved by %d admin passkey(s)).", next.Policy.Serial, sum[:16], len(next.ApprovedBy))
+	from := "no policy"
+	if prev != nil {
+		from = fmt.Sprintf("policy %d", prev.Policy.Serial)
+	}
+	var weaker, other []string
+	for _, c := range changes {
+		t := notice.Printable(c.Text, 300)
+		if c.Weaker {
+			weaker = append(weaker, t)
+		} else {
+			other = append(other, t)
+		}
+	}
+	shown := 0
+	list := func(head string, lines []string) {
+		if len(lines) == 0 || (limit > 0 && shown >= limit) {
+			return
+		}
+		b.WriteString("\n" + head)
+		for _, t := range lines {
+			if limit > 0 && shown >= limit {
+				break
+			}
+			b.WriteString("\n  - " + t)
+			shown++
+		}
+	}
+	list(fmt.Sprintf("Weaker than %s:", from), weaker)
+	list(fmt.Sprintf("Other changes from %s:", from), other)
+	if n := len(changes) - shown; n > 0 {
+		fmt.Fprintf(&b, "\n  ... and %d more (all of them are in local evidence, finding aiw.policy.changed)", n)
+	}
+	if len(changes) == 0 {
+		fmt.Fprintf(&b, "\nNo rule changes from %s.", from)
+	}
+	if len(weaker) > 0 {
+		fmt.Fprintf(&b, "\nIf your admins did not mean to approve this, tell them. The full policy: jq . %s/$(cat %s)/policy.json", dir, filepath.Join(dir, orgpolicy.CurrentFile))
+	}
+	return b.String()
 }

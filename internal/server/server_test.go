@@ -200,6 +200,24 @@ func TestPromptBlockingIsOptIn(t *testing.T) {
 	}
 }
 
+func TestPolicyNoticeOnNextPrompt(t *testing.T) {
+	prompt := map[string]any{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "hello"}
+	r := newRig(t, false)
+	r.srv.PolicyNotice("AIAIOWE: your organisation's policy 2 is now in force")
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); !strings.Contains(fmt.Sprint(out["systemMessage"]), "policy 2 is now in force") {
+		t.Fatalf("notice not shown: %v", out)
+	}
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", prompt, token); out["systemMessage"] != nil {
+		t.Fatalf("notice shown twice: %v", out)
+	}
+	// With a secret warning, both go out together.
+	r.srv.PolicyNotice("policy 3")
+	secret := map[string]any{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "deploy with AKIAABCDEFGHIJKLMNOP"}
+	if _, out := r.post(t, "/v0/hook/user-prompt-submit", secret, token); !strings.Contains(fmt.Sprint(out["systemMessage"]), "policy 3") || !strings.Contains(fmt.Sprint(out["systemMessage"]), "WARNING") {
+		t.Fatalf("combined notice: %v", out)
+	}
+}
+
 func TestCoverageGapRaised(t *testing.T) {
 	r := newRig(t, false)
 	now := time.Now()

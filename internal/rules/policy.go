@@ -81,7 +81,9 @@ func (e *Engine) SetPolicy(c *orgpolicy.Compiled) error {
 	if len(e.local.ProtectedBranch) == 0 && len(p.Rules.ProtectedBranches) > 0 {
 		cfg.ProtectedBranch = unionStrings([]string{"main", "master"}, p.Rules.ProtectedBranches)
 	}
-	if c.MCPActive() {
+	// A policy that decides unlisted MCP servers replaces the local
+	// approved list; one that only lists servers keeps it for the rest.
+	if c.MCPDefaultSet() {
 		cfg.MCPApproved = nil
 	}
 	for id, a := range p.Rules.Overrides {
@@ -117,6 +119,12 @@ func (e *Engine) checkPolicyMCP(st *engineState, in *hook.Input, r *Result) {
 		srv = &orgpolicy.Server{URL: s.URL, Command: s.Command}
 	}
 	d := st.pol.MCPServer(srv)
+	if !d.Explicit && !st.pol.MCPDefaultSet() {
+		// Not on the policy's list and no policy default: the sensor's
+		// own rule decides, as with no policy.
+		e.checkLocalMCP(st, in, r)
+		return
+	}
 	id := PolicyMCPUnlisted
 	if d.Explicit {
 		id = PolicyMCP

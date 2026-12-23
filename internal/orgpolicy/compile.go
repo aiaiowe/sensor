@@ -122,9 +122,16 @@ func (c *Compiled) MCPActive() bool {
 	return c.mcp.Default != "" || len(c.mcp.Servers) > 0
 }
 
+// MCPDefaultSet reports whether the policy decides servers it does not
+// list. When it does not, those servers stay with the sensor's own rule
+// (deny unless on the local approved list), so a server list alone can
+// only add decisions and never switches that rule off.
+func (c *Compiled) MCPDefaultSet() bool { return c.mcp.Default != "" }
+
 // MCPServer decides a call to a server: the strictest matching entry, or
-// the default when none matches. A nil server (its label could not be
-// resolved to a URL or command) gets the default.
+// the default when none matches. Explicit is set when an entry matched,
+// whatever its action. A nil server (its label could not be resolved to
+// a URL or command) gets the default.
 func (c *Compiled) MCPServer(s *Server) Decision {
 	d := Decision{Action: ActNone}
 	matched := false
@@ -139,7 +146,9 @@ func (c *Compiled) MCPServer(s *Server) Decision {
 			}
 		}
 	}
-	if !matched && c.mcp.Default != "" {
+	if matched {
+		d.Explicit = true
+	} else if c.mcp.Default != "" {
 		d = Decision{Action: c.mcp.Default}
 	}
 	return monitor(c.mcp.Mode, d)

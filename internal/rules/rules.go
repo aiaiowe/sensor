@@ -505,7 +505,15 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 func (e *Engine) checkMCP(st *engineState, in *hook.Input, r *Result) {
 	if st.pol != nil && st.pol.MCPActive() {
 		e.checkPolicyMCP(st, in, r)
-	} else if !st.mcpApproved(mcpServer(in.ToolName)) {
+	} else {
+		e.checkLocalMCP(st, in, r)
+	}
+}
+
+// checkLocalMCP is the sensor's own MCP rule: deny servers not on the
+// local approved list.
+func (e *Engine) checkLocalMCP(st *engineState, in *hook.Input, r *Result) {
+	if !st.mcpApproved(mcpServer(in.ToolName)) {
 		e.hit(st, r, MCPUnapproved)
 		r.found(MCPUnapproved, Trigger{KindServer, mcpServer(in.ToolName)})
 	}

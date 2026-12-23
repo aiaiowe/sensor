@@ -71,6 +71,9 @@ type Manager struct {
 	Check func(*Verified) error
 	// OnUpdate receives each verified policy; it must not block.
 	OnUpdate func(*Verified)
+	// OnChange receives each newly fetched policy before it goes into
+	// force, with the one it replaces (nil: none). It must not block.
+	OnChange func(prev, next *Verified)
 
 	mu   sync.Mutex
 	last *Verified
@@ -186,6 +189,9 @@ func (m *Manager) Refresh(ctx context.Context) (*Verified, error) {
 	}
 	if old != "" && filepath.Base(old) != name {
 		os.RemoveAll(old)
+	}
+	if m.OnChange != nil {
+		m.OnChange(m.last, v)
 	}
 	m.accept(v)
 	return v, nil

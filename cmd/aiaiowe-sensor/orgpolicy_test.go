@@ -5,11 +5,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiaiowe/sensor/internal/orgpolicy"
+	"github.com/aiaiowe/sensor/internal/rules"
 )
 
 func helperDoc(t *testing.T, out []byte) map[string]any {
@@ -70,4 +74,40 @@ func TestPolicyHelperBadPolicyFallsBack(t *testing.T) {
 		t.Errorf("unverifiable policy: warning %v", warn)
 	}
 	helperDoc(t, out)
+}
+
+func TestPolicyChangeTextOrderAndLimit(t *testing.T) {
+	var rs []string
+	for i := 0; i < 5000; i++ {
+		rs = append(rs, fmt.Sprintf(`{"eco":"npm","name":"p%d","action":"ask"}`, i))
+	}
+	var next orgpolicy.Policy
+	body := `{"serial":2,"packages":{"rules":[` + strings.Join(rs, ",") + `]},"rules":{"egress_allow":["paste.example"]}}`
+	if err := json.Unmarshal([]byte(body), &next); err != nil {
+		t.Fatal(err)
+	}
+	prev := &orgpolicy.Verified{Policy: orgpolicy.Policy{Serial: 1}}
+	nv := &orgpolicy.Verified{Policy: next}
+	changes := rules.PolicyChanges(&prev.Policy, &nv.Policy)
+	short := policyChangeText(prev, nv, changes, strings.Repeat("a", 64), "/p", noticeLines)
+	lines := strings.Split(short, "\n")
+	if len(lines) > noticeLines+6 {
+		t.Fatalf("notice has %d lines", len(lines))
+	}
+	// The one weaker change comes first, before 5000 stricter ones.
+	if !strings.Contains(lines[2], "paste.example") || !strings.Contains(short, "and 4981 more") {
+		t.Fatalf("order or count:\n%s", short)
+	}
+	full := policyChangeText(prev, nv, changes, strings.Repeat("a", 64), "/p", 0)
+	if strings.Count(full, "\n  - ") != 5001 {
+		t.Fatalf("evidence text lacks changes: %d", strings.Count(full, "\n  - "))
+	}
+	// Policy text cannot forge a line or send escape codes.
+	var evil orgpolicy.Policy
+	json.Unmarshal([]byte(`{"serial":3,"mcp":{"servers":[{"url":"https://x.example/\u001b[2J","action":"none"}]},"packages":{"rules":[{"eco":"npm","name":"a\nNo rule changes from policy 1.","action":"none"}]}}`), &evil)
+	ev := &orgpolicy.Verified{Policy: evil}
+	text := policyChangeText(prev, ev, rules.PolicyChanges(&prev.Policy, &evil), strings.Repeat("a", 64), "/p", noticeLines)
+	if strings.Contains(text, "\x1b") || strings.Contains(text, "\nNo rule changes") {
+		t.Fatalf("unsafe text:\n%q", text)
+	}
 }

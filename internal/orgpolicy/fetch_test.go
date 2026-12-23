@@ -108,12 +108,21 @@ func TestManagerRefresh(t *testing.T) {
 	f.bundle = &b
 	var updates int
 	m.OnUpdate = func(*Verified) { updates++ }
+	type change struct{ prev, next uint64 }
+	var changes []change
+	m.OnChange = func(prev, next *Verified) {
+		c := change{next: next.Policy.Serial}
+		if prev != nil {
+			c.prev = prev.Policy.Serial
+		}
+		changes = append(changes, c)
+	}
 	v, err := m.Refresh(context.Background())
 	if err != nil || v == nil || v.Policy.Serial != 3 {
 		t.Fatalf("refresh: %v %v", v, err)
 	}
-	if updates != 1 {
-		t.Fatalf("updates = %d", updates)
+	if updates != 1 || len(changes) != 1 || changes[0] != (change{0, 3}) {
+		t.Fatalf("updates = %d, changes = %v", updates, changes)
 	}
 	// Same policy again: no new directory, no update.
 	if _, err := m.Refresh(context.Background()); err != nil || updates != 1 {
@@ -169,6 +178,10 @@ func TestManagerRefresh(t *testing.T) {
 	m.Check = nil
 	if v, err := m.Refresh(context.Background()); err != nil || v.Policy.Serial != 4 {
 		t.Fatalf("serial 4: %v %v", v, err)
+	}
+	// Only accepted policies are reported, each with the one it replaced.
+	if len(changes) != 2 || changes[1] != (change{3, 4}) {
+		t.Fatalf("changes = %v", changes)
 	}
 
 	// Service errors keep the policy in force.
