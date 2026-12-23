@@ -60,6 +60,19 @@ func cmdUserSettings(args []string) error {
 	return nil
 }
 
+// userSetting returns env[name] in the JSON settings file at path, or "".
+func userSetting(path, name string) string {
+	var doc struct {
+		Env map[string]any `json:"env"`
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &doc) != nil {
+		return ""
+	}
+	v, _ := doc.Env[name].(string)
+	return v
+}
+
 // mergeUserSettings sets (or, with an empty value, deletes) env[name] in
 // the JSON settings file at path, keeping every other key, and writes it
 // back atomically with mode 0600. It refuses a symlink or a non-object.

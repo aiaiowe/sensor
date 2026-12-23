@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: 2026 The AIAIOWE authors
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Remove the AIAIOWE sensor installed by install.sh. Keeps ~/.aiaiowe (your
+# Remove the AIAIOWE sensor installed by install.sh, which leaves a copy of this
+# file in /usr/local/libexec/aiaiowe. Keeps ~/.aiaiowe (your
 # evidence log and keys) and the record of changes unless you pass -purge.
 # It shows what it will remove and asks first; -yes skips the question.
 set -eu
@@ -22,6 +23,11 @@ case "$(uname -s)" in
   *) echo "uninstall.sh: unsupported OS" >&2; exit 1 ;;
 esac
 record=/var/log/aiaiowe-changes.log
+lib=/usr/local/libexec/aiaiowe
+# The note that lets "brew uninstall" show that the sensor still runs.
+brew=$(cat "$lib/brew" 2>/dev/null) || brew=''
+case "$brew" in /*) ;; *) brew='' ;; esac
+brew_note=$brew/etc/aiaiowe-sensor/THE-SENSOR-IS-STILL-RUNNING.txt
 if [ "$os" = darwin ]; then service=$HOME/Library/LaunchAgents/uk.aiaiowe.sensor.plist
 else service=$HOME/.config/systemd/user/aiaiowe-sensor.service; fi
 
@@ -37,6 +43,7 @@ This will remove the AIAIOWE sensor. What goes, and why:
   /usr/local/bin/aiaiowe-sensor, /usr/local/bin/aiaiowe-policy-helper
   /usr/local/libexec/aiaiowe/
 EOF
+if [ -n "$brew" ]; then echo "  $brew_note"; fi
 if [ "$purge" -eq 1 ]; then cat <<EOF
   ~/.aiaiowe/ and $record
      -purge: your evidence log, keys and the record of changes, for good
@@ -72,9 +79,14 @@ else
   rm -f "$service"
   systemctl --user daemon-reload 2>/dev/null || true
 fi
+if [ -n "$brew" ] && [ -f "$brew_note" ]; then
+  rm -f "$brew_note"
+  rmdir "$(dirname "$brew_note")" 2>/dev/null || true
+fi
 sudo rm -f "${managed:?}.aiaiowe-off"
 sudo rm -f /usr/local/bin/aiaiowe-sensor /usr/local/bin/aiaiowe-policy-helper \
-  /usr/local/libexec/aiaiowe/aiaiowe-run /usr/local/libexec/aiaiowe/no-managed /usr/local/libexec/aiaiowe/no-feed
+  /usr/local/libexec/aiaiowe/aiaiowe-run /usr/local/libexec/aiaiowe/no-managed /usr/local/libexec/aiaiowe/no-feed \
+  /usr/local/libexec/aiaiowe/version /usr/local/libexec/aiaiowe/brew /usr/local/libexec/aiaiowe/uninstall.sh
 sudo rm -rf /usr/local/libexec/aiaiowe/previous /usr/local/libexec/aiaiowe/staged /usr/local/libexec/aiaiowe/undo
 sudo rmdir /usr/local/libexec/aiaiowe 2>/dev/null || true
 if [ "$purge" -eq 1 ]; then
@@ -86,3 +98,4 @@ else
   echo "kept ~/.aiaiowe (evidence log and keys); rerun with -purge to delete it"
 fi
 echo "AIAIOWE sensor removed. Restart open Claude Code sessions."
+if [ -n "$brew" ] && [ -e "$brew/bin/aiaiowe-install" ]; then echo "Homebrew still has its copy, which does nothing by itself. To remove it: brew uninstall aiaiowe-sensor"; fi

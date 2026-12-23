@@ -30,7 +30,15 @@ less install.sh                      # read it first; the sensor blocks curl | s
 sh install.sh -code ABCD-EFGH-JKLM   # code from your dashboard; omit to send us nothing
 ```
 
-The installer checks a release signature made with a maintainer's hardware key and installs a per-user service. Step by step, and how to verify by hand: [docs/quickstart.md](docs/quickstart.md). Homebrew, upgrades and rollback: [docs/upgrade.md](docs/upgrade.md). How releases are cut: [docs/release.md](docs/release.md).
+On a Mac with Homebrew, use one line and the full name:
+
+```sh
+brew install aiaiowe/tap/aiaiowe-sensor && aiaiowe-install
+```
+
+Either way it first shows what it will change in about 20 lines, and asks. `w` lists every file with the reason.
+
+It checks a release signature made with a maintainer's hardware key and installs a per-user service. Step by step, and how to verify by hand: [docs/quickstart.md](docs/quickstart.md). Homebrew, upgrades and rollback: [docs/upgrade.md](docs/upgrade.md). How releases are cut: [docs/release.md](docs/release.md).
 
 ## Build from source (macOS or Linux)
 

@@ -116,6 +116,68 @@ func TestSetFeedFillsMissingSection(t *testing.T) {
 	}
 }
 
+// After a setup there is nothing to put right; each thing that goes wrong is named.
+func TestSetupDiffs(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".aiaiowe")
+	cfg, settings := filepath.Join(dir, "sensor.json"), filepath.Join(home, ".claude", "settings.json")
+	diffs := func(code, feed string) string {
+		return strings.Join(setupDiffs("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, code, "https://m.example", feed), "\n")
+	}
+	if got := diffs("", "on"); !strings.Contains(got, "settings are missing") {
+		t.Fatal(got)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(server.VersionHeader, version)
+	}))
+	defer srv.Close()
+	if err := cmdInit([]string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Listen = strings.TrimPrefix(srv.URL, "http://")
+	if err := saveConfig(cfg, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := setFeed(cfg, "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdUserSettings([]string{"-config", cfg, "-settings", settings}); err != nil {
+		t.Fatal(err)
+	}
+	unit, body, err := renderService("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := diffs("", "on"); !strings.Contains(got, "service") || strings.Contains(got, "\n") {
+		t.Errorf("no service file: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Dir(unit), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unit, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []struct{ code, feed, want string }{{"", "on", ""}, {"", "", ""}, {"", "off", "stop downloading"}, {"X", "on", "usage figures to https://m.example"}} {
+		if got := diffs(s.code, s.feed); s.want == "" && got != "" || !strings.Contains(got, s.want) || strings.Contains(got, "\n") {
+			t.Errorf("%+v: got %q", s, got)
+		}
+	}
+	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := diffs("", "on"); !strings.Contains(got, "token") {
+		t.Errorf("no token: %q", got)
+	}
+	srv.Close()
+	if got := diffs("", "on"); !strings.Contains(got, "not running") {
+		t.Errorf("sensor down: %q", got)
+	}
+}
+
 func TestRenderServiceDarwin(t *testing.T) {
 	path, body, err := renderService("darwin", "/Users/you", "/usr/local/bin/aiaiowe-sensor", "/Users/you/.aiaiowe/sensor.json", "/Users/you/.aiaiowe")
 	if err != nil {

@@ -9,6 +9,8 @@ Threats: T56, T57, T67 to T69 in [threat-model.md](threat-model.md).
 | :- | :- | :- |
 | Upgrade | `brew upgrade aiaiowe-sensor && aiaiowe-install` | download and read the new `install.sh`, then `sh install.sh` |
 | Go back | `aiaiowe-install -rollback` | `sh install.sh -rollback` |
+| Repair | `aiaiowe-install`, or `aiaiowe-install -repair` to put every file back | `sh install.sh`, `sh install.sh -repair` |
+| Remove | `aiaiowe-uninstall`, then `brew uninstall aiaiowe-sensor` | `sh /usr/local/libexec/aiaiowe/uninstall.sh` |
 | See the live version | `/usr/local/bin/aiaiowe-sensor version` | the same |
 
 If you installed with `install.sh` and want Homebrew from now on, run `brew
@@ -27,16 +29,28 @@ checks the hardware root signature and puts the sensor in root-owned
 `/usr/local`. `brew upgrade`, `brew cleanup` and `brew uninstall` therefore
 never touch the running sensor and cannot leave Claude Code without one.
 
+`brew uninstall` cannot run or say anything of ours. It does list files left in
+Homebrew's `etc` folder, so `aiaiowe-install` keeps a note there named
+`THE-SENSOR-IS-STILL-RUNNING.txt`, and `aiaiowe-uninstall` takes it away. Once
+Homebrew's copy is gone, `aiaiowe-sensor check` says so, and
+`sh /usr/local/libexec/aiaiowe/uninstall.sh` still removes the sensor.
+`brew uninstall` also ends Homebrew's trust in the formula, so to install again
+use the full name, `aiaiowe/tap/aiaiowe-sensor`.
+
 ## What it changes on your machine
 
-The installer shows this list before it starts, with the reasons, and asks.
-`-dry-run` shows it and stops.
+The installer shows a short list before it starts, and asks. `w` shows every
+file below with the reason. `-dry-run` shows that and stops. If the same version
+already runs and every file is as it should be, it says so, changes nothing and
+needs no password. If something is wrong, it lists that and offers to put it
+right.
 
 | Where | What | Who can change it |
 | :- | :- | :- |
 | `/usr/local/bin/aiaiowe-sensor` | The sensor | root |
 | `/usr/local/bin/aiaiowe-policy-helper` | Only with `-policy-helper` | root |
-| `/usr/local/libexec/aiaiowe/` | The launcher, and the version before the last upgrade | root |
+| `/usr/local/libexec/aiaiowe/` | The launcher, the uninstaller, and the version before the last upgrade | root |
+| Homebrew only: `$(brew --prefix)/etc/aiaiowe-sensor/` | The note for `brew uninstall` | you |
 | macOS: `~/Library/LaunchAgents/uk.aiaiowe.sensor.plist`<br>Linux: `~/.config/systemd/user/aiaiowe-sensor.service` | Starts the sensor when you log in | you |
 | `~/.aiaiowe/` | Settings, keys, evidence log | you |
 | `~/.claude/settings.json` | One added line: the token for the sensor | you |
