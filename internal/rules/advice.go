@@ -39,6 +39,8 @@ var Advice = map[string]string{
 }
 
 const (
+	bombReason   = "This is a fork bomb: it starts copies of itself until the machine stops. AIAIOWE policy blocks it."
+	bombAdvice   = "To write about one in a file, have the agent use its Edit or Write tool."
 	unreadReason = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
 	unreadAdvice = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."
 )

@@ -31,6 +31,8 @@ type bashFacts struct {
 	// visible is the command without message text (commit messages, search
 	// patterns, documents written by here-doc), for the text rules.
 	visible string
+	// bomb is set when a fork bomb is the only reason for BashDestructive.
+	bomb bool
 }
 
 // add records a match caused by the command being judged.
@@ -38,6 +40,9 @@ func (f *bashFacts) add(id string) { f.addFound(id, KindCommand, f.now) }
 
 // addFound records a match and the exact text that caused it.
 func (f *bashFacts) addFound(id, kind, text string) {
+	if id == BashDestructive {
+		f.bomb = false // addBomb sets it again
+	}
 	if !slices.Contains(f.ids, id) {
 		f.ids = append(f.ids, id)
 	}
@@ -125,9 +130,8 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		f.unread = &shell.UnreadError{Near: imports.near}
 		f.unverified = true
 	}
-	if strings.Contains(cmd, ":(){") || strings.Contains(cmd, "(") && reForkBomb.MatchString(cmd) {
-		f.now = cmd
-		f.add(BashDestructive)
+	if b := forkBomb(cmd); b != "" && (f.unread != nil || runs || !bombIsText(cmd, cwd, cmds)) {
+		f.addBomb(b)
 	}
 	return f
 }
@@ -158,6 +162,9 @@ func (f *bashFacts) rawText(s string) {
 	}
 	if rePipeShell.MatchString(s) {
 		f.addFound(BashPipeToShell, KindCommand, lineAt(s, rePipeShell))
+	}
+	if b := forkBomb(s); b != "" {
+		f.addBomb(b)
 	}
 	f.ownCode(s)
 }
@@ -238,7 +245,6 @@ var (
 )
 
 var (
-	reForkBomb = regexp.MustCompile(`\b(\w+)\s*\(\)\s*\{\s*(\w+)\s*\|\s*(\w+)\s*&\s*\}\s*;`)
 	// Deletes in Python, Node, Ruby and Perl one-liners, with a home or root target.
 	reCodeDelete = regexp.MustCompile(`\brmtree\b|\brm_rf?\b|\bremove_tree\b|\brm(?:dir)?(?:Sync)?\(|\bFileUtils\.rm|\brimraf\b`)
 	reCodeHome   = regexp.MustCompile(`expanduser|\bPath\.home\(|homedir\(|Dir\.home|\bENV\W+HOME\b|\benviron\W+HOME\b|env\.HOME\b|['"](?:/|~/?|/Users/[^/'"]+/?|/home/[^/'"]+/?|/sessions/[^/'"]+(?:/mnt(?:/[^/'"]+)?)?/?)['"]`)

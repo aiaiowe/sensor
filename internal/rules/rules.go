@@ -459,6 +459,10 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			e.hit(st, r, id)
 			r.found(id, facts.found[id]...)
 		}
+		if facts.bomb {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == BashDestructive })
+			r.Hits[i].Reason, r.Hits[i].Advice = bombReason, bombAdvice
+		}
 		if facts.unread != nil {
 			e.unread(st, r, facts.unread.Near, unreadReason, unreadAdvice)
 		}
