@@ -65,9 +65,13 @@ func swap(t *testing.T, a, b help.Dir, aName, bName string) {
 		words := k.Card().Words()
 		card := filepath.Join(t.TempDir(), "card")
 		os.WriteFile(card, []byte(k.Card().Armor()), 0o600)
-		p, out := typing("new england clam chowder") // never on a card: see the words test
-		if err := contact(p, d, []string{"add", name, card}); err == nil {
-			t.Fatal("added on the wrong words")
+		p, _ := typing("New England Clam Chowder")
+		if err := contact(p, d, []string{"add", name, card}); err == nil || !strings.Contains(err.Error(), "example") {
+			t.Fatal("added on the example", err)
+		}
+		p, out := typing("statue devotee spinal founder")
+		if err := contact(p, d, []string{"add", name, card}); err == nil || !strings.Contains(err.Error(), "do not match") {
+			t.Fatal("added on the wrong words", err)
 		}
 		if strings.Contains(out.String(), words) {
 			t.Error("the words were given away before the call")

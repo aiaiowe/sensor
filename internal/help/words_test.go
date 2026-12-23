@@ -12,7 +12,7 @@ import (
 
 // canary is wrong for every card there is: only "chowder" is on the word
 // list. If it is ever accepted, the check is not checking.
-const canary = "new england clam chowder"
+const canary = ExampleWords
 
 // The published vectors of RFC 7914, section 12, that have p = 1.
 func TestScryptVectors(t *testing.T) {

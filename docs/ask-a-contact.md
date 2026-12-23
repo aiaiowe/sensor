@@ -16,9 +16,9 @@ An answer is an opinion. The call stays blocked, and nothing on either machine c
 
 1. Both of you run `aiaiowe-sensor contact card > my.card` and send the card to each other.
 2. Both run `aiaiowe-sensor contact add NAME CARDFILE`.
-3. On a call, or in person, each reads out the four words printed under their own card, and the other types them in.
+3. On a call, or in person, each reads out the four words printed under their own card, such as "new england clam chowder", and the other types them in.
 
-The command does not show the words it expects, so it cannot be waved through without the call. `contact list` shows your contacts. `contact remove NAME` forgets one, and takes away nobody's access to anything.
+The command does not show the words it expects, so it cannot be waved through without the call. The example is refused for every card: "clam" is not on the word list, so no card can have it. `contact list` shows your contacts. `contact remove NAME` forgets one, and takes away nobody's access to anything.
 
 If a contact gets a new machine they have a new key. It is never accepted as an update: remove the old contact, find out why it changed, and add the new card.
 

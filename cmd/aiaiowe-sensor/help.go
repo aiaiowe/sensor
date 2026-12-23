@@ -182,10 +182,13 @@ func addContact(p *person, dir help.Dir, name, path string) error {
 	if err := dir.CheckNew(name, card); err != nil {
 		return err
 	}
-	p.say("Call %s, on a number you already had or in person. Ask them to run:\n\n  aiaiowe-sensor contact card\n\nand to read out the four words at the end.\n", name)
+	p.say("Call %s, on a number you already had or in person. Ask them to run:\n\n  aiaiowe-sensor contact card\n\nand to read out the four words at the end, such as \"%s\".\n", name, help.ExampleWords)
 	typed, err := p.question("Type the four words:")
 	if err != nil {
 		return err
+	}
+	if help.IsExample(typed) {
+		return errors.New("contact: that is the example. Type the four words your contact reads out")
 	}
 	if !card.SameWords(typed) {
 		return errors.New("contact: those words do not match this card. Try again. If they still differ, someone may have swapped the card on its way to you, so do not use it")
