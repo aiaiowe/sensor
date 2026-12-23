@@ -12,7 +12,7 @@ import (
 
 // canary is wrong for every card there is: only "chowder" is on the word
 // list. If it is ever accepted, the check is not checking.
-const canary = "new england clam chowder"
+const canary = ExampleWords
 
 // The published vectors of RFC 7914, section 12, that have p = 1.
 func TestScryptVectors(t *testing.T) {
@@ -55,22 +55,22 @@ func TestWords(t *testing.T) {
 	_, k := person(t)
 	_, k2 := person(t)
 	c := k.Card()
-	w := c.Words()
+	w := c.words(16) // cheap: TestWordsStayTheSame runs at full strength
 	if len(strings.Fields(w)) != 4 {
 		t.Fatal(w)
 	}
-	if !c.SameWords("  " + strings.ToUpper(strings.ReplaceAll(w, " ", "-")) + ".") {
+	if !SameWords("  "+strings.ToUpper(strings.ReplaceAll(w, " ", "-"))+".", w) {
 		t.Error("refused the right words")
 	}
 	f := strings.Fields(w)
 	for _, typed := range []string{canary, "", strings.Join(f[:3], " "), w + " " + f[0], f[1] + " " + f[0] + " " + f[2] + " " + f[3] + " x"} {
-		if c.SameWords(typed) {
+		if SameWords(typed, w) {
 			t.Errorf("accepted %q for %q", typed, w)
 		}
 	}
 	// Either half of the card changes the words.
 	for _, mixed := range []Card{{c.Sign, k2.Card().Seal}, {k2.Card().Sign, c.Seal}} {
-		if mixed.words(16) == c.words(16) {
+		if mixed.words(16) == w {
 			t.Error("a mixed card has the same words")
 		}
 	}

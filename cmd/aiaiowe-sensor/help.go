@@ -127,7 +127,7 @@ func cmdContact(args []string) error {
 			return err
 		}
 		fmt.Print(k.Card().Armor())
-		fmt.Fprintf(os.Stderr, "\nSend that card to your contact. Then, on a call, read them these four words:\n\n  %s\n\n", k.Card().Words())
+		fmt.Fprintf(os.Stderr, "\nSend that card to your contact. Then, on a call, read them these four words:\n\n  %s\n\n", cardWords(k.Card()))
 		return nil
 	}
 	p, done, err := openPerson()
@@ -168,6 +168,9 @@ func contact(p *person, dir help.Dir, args []string) error {
 	return errors.New(contactUsage)
 }
 
+// cardWords takes about a second and 256 MB on purpose. Tests replace it.
+var cardWords = help.Card.Words
+
 // addContact has the person type the words the contact reads out. Showing
 // them first would invite a yes from someone who never made the call.
 func addContact(p *person, dir help.Dir, name, path string) error {
@@ -182,12 +185,15 @@ func addContact(p *person, dir help.Dir, name, path string) error {
 	if err := dir.CheckNew(name, card); err != nil {
 		return err
 	}
-	p.say("Call %s, on a number you already had or in person. Ask them to run:\n\n  aiaiowe-sensor contact card\n\nand to read out the four words at the end.\n", name)
+	p.say("Call %s, on a number you already had or in person. Ask them to run:\n\n  aiaiowe-sensor contact card\n\nand to read out the four words at the end, such as \"%s\".\n", name, help.ExampleWords)
 	typed, err := p.question("Type the four words:")
 	if err != nil {
 		return err
 	}
-	if !card.SameWords(typed) {
+	if help.IsExample(typed) {
+		return errors.New("contact: that is the example. Type the four words your contact reads out")
+	}
+	if !help.SameWords(typed, cardWords(card)) {
 		return errors.New("contact: those words do not match this card. Try again. If they still differ, someone may have swapped the card on its way to you, so do not use it")
 	}
 	if err := dir.Add(name, card); err != nil {
