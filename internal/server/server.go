@@ -73,11 +73,15 @@ type evidenceBody struct {
 	// KnownHosts passed because a person approved them earlier.
 	KnownHosts []string `json:"known_hosts,omitempty"`
 	// Approval is a person's Yes to new hosts (kind "host_approval").
-	Approval  *approval    `json:"approval,omitempty"`
-	LatencyUS int64        `json:"latency_us"`
-	Actor     string       `json:"actor,omitempty"`
-	Run       string       `json:"run,omitempty"`
-	Gap       *gapEvidence `json:"gap,omitempty"`
+	Approval  *approval `json:"approval,omitempty"`
+	LatencyUS int64     `json:"latency_us"`
+	Actor     string    `json:"actor,omitempty"`
+	Run       string    `json:"run,omitempty"`
+	// Entrypoint is how Claude Code was started, in its own words. Cowork
+	// marks a Cowork task of the desktop app on this computer.
+	Entrypoint string       `json:"entrypoint,omitempty"`
+	Cowork     bool         `json:"cowork,omitempty"`
+	Gap        *gapEvidence `json:"gap,omitempty"`
 	// Endpoint is an Anthropic endpoint finding (kind "endpoint").
 	Endpoint *endpoint.Finding `json:"endpoint,omitempty"`
 	// Tlog is a transparency-log finding (kind "tlog").
@@ -241,7 +245,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
 			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, LatencyUS: latency.Microseconds(), Actor: s.actor,
-			Run: runID(r.Header.Get(policy.RunHeader)),
+			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {
 			s.evidenceErrs.Add(1)

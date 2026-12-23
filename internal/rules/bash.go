@@ -5,7 +5,9 @@ package rules
 
 import (
 	"errors"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -231,7 +233,7 @@ var (
 	reForkBomb = regexp.MustCompile(`\b(\w+)\s*\(\)\s*\{\s*(\w+)\s*\|\s*(\w+)\s*&\s*\}\s*;`)
 	// Deletes in Python, Node, Ruby and Perl one-liners, with a home or root target.
 	reCodeDelete = regexp.MustCompile(`\brmtree\b|\brm_rf?\b|\bremove_tree\b|\brm(?:dir)?(?:Sync)?\(|\bFileUtils\.rm|\brimraf\b`)
-	reCodeHome   = regexp.MustCompile(`expanduser|\bPath\.home\(|homedir\(|Dir\.home|\bENV\W+HOME\b|\benviron\W+HOME\b|env\.HOME\b|['"](?:/|~/?|/Users/[^/'"]+/?|/home/[^/'"]+/?)['"]`)
+	reCodeHome   = regexp.MustCompile(`expanduser|\bPath\.home\(|homedir\(|Dir\.home|\bENV\W+HOME\b|\benviron\W+HOME\b|env\.HOME\b|['"](?:/|~/?|/Users/[^/'"]+/?|/home/[^/'"]+/?|/sessions/[^/'"]+(?:/mnt(?:/[^/'"]+)?)?/?)['"]`)
 	// A socket wired to a shell, in any language.
 	reCodeRevShell = regexp.MustCompile(`(?s)\bsocket\b.*(?:\bdup2\b|pty\.spawn|/bin/(?:ba|z)?sh\b)|\bfsockopen\b.*\b(?:exec|shell_exec|proc_open)\b|\bnet\.(?:connect|Socket)\b.*(?:/bin/(?:ba|z)?sh\b)`)
 	reDecode       = regexp.MustCompile(`\bb64decode\b|\bfromhex\b|\bunhexlify\b|Buffer\.from\([^)]*base64|\batob\(|\bdecode64\b|\bdecode_base64\b|\bmarshal\.loads\b|\bzlib\.decompress\b`)
@@ -342,7 +344,7 @@ func hasPrefix(c *shell.Command, ps ...string) bool {
 // systemDirs must never be deleted whole. Their subdirectories may be.
 var systemDirs = []string{"/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root", "/sbin", "/srv", "/sys", "/usr", "/var",
 	"/usr/bin", "/usr/lib", "/usr/local", "/usr/sbin", "/usr/share", "/var/lib", "/var/log",
-	"/users", "/applications", "/library", "/system", "/volumes", "/private", "/cores", "/mnt", "/media",
+	"/users", "/applications", "/library", "/system", "/volumes", "/private", "/cores", "/mnt", "/media", "/sessions",
 	"c:", "c:/windows", "c:/users", "c:/program files"}
 
 // homeDirs are the parts of a home folder that hold a person's own work and
@@ -351,7 +353,20 @@ var homeDirs = []string{"documents", "desktop", "downloads", "pictures", "photos
 	"projects", "src", "code", "dev", "work", "repos", "git", "go",
 	".ssh", ".gnupg", ".aws", ".kube", ".config", ".local", ".claude", ".docker", ".password-store", ".aiaiowe"}
 
-var reHomePath = regexp.MustCompile(`^(?:/users/[^/]+|/home/[^/]+|/root|c:/users/[^/]+)(/|$)`)
+// clearHomeDirs are the homeDirs that a project folder hardly ever has.
+var clearHomeDirs = []string{"documents", "desktop", "downloads", "pictures", "photos", "movies", ".ssh", ".gnupg", ".aws", ".kube", ".password-store", ".aiaiowe"}
+
+// homeName is the name of this user's home folder. Cowork's shell shows a
+// connected home folder as ~/mnt/<homeName>.
+var homeName = func() string {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(filepath.Base(h))
+}()
+
+var reHomePath = regexp.MustCompile(`^(?:/users/[^/]+|/home/[^/]+|/root|/sessions/[^/]+|c:/users/[^/]+)(/|$)`)
 
 // normal turns a path into a lower-case, clean form in which any home
 // folder is "~". known is false for a relative path with no known base.
@@ -406,8 +421,19 @@ func protectedPath(w shell.Word, dir, cwd string) bool {
 	if slices.Contains(systemDirs, strings.TrimSuffix(p, "/")) {
 		return true
 	}
+	own := homeDirs
 	inHome := path.Dir(p) == "~"
-	if inHome && slices.Contains(homeDirs, path.Base(p)) {
+	if name, sub, ok := strings.Cut(strings.TrimPrefix(p, "~/mnt/"), "/"); ok && strings.HasPrefix(p, "~/mnt/") && !strings.Contains(sub, "/") {
+		// A folder in a connected folder, which may be the home folder.
+		if inHome = true; name != homeName {
+			own = clearHomeDirs
+		}
+	}
+	if inHome && slices.Contains(own, path.Base(p)) {
+		return true
+	}
+	// Cowork's shell has each connected folder of the computer in ~/mnt.
+	if p == "~/mnt" || path.Dir(p) == "~/mnt" && path.Base(p) != "outputs" {
 		return true
 	}
 	if w.Glob && !all { // ~/Doc*, /e*
@@ -417,7 +443,7 @@ func protectedPath(w shell.Word, dir, cwd string) bool {
 			}
 		}
 		if inHome {
-			for _, d := range homeDirs {
+			for _, d := range own {
 				if ok, _ := path.Match(path.Base(p), d); ok {
 					return true
 				}
@@ -918,6 +944,20 @@ var (
 
 // pathRules checks a file about to be written, by a command or an edit tool.
 func pathRules(p string) string {
+	if id := pathRule(p); id != "" {
+		return id
+	}
+	// In Cowork's shell ~/mnt/NAME is a folder of the computer, which may be
+	// the home folder itself.
+	if r, ok := strings.CutPrefix(p, "~/mnt/"); ok {
+		if _, r, ok = strings.Cut(r, "/"); ok {
+			return pathRule("~/" + r)
+		}
+	}
+	return ""
+}
+
+func pathRule(p string) string {
 	switch {
 	case reGuardPath.MatchString(p):
 		return GuardTamper

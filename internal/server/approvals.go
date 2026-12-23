@@ -118,6 +118,15 @@ func personAt(term string) (string, bool) {
 	return e, e != "" && !strings.HasPrefix(e, "$") && !strings.HasPrefix(e, "sdk")
 }
 
+// entrypoint is the first part of a notice.Header value, or "" if unset.
+func entrypoint(term string) string {
+	e, _, _ := strings.Cut(term, ";")
+	if strings.HasPrefix(e, "$") {
+		return ""
+	}
+	return notice.Printable(e, 40)
+}
+
 // handleAnswer follows a first-contact question to its answer. It never
 // decides anything: it answers with an empty object or a notice.
 func (s *Server) handleAnswer(events ...string) http.HandlerFunc {

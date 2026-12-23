@@ -29,6 +29,16 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 
 The same path rules apply to the `Write` and `Edit` tools, and the command rules to `PowerShell` and `Monitor` as well as `Bash`.
 
+### Cowork in the Claude desktop app
+
+A Cowork task that runs on the computer reads the same managed settings, but [runs commands through its own tools](https://code.claude.com/docs/en/permissions#mcp): `mcp__workspace__bash` and `mcp__workspace__web_fetch`. They are judged as `Bash` and `WebFetch`, whether or not an MCP server named `workspace` is approved. A call whose command or address the sensor cannot find asks, and the server then needs approval too. Deleting a whole connected folder, which that shell sees as `~/mnt/NAME`, is denied, and so is deleting the main folders of a connected home folder.
+
+* `workspace` needs no approval in a Cowork task, which is recognised by where the desktop app keeps its transcript. Anywhere else it is the label of an ordinary MCP server and needs approval like any other, on top of these rules.
+* An organisation policy cannot name Cowork's shell as an MCP server, because it has no URL or command, and the policy's default for unlisted servers does not stop it. To turn that shell off, put a deny rule for the whole `Bash` tool in Claude Code's [managed permissions](https://code.claude.com/docs/en/permissions#mcp). It also turns off `Bash` everywhere else on the computer.
+* A Yes to a new host in Cowork counts once. It is not remembered, because nothing yet shows that a person gave it.
+* Local evidence records `cowork` and `entrypoint` (how Claude Code was started) with each call. Neither leaves the machine.
+* Tasks that run in Anthropic's cloud, which includes new Cowork tasks on Pro, Max and Ultra, do not read this computer's settings. The sensor does not see them.
+
 ## How a command is read
 
 `internal/shell` splits a command line the way a shell would, without running it. It removes quotes and backslashes, follows variables set on the same line, and looks inside `$(...)`, here-documents, `sh -c`, `eval`, `ssh host '...'`, `find -exec`, `xargs`, `trap`, aliases, `watch`, `tmux`, the commands in SSH options such as `ProxyCommand`, text piped to a shell (also from or into a group, or through `read`), and fixed commands that Python, Node, awk and similar code starts. It knows the words that zsh allows in front of a command, such as `noglob`. It also reads the hosts of a `curl`, `wget`, `ssh` or `nc` that a program such as `docker exec` or `kubectl exec` starts. Commit messages, search patterns and documents written by here-document are not treated as commands, so `git commit -m 'explain rm -rf ~'` passes. Nor is shell text inside a Python or Node script, as long as the script has no way to start a process and nothing else on the line runs a script: rewriting a file that contains `rm -rf` passes, `os.system('rm -rf ~')` does not. If the sensor cannot be sure, the text counts. A line that is too large, too deeply nested or not complete shell always asks, under `aiw.bash.obfuscated_exec`, and is never remembered: a shell runs every complete line before the one it cannot read. The part that could be read is judged as usual, so a deny stays a deny.

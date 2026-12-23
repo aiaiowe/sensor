@@ -337,7 +337,7 @@ var (
 		`|(?:^|[\s"'=/@<>:(,])(?:id_rsa|id_ed25519|id_ecdsa)(?:_sk)?(?:\.pub)?\b` +
 		`|(?:^|[\s"'=/@<>:(,])\.env(?:\.[\w-]+)?(?:$|[\s"';|&<>),:])` +
 		`|\.(?:pem|p12|pfx|key|kdbx|keychain-db)(?:$|[\s"';|&<>),])` +
-		`|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/\.npmrc\b` +
+		`|(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/sessions/[^/\s]+|/root)(?:/mnt/[^/\s]+)?/\.npmrc\b` +
 		`|/etc/(?:shadow|gshadow|master\.passwd|sudoers)\b|/proc/(?:self|\d+|\*)/(?:environ|mem)\b` +
 		`|(?:Google/Chrome|Chromium|BraveSoftware|google-chrome|Firefox|\.mozilla)\b[^"']*(?:Login Data|Cookies|logins\.json|key4\.db|cookies\.sqlite)`)
 	// SSH files with no secret in them: the client config and public keys.
@@ -397,6 +397,9 @@ var writeTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true,
 // Evaluate runs every applicable rule against one hook input.
 func (e *Engine) Evaluate(in *hook.Input) Result {
 	var r Result
+	// Cowork's shell and web tools are judged as Bash and WebFetch.
+	raw := in
+	in = raw.AsBuiltin()
 	st := e.st.Load()
 	switch in.HookEventName {
 	case hook.EventUserPromptSubmit:
@@ -409,6 +412,18 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		}
 	case hook.EventPreToolUse:
 		e.evalTool(st, in, &r)
+		if in != raw {
+			readable := in.Readable()
+			if !readable {
+				e.unread(st, &r, raw.ToolName, "This Cowork call does not hold its command or address where AIAIOWE looks for it, so no rule could check it.", "Say no unless you know what it does. Then report it to AIAIOWE: Cowork may have changed.")
+			}
+			// Outside Cowork, "workspace" is just the label of some MCP
+			// server, so that server needs approval as well. So does a call
+			// that no rule could read.
+			if !readable || !raw.Cowork() {
+				e.checkMCP(st, raw, &r)
+			}
+		}
 		if e.spoof.Load() && networkTool(in.ToolName) {
 			e.hit(st, &r, EndpointSpoofActive)
 		}
@@ -422,7 +437,9 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		}
 	}
 	sort.Strings(r.DestHosts)
-	r.Remember = e.canRemember(&r)
+	// Nothing shows yet that a person, and not a program, answers Cowork's
+	// questions, so a Yes there counts once.
+	r.Remember = in == raw && e.canRemember(&r)
 	return r
 }
 
@@ -443,7 +460,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			r.found(id, facts.found[id]...)
 		}
 		if facts.unread != nil {
-			e.unread(st, r, facts.unread.Near)
+			e.unread(st, r, facts.unread.Near, unreadReason, unreadAdvice)
 		}
 		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
@@ -453,12 +470,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	case in.ToolName == "WebSearch":
 		// No destination host; recorded for volume and cost only.
 	case strings.HasPrefix(in.ToolName, "mcp__"):
-		if st.pol != nil && st.pol.MCPActive() {
-			e.checkPolicyMCP(st, in, r)
-		} else if !st.mcpApproved(mcpServer(in.ToolName)) {
-			e.hit(st, r, MCPUnapproved)
-			r.found(MCPUnapproved, Trigger{KindServer, mcpServer(in.ToolName)})
-		}
+		e.checkMCP(st, in, r)
 	case fileTools[in.ToolName]:
 		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
 			// A change to the SSH config is judged by pathRules below.
@@ -489,6 +501,16 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	}
 }
 
+// checkMCP judges the server of an MCP tool call.
+func (e *Engine) checkMCP(st *engineState, in *hook.Input, r *Result) {
+	if st.pol != nil && st.pol.MCPActive() {
+		e.checkPolicyMCP(st, in, r)
+	} else if !st.mcpApproved(mcpServer(in.ToolName)) {
+		e.hit(st, r, MCPUnapproved)
+		r.found(MCPUnapproved, Trigger{KindServer, mcpServer(in.ToolName)})
+	}
+}
+
 func (e *Engine) hit(st *engineState, r *Result, id string) {
 	for _, h := range r.Hits {
 		if h.RuleID == id {
@@ -499,16 +521,16 @@ func (e *Engine) hit(st *engineState, r *Result, id string) {
 	r.Hits = append(r.Hits, Hit{RuleID: id, Action: st.action(id), Severity: d.Severity, Reason: d.Reason})
 }
 
-// unread records a command line that could not be read to its end. It uses
+// unread records a call that could not be read, or not to its end. It uses
 // the rule for hidden code, which a person may be able to judge here, so it
 // asks and does not deny.
-func (e *Engine) unread(st *engineState, r *Result, near string) {
+func (e *Engine) unread(st *engineState, r *Result, near, reason, advice string) {
 	for _, h := range r.Hits {
 		if h.RuleID == BashObfuscated {
 			return
 		}
 	}
-	r.Hits = append(r.Hits, Hit{RuleID: BashObfuscated, Action: min(ActionAsk, st.action(BashObfuscated)), Severity: 60, Reason: unreadReason, Advice: unreadAdvice})
+	r.Hits = append(r.Hits, Hit{RuleID: BashObfuscated, Action: min(ActionAsk, st.action(BashObfuscated)), Severity: 60, Reason: reason, Advice: advice})
 	r.found(BashObfuscated, Trigger{KindCommand, near})
 }
 

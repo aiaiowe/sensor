@@ -9,7 +9,10 @@
 // body means "no opinion": the normal Claude Code permission flow applies.
 package hook
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Event names the sensor handles.
 const (
@@ -39,6 +42,44 @@ type Input struct {
 	ToolInput      json.RawMessage `json:"tool_input,omitempty"`
 	ToolUseID      string          `json:"tool_use_id,omitempty"`
 	Prompt         string          `json:"prompt,omitempty"`
+}
+
+// coworkTools are the tools Cowork, in the Claude desktop app, provides in
+// place of Claude Code's own
+// (https://code.claude.com/docs/en/permissions#mcp).
+var coworkTools = map[string]string{
+	"mcp__workspace__bash":      "Bash",
+	"mcp__workspace__web_fetch": "WebFetch",
+}
+
+// AsBuiltin returns the call under the name of the Claude Code tool that does
+// the same work, or in itself. Only the name changes. The name alone does not
+// prove that the call is Cowork's: anyone can call an MCP server "workspace".
+func (in *Input) AsBuiltin() *Input {
+	name, ok := coworkTools[in.ToolName]
+	if !ok {
+		return in
+	}
+	c := *in
+	c.ToolName = name
+	return &c
+}
+
+// Readable reports whether a Bash or WebFetch call holds the text that the
+// rules read. A Cowork call that keeps it in another field must not pass as
+// harmless.
+func (in *Input) Readable() bool {
+	key := map[string]string{"Bash": "command", "WebFetch": "url"}[in.ToolName]
+	var m map[string]any
+	_ = json.Unmarshal(in.ToolInput, &m)
+	v, _ := m[key].(string)
+	return strings.TrimSpace(v) != ""
+}
+
+// Cowork reports whether the session is a Cowork task on this computer. The
+// desktop app keeps the transcripts of those under local-agent-mode-sessions.
+func (in *Input) Cowork() bool {
+	return strings.Contains(strings.ReplaceAll(in.TranscriptPath, `\`, "/"), "/local-agent-mode-sessions/")
 }
 
 // PreToolUseOutput is returned to deny or escalate a tool call.

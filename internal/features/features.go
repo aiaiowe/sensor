@@ -185,7 +185,7 @@ func (x *Extractor) FromHook(in *hook.Input, res rules.Result, decision string, 
 	default:
 		ev.Kind = KindToolCall
 		ev.InputSizeBucket = sizeBucket(len(in.ToolInput))
-		name, class := classify(in.ToolName)
+		name, class := classify(in.AsBuiltin().ToolName)
 		ev.ToolName, ev.ToolClass = name, class
 		if name == "mcp" {
 			ev.MCPServerHMAC = x.HMAC("mcp", mcpServer(in.ToolName))
