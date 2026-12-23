@@ -97,7 +97,8 @@ func NewReport(b Block, l Local, version, goos string, now time.Time) *Report {
 			r.Hosts = append(r.Hosts, h)
 		}
 	}
-	for _, p := range intel.PackagesInCommand(b.inputText("command")) {
+	cmd := b.inputText("command")
+	for _, p := range append(intel.PackagesInCommand(cmd), intel.ExtensionsInCommand(cmd)...) {
 		s := p.Ecosystem + ":" + p.Name
 		if p.Version != "" {
 			s += "@" + p.Version

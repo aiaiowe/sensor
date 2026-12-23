@@ -95,15 +95,16 @@ type Match struct {
 	Host      string   `json:"host,omitempty"`    // dest: host and its subdomains
 	IPCIDR    string   `json:"ip_cidr,omitempty"` // dest
 	Ecosystem string   `json:"ecosystem,omitempty"`
-	Name      string   `json:"name,omitempty"`     // package
-	Versions  []string `json:"versions,omitempty"` // package; empty means all
+	Name      string   `json:"name,omitempty"`     // package, or an extension's publisher.name
+	Versions  []string `json:"versions,omitempty"` // package, extension; empty means all
 	SHA256    string   `json:"sha256,omitempty"`   // hashed form, or a content hash
 }
 
-// Indicator types. Only dest and package are matched by this sensor version.
+// Indicator types. This sensor version matches dest, package and extension.
 const (
 	TypeDest        = "dest"
 	TypePackage     = "package"
+	TypeExtension   = "extension"
 	TypeMCPServer   = "mcp_server"
 	TypeAgentConfig = "agent_config"
 	TypeInjection   = "injection"
@@ -111,7 +112,7 @@ const (
 	TypeUsage       = "usage"
 )
 
-var knownTypes = map[string]bool{TypeDest: true, TypePackage: true, TypeMCPServer: true,
+var knownTypes = map[string]bool{TypeDest: true, TypePackage: true, TypeExtension: true, TypeMCPServer: true,
 	TypeAgentConfig: true, TypeInjection: true, TypeSequence: true, TypeUsage: true}
 
 // Ecosystems whose install commands the sensor recognises.
@@ -225,6 +226,11 @@ func (in *Indicator) validate(haveSalt bool) error {
 	case TypePackage:
 		if !Ecosystems[m.Ecosystem] || m.Name == "" || m.Name != NormalizePackage(m.Ecosystem, m.Name) {
 			return errors.New("package needs a known ecosystem and a normalised name")
+		}
+	case TypeExtension:
+		// A marketplace this version does not know is kept and counted.
+		if m.Ecosystem == "" || !reExtension.MatchString(m.Name) {
+			return errors.New("extension needs a marketplace and a lower-case publisher.name")
 		}
 	default:
 		if m.SHA256 != "" && !reHex.MatchString(m.SHA256) {

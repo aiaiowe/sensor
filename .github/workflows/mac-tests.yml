@@ -1,0 +1,54 @@
+# Every test that needs a real Mac, in one job, because GitHub is short of
+# Macs and each job has to wait for its own. Called by mac.yml.
+name: mac-tests
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # A failed step does not stop the later ones: one wait for a Mac should
+      # show everything that is wrong.
+      - name: vet and test on darwin
+        run: make test
+      # install.sh end to end (docs/upgrade.md). Leaves nothing installed.
+      - name: install, upgrade and rollback
+        id: upgrade
+        if: ${{ !cancelled() }}
+        run: sh release/upgrade_e2e.sh
+        env:
+          AIAIOWE_E2E: throwaway
+      - name: clear a half-finished install
+        if: ${{ !cancelled() && steps.upgrade.outcome == 'failure' }}
+        run: if [ -e /usr/local/bin/aiaiowe-sensor ]; then sh release/uninstall.sh -purge -yes; fi
+      # The Homebrew route, from a SHA-256 tap.
+      - name: Homebrew
+        if: ${{ !cancelled() }}
+        run: sh release/homebrew_e2e.sh
+        env:
+          AIAIOWE_E2E: throwaway
+      # Unit tests always run; the live Endpoint Security test needs Full Disk
+      # Access for the runner, which GitHub's images may not grant: then it is
+      # reported as skipped (exit 77), and the live test runs on customer zero
+      # instead (docs/macos.md). Last, because it builds as root.
+      - name: live eslogger test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          rc=0
+          sudo env PATH="$PATH" GOTOOLCHAIN=local deploy/macos/e2e.sh || rc=$?
+          if [ "$rc" -eq 77 ]; then
+            echo "::warning title=eslogger not permitted::the runner has no Full Disk Access; live macOS test skipped"
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi

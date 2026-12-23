@@ -24,7 +24,7 @@ var Advice = map[string]string{
 	SecretCommand:         "Say no unless you asked for this. Run it yourself if you need the value.",
 	MCPUnapproved:         "If you trust this server, add its name to mcp_approved in the sensor config.",
 	IntelDest:             "Say no unless you are sure: this host is on a list of known-bad destinations.",
-	IntelPackage:          "Check the package name for a typo. This name is on a list of malicious packages.",
+	IntelPackage:          "Check the name for a typo. This package or extension is on a list of malicious ones.",
 	EndpointRedirect:      "Say no unless you run this gateway: whoever runs it could read every prompt.",
 	EndpointSpoofActive:   "Do not send prompts. Run aiaiowe-sensor endpoints to see what changed, and try another network.",
 	HostPersistence:       "Read the exact line being added. Say no if you did not ask for this.",
