@@ -42,7 +42,11 @@ func (f *bashFacts) addFound(id, kind, text string) {
 	if f.found == nil {
 		f.found = map[string][]Trigger{}
 	}
-	if t := (Trigger{kind, text}); !slices.Contains(f.found[id], t) {
+	t := Trigger{kind, text}
+	// A command inside one already shown adds nothing for the eye.
+	if !slices.ContainsFunc(f.found[id], func(x Trigger) bool {
+		return x == t || x.Kind == kind && kind == KindCommand && strings.Contains(x.Text, text)
+	}) {
 		f.found[id] = append(f.found[id], t)
 	}
 }
@@ -1222,7 +1226,9 @@ var reMetadata = regexp.MustCompile(`\b169\.254\.169\.254\b|\bmetadata\.google\.
 
 // ---- uploads ----
 
-func isNetcat(n string) bool { return n == "nc" || n == "ncat" || n == "netcat" || n == "telnet" }
+func isNetcat(n string) bool {
+	return n == "nc" || n == "ncat" || n == "netcat" || n == "telnet" || strings.HasPrefix(n, "nc.")
+}
 
 // sendsInput reports whether c sends its standard input over the network.
 func sendsInput(c *shell.Command) bool {
@@ -1416,7 +1422,13 @@ func (j *judge) visibleWords() []string {
 
 // commandHosts lists the network hosts a command names.
 func commandHosts(c *shell.Command, words []string) []string {
-	out := textHosts(strings.Join(words, " "))
+	n := c.Name()
+	text := strings.Join(words, " ")
+	if len(words) > 0 && slices.Contains([]string{"ssh", "scp", "sftp", "rsync"}, n) {
+		// sshHosts knows which word is a host, so that notes.md is not one.
+		text = strings.Join(words[1:], "\n")
+	}
+	out := textHosts(text)
 	add := func(hs ...string) {
 		for _, h := range hs {
 			if h != "" && !strings.ContainsAny(h, "$/ *\x00") {
@@ -1429,21 +1441,32 @@ func commandHosts(c *shell.Command, words []string) []string {
 			out = appendUnique(out, h)
 		}
 	}
-	n := c.Name()
+	if isInterpreter(n) {
+		all(codeHosts(strings.Join(words, "\n") + "\n" + c.Input))
+	}
 	if urlTools[n] {
 		for _, w := range words {
 			all(urlWordHosts(w))
 		}
 	}
 	all(proxyHosts(words))
+	all(carriedHosts(c))
 	if n == "git" {
 		all(gitHosts(c))
 	}
 	ops := texts(operands(c))
 	switch {
-	case n == "curl" || n == "wget" || n == "wget2":
-		all(downloadHosts(n, texts(c.Args[1:])))
-	case slices.Contains([]string{"http", "https", "xh", "xhs", "aria2c", "axel", "lynx", "w3m", "links", "elinks"}, n):
+	case n == "curl" || n == "wget" || n == "wget2" || n == "curlie":
+		if n == "curlie" {
+			n = "curl"
+		}
+		args := texts(c.Args[1:])
+		if i := slices.Index(args, shell.XArgs); i >= 0 {
+			args = args[:i]
+		}
+		all(downloadHosts(n, args))
+		all(inputHosts(n, args, c.Input))
+	case slices.Contains([]string{"http", "https", "xh", "xhs", "httpie", "aria2c", "axel", "lynx", "w3m", "links", "elinks", "ftp", "lftp", "yt-dlp", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"}, n):
 		all(firstAddress(ops))
 	case n == "ssh" || n == "sftp" || n == "scp" || n == "rsync" || n == "git" && slices.ContainsFunc(ops, func(s string) bool {
 		return s == "clone" || s == "push" || s == "fetch" || s == "pull" || s == "remote" || s == "submodule" || s == "ls-remote" || s == "archive"
@@ -1459,6 +1482,16 @@ func commandHosts(c *shell.Command, words []string) []string {
 				add(m[1])
 			}
 		}
+	case n == "mosh" || n == "autossh" || n == "sshfs":
+		if n == "sshfs" {
+			for _, o := range ops {
+				if m := reRemote.FindStringSubmatch(o); m != nil {
+					add(m[1])
+				}
+			}
+			break
+		}
+		all(sshHosts("ssh", texts(c.Args[1:])))
 	case isNetcat(n):
 		all(netcatHosts(texts(c.Args[1:])))
 	case n == "socat" || n == "openssl":

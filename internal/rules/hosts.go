@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -489,6 +491,115 @@ func downloadHosts(name string, args []string) []string {
 	return out
 }
 
+var (
+	reCodeNet  = regexp.MustCompile(`\brequests\b|\burllib\.request\b|\burllib3\b|\burlopen\b|\bfrom\s+urllib\s+import\b[^;\n]*\brequest\b|\bhttpx\b|\baiohttp\b|\bhttp\.client\b|\bsocket\b|\bfetch\s*\(|\baxios\b|\brequire\(\s*['"](?:node:)?(?:https?|net|tls)['"]|\bfrom\s+['"](?:node:)?(?:https?|net|tls)['"]|\bNet::|\bopen-uri\b|\bLWP\b|\bcurl|\bwget\b|\bWebSocket\b|\bget\s*\(`)
+	reCodeHost = regexp.MustCompile(`(?:connect\w*\(\s*\(?\s*|\bHTTPS?Connection\(\s*|\bhost(?:name)?['"]?\s*[:=]\s*)['"` + "`" + `]([\w-]+(?:\.[\w-]+)+)['"` + "`" + `]`)
+	reCodeJoin = regexp.MustCompile(`['"]\s*\+\s*['"]`)
+)
+
+// codeHosts finds the hosts that code in another language contacts: only if
+// it can use the network, since code that edits a file may hold any address.
+func codeHosts(s string) []string {
+	if !reCodeNet.MatchString(s) {
+		return nil
+	}
+	s = reCodeJoin.ReplaceAllString(s, "") // "https://" + "a.example"
+	out := urlTextHosts(s)
+	for _, m := range reCodeHost.FindAllStringSubmatch(s, -1) {
+		if m[1] != "0.0.0.0" { // an address to listen on
+			out = addHosts(out, m[1])
+		}
+	}
+	return out
+}
+
+// inputHosts reads the addresses curl and wget take from standard input:
+// curl -K - and wget -i -.
+func inputHosts(name string, args []string, input string) []string {
+	if input == "" {
+		return nil
+	}
+	var out []string
+	for i, a := range args {
+		v := strings.TrimLeft(a, "-Kiconfgput=le")
+		if i+1 < len(args) && v == "" {
+			v = args[i+1]
+		}
+		if !strings.HasPrefix(a, "-") || v != "-" && v != "/dev/stdin" && a != "-K-" && a != "-i-" {
+			continue
+		}
+		for _, line := range strings.Split(input, "\n") {
+			line = strings.TrimSpace(line)
+			if name != "curl" {
+				if line != "" {
+					out = append(out, bareHosts(line)...)
+				}
+				continue
+			}
+			if m := reCurlConfig.FindStringSubmatch(line); m != nil {
+				flag := m[1]
+				if len(flag) > 1 {
+					flag = "-" + flag
+				}
+				out = append(out, downloadHosts("curl", []string{"-" + flag, strings.Trim(m[2], `"`)})...)
+			}
+		}
+		break
+	}
+	return out
+}
+
+var reCurlConfig = regexp.MustCompile(`^-{0,2}([A-Za-z][\w.-]*)\s*[=:\s]\s*(.+)$`)
+
+// carriers run the command in their arguments. Those with a pattern do so
+// after such a word. An unknown program does so after "--", or when curl or
+// wget is followed by a flag. No other later "curl" counts: it can be a
+// package, a folder or a service.
+var carriers = func() map[string]*regexp.Regexp {
+	m := map[string]*regexp.Regexp{}
+	for _, l := range []struct{ after, names string }{
+		{``, "bunx pkexec wsl wsl.exe dotenv chroot nsenter unshare bwrap firejail lima sshpass proot fakeroot aws-vault distrobox-enter"},
+		{`^(exec|x|dlx)$`, "npm pnpm yarn bun"},
+		{`^(exec|run|shell|sh|ssh|develop|start|enter|debug|--|-c|--command)$`, "docker docker-compose podman nerdctl crictl lxc incus kubectl oc k3s conda mamba micromamba nix nix-shell limactl colima multipass vagrant gcloud heroku fly flyctl railway devcontainer distrobox toolbox doppler op infisical chamber sops minikube orb apptainer singularity adb pdm hatch rye pixi mise asdf rtx"},
+	} {
+		for _, n := range strings.Fields(l.names) {
+			m[n] = regexp.MustCompile(l.after)
+		}
+	}
+	return m
+}()
+
+// notRun take words after "--" that are text or files.
+var notRun = map[string]bool{"echo": true, "printf": true, "print": true, "grep": true, "egrep": true, "fgrep": true, "rg": true, "ag": true, "ack": true, "git": true, "gh": true, "rm": true, "cp": true, "mv": true, "ln": true, "ls": true, "cat": true, "man": true, "tldr": true, "which": true, "type": true, "mkdir": true, "touch": true, "chmod": true, "chown": true, "sed": true, "awk": true, "diff": true, "head": true, "tail": true, "wc": true, "sort": true, "tar": true, "test": true, "cd": true, "set": true, "cargo": true, "go": true, "make": true, "pip": true, "brew": true, "apt": true, "apt-get": true, "apt-cache": true, "apk": true, "dnf": true, "yum": true, "pacman": true, "zypper": true, "dpkg": true, "rpm": true, "snap": true, "port": true, "pkill": true, "pgrep": true, "killall": true, "find": true, "pytest": true, "eslint": true, "prettier": true}
+
+// carriedHosts reads the hosts of a network tool that another program is told
+// to run: docker exec x curl ... A name without a dot does not count, since
+// the word may mean something else.
+func carriedHosts(c *shell.Command) []string {
+	if len(c.Args) < 3 || isTool(c.Name()) || notRun[c.Name()] {
+		return nil
+	}
+	after := carriers[c.Name()]
+	runs := after != nil && after.MatchString("")
+	for i, a := range c.Args[1 : len(c.Args)-1] {
+		prev := c.Args[i].Text
+		runs = runs || i > 0 && after != nil && after.MatchString(prev)
+		tool := path.Base(a.Text)
+		if a.Quoted || !isTool(tool) {
+			continue
+		}
+		flags := after == nil && (tool == "curl" || tool == "wget") && strings.HasPrefix(c.Args[i+2].Text, "-")
+		if !runs && !flags && (i == 0 || prev != "--") {
+			continue
+		}
+		sub := &shell.Command{Args: c.Args[i+1:]}
+		return slices.DeleteFunc(commandHosts(sub, texts(sub.Args)), func(h string) bool { return !strings.ContainsAny(h, ".:") })
+	}
+	return nil
+}
+
+func isTool(n string) bool { return n == "curl" || n == "wget" || n == "ssh" || isNetcat(n) }
+
 // firstAddress is the address given to a downloader that needs no scheme.
 func firstAddress(ops []string) []string {
 	for _, o := range ops {
@@ -624,7 +735,7 @@ func netcatHosts(args []string) []string {
 		ops = ops[:len(ops)-1] // a service name, or a late flag's value
 	}
 	for i := len(ops) - 1; i >= 0; i-- {
-		if h := ops[i]; !port(h) && !strings.ContainsAny(h, "$/ *\x00") {
+		if h := ops[i]; !port(h) && !strings.ContainsAny(h, "$/ *%\x00") { // %h: see ProxyCommand
 			return addHosts(out, h)
 		}
 	}

@@ -40,8 +40,10 @@ func (e *UnreadError) Unwrap() error { return ErrTooComplex }
 // Word is one argument with its quotes removed. $HOME becomes ~.
 type Word struct {
 	Text   string
-	Quoted bool // some part was quoted, so spaces in Text are literal
-	Glob   bool // holds an unquoted *, ? or [
+	Quoted bool   // some part was quoted, so spaces in Text are literal
+	Glob   bool   // holds an unquoted *, ? or [
+	proc   string // what the <(...) in it is known to print
+	into   string // the script in a >(...) in it
 }
 
 // Redir is a redirection such as > file.
@@ -57,6 +59,12 @@ type Command struct {
 	Assign []string // NAME=value words before the command
 	// Heredoc is the body of a << or <<< redirection.
 	Heredoc string
+	// Input is the known text on its standard input: Heredoc, or what an
+	// earlier stage of the pipeline prints.
+	Input string
+	// body is the source of the loop or group that this word closes, and
+	// prints what its commands are known to print.
+	body, prints string
 	// Pipe identifies the pipeline; Stage is the position in it.
 	Pipe, Stage int
 	// Dir is the last directory a preceding `cd` moved to, "" if none.
@@ -110,12 +118,15 @@ func (c *Command) Text() string {
 // Parse returns every simple command src would run, including nested ones.
 // With an *UnreadError the list holds what was read.
 func Parse(src string) ([]Command, error) {
-	p := &parser{vars: map[string]string{}}
+	p := &parser{vars: map[string]string{}, alias: map[string]string{}}
 	if len(src) > maxInput {
 		p.unread(src[maxInput:])
 		src = src[:maxInput]
 	}
 	_ = p.script(src, 0, "")
+	for i := range p.out {
+		feedXArgs(&p.out[i])
+	}
 	if p.failed != nil {
 		return p.out, p.failed
 	}
@@ -124,19 +135,21 @@ func Parse(src string) ([]Command, error) {
 
 // unread notes the first text that could not be read.
 func (p *parser) unread(s string) {
-	if p.failed == nil {
+	if p.failed == nil && p.loose == 0 {
 		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 		p.failed = &UnreadError{Near: s[:min(len(s), 200)]}
 	}
 }
 
 type parser struct {
-	out  []Command
-	vars map[string]string
-	pipe int
-	work int // bytes read, over all nested scripts
+	out   []Command
+	vars  map[string]string
+	alias map[string]string
+	pipe  int
+	work  int // bytes read, over all nested scripts
 	// failed is set if any part could not be read.
 	failed *UnreadError
+	loose  int // above 0 while reading text that need not be shell
 }
 
 // lexer reads one script.
@@ -150,6 +163,19 @@ type lexer struct {
 	stage int
 	pipe  int
 	docs  []pendingDoc
+	in    string // known standard input of the whole script
+	// groups are the (, { and loops still open. closed is one that ended
+	// just now: redirections and a pipe may follow.
+	groups []group
+	closed *group
+	from   int // where the current command starts
+}
+
+type group struct {
+	paren, choice bool // opened by ( or by case
+	at, out       int  // start in the source, and in p.out
+	pipe, stage   int
+	body          string
 }
 
 type pendingDoc struct {
@@ -160,12 +186,17 @@ type pendingDoc struct {
 }
 
 func (p *parser) script(src string, depth int, dir string) error {
+	return p.scriptIn(src, "", depth, dir)
+}
+
+// scriptIn reads a script whose standard input is known.
+func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 	p.work += len(src)
 	if depth > maxDepth || p.work > 4*maxInput {
 		p.unread(src)
 		return ErrTooComplex
 	}
-	l := &lexer{p: p, s: src, depth: depth, dir: dir, pipe: p.newPipe()}
+	l := &lexer{p: p, s: src, depth: depth, dir: dir, in: in, pipe: p.newPipe()}
 	err := l.run()
 	if err != nil {
 		at := min(l.i, len(src))
@@ -203,10 +234,17 @@ func (l *lexer) run() error {
 			for l.i < len(l.s) && l.s[l.i] != '\n' {
 				l.i++
 			}
+		case c == '(' && len(l.cur.Args)+len(l.cur.Assign)+len(l.cur.Redirs) == 0 && l.closed == nil:
+			l.open(group{paren: true, at: l.i})
+			l.i++
 		case c == ';' || c == '(' || c == ')':
+			at := l.i
 			l.i++
 			if err := l.end(false); err != nil {
 				return err
+			}
+			if n := len(l.groups); c == ')' && n > 0 && !l.groups[n-1].choice {
+				l.close(true, at)
 			}
 		case strings.HasPrefix(l.s[l.i:], "&>"):
 			l.i += 2
@@ -313,9 +351,15 @@ func (l *lexer) argument() error {
 		return nil // the operator is read next
 	}
 	l.i = start
+	if len(l.cur.Args) == 0 {
+		l.from = start
+	}
 	w, extra, err := l.word()
 	if err != nil {
 		return err
+	}
+	if raw := l.s[start:l.i]; l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && len(raw) > 2 && raw[0] == '{' && raw[len(raw)-1] == '}' && isName(raw[1:len(raw)-1]) {
+		return nil // {fd}>file
 	}
 	if len(l.cur.Args) == 0 && len(extra) == 0 {
 		if name, val, ok := assignment(l.s[start:l.i], w.Text); ok {
@@ -338,7 +382,14 @@ func (l *lexer) argument() error {
 // "A=b" command word is not taken for one.
 func assignment(raw, text string) (string, string, bool) {
 	eq := strings.IndexByte(raw, '=')
-	if eq <= 0 || !isName(strings.TrimSuffix(raw[:eq], "+")) {
+	if eq <= 0 {
+		return "", "", false
+	}
+	if i := strings.IndexByte(raw, '['); i > 0 && strings.HasSuffix(strings.TrimSuffix(raw[:eq], "+"), "]") && isName(raw[:i]) {
+		_, val, _ := strings.Cut(text, "=")
+		return raw[:i], val, true // a[1]=x
+	}
+	if !isName(strings.TrimSuffix(raw[:eq], "+")) {
 		return "", "", false
 	}
 	_, val, _ := strings.Cut(text, "=")
@@ -388,8 +439,15 @@ loop:
 			}
 			// Process substitution: <(cmd)
 			l.i++
-			if _, err := l.substitution(); err != nil {
+			at := l.i + 1
+			v, err := l.substitution()
+			if err != nil {
 				return w, nil, err
+			}
+			if c == '>' {
+				w.into = l.s[at : l.i-1]
+			} else if !strings.HasPrefix(v, "$(") {
+				w.proc = v
 			}
 			b.WriteString("/dev/fd/63")
 		case '\\':
@@ -716,6 +774,8 @@ func (l *lexer) lookup(name string) (string, bool) {
 		return " ", true
 	case "PWD":
 		return ".", true
+	case "SHELL", "BASH":
+		return "/bin/bash", true
 	}
 	return "", false
 }
@@ -828,6 +888,10 @@ func (l *lexer) nested(src string) (string, error) {
 			return strings.Join(parts, " "), nil
 		case "pwd":
 			return ".", nil
+		case "which":
+			if n := len(got[0].Args); n > 1 {
+				return got[0].Args[n-1].Text, nil
+			}
 		case "cat":
 			if got[0].Heredoc != "" && len(got[0].Args) == 1 {
 				return strings.TrimRight(got[0].Heredoc, "\n"), nil
@@ -873,18 +937,119 @@ func (l *lexer) readDocs() error {
 			t := &l.p.out[d.cmd]
 			t.Heredoc += text
 			t.Subs = append(t.Subs, c.Subs...)
-			if runsStdin(t) {
-				_ = l.p.script(text, l.depth+1, t.Dir) // notes a failure itself
-			}
+			l.feed(d.cmd, text)
 		}
 	}
 	return nil
+}
+
+// feed gives text to the command at i and the later stages of its pipeline.
+func (l *lexer) feed(i int, text string) {
+	pipe, stage := l.p.out[i].Pipe, l.p.out[i].Stage
+	for ; i < len(l.p.out); i++ {
+		c := l.p.out[i]
+		if c.Pipe != pipe || c.Stage < stage {
+			continue
+		}
+		l.p.out[i].Input += text
+		c.Input = text
+		l.given(&c)
+	}
+}
+
+// given reads what c runs of its input, or passes on to scripts inside it.
+func (l *lexer) given(c *Command) {
+	if c.Input == "" && output(c) == "" {
+		return
+	}
+	out, loose := inputScripts(c)
+	l.runAll(c.Dir, out, loose)
+	if c.body != "" && c.Input != "" {
+		_ = l.p.scriptIn(c.body, c.Input, l.depth+1, c.Dir)
+	}
+	for _, w := range c.Args {
+		if w.into != "" {
+			_ = l.p.scriptIn(w.into, output(c), l.depth+1, c.Dir)
+		}
+	}
+	for _, r := range c.Redirs {
+		if r.Target.into != "" {
+			_ = l.p.scriptIn(r.Target.into, output(c), l.depth+1, c.Dir)
+		}
+	}
+}
+
+func (l *lexer) open(g group) {
+	g.out, g.pipe, g.stage = len(l.p.out), l.pipe, l.stage
+	l.groups = append(l.groups, g)
+}
+
+// close ends the innermost group, at offset end of the source.
+func (l *lexer) close(paren bool, end int) {
+	n := len(l.groups) - 1
+	if n < 0 || l.groups[n].paren != paren {
+		return
+	}
+	g := l.groups[n]
+	l.groups = l.groups[:n]
+	g.body = l.s[g.at:max(g.at, end)]
+	if paren {
+		g.body = strings.TrimPrefix(g.body, "(")
+	}
+	l.closed = &g
+}
+
+// openers and closers of loops and groups.
+var openers = map[string]bool{"{": true, "while": true, "until": true, "for": true, "foreach": true, "select": true, "if": true, "case": true}
+var closers = map[string]bool{"}": true, "done": true, "end": true, "fi": true, "esac": true}
+
+// nest follows the groups that the first words of a command open and close.
+func (l *lexer) nest(words []Word) {
+	for _, w := range words {
+		switch {
+		case w.Quoted:
+			return
+		case closers[w.Text]:
+			l.close(false, l.from)
+		case openers[w.Text]:
+			l.closed = nil
+			l.open(group{choice: w.Text == "case", at: l.from})
+		case !keywords[w.Text]:
+			return
+		}
+	}
+}
+
+// runAll reads scripts that a command in dir runs.
+func (l *lexer) runAll(dir string, out, loose []string) {
+	for _, s := range out {
+		if strings.TrimSpace(s) != "" {
+			_ = l.p.script(s, l.depth+1, dir) // notes a failure itself
+		}
+	}
+	l.p.loose++
+	for _, s := range loose {
+		_ = l.p.script(s, l.depth+1, dir)
+	}
+	l.p.loose--
 }
 
 // end finishes the current command. piped is true at a | operator.
 func (l *lexer) end(piped bool) error {
 	c := l.cur
 	l.cur = Command{}
+	l.nest(c.Args)
+	if g := l.closed; g != nil {
+		l.closed = nil
+		c.body, l.pipe, l.stage = g.body, g.pipe, g.stage
+		for i := g.out; i < len(l.p.out) && len(c.prints) < maxValue; i++ {
+			if p := &l.p.out[i]; p.Depth == l.depth {
+				if s := output(p); s != "" {
+					c.prints += s + "\n"
+				}
+			}
+		}
+	}
 	defer func() {
 		if piped {
 			l.stage++
@@ -892,15 +1057,31 @@ func (l *lexer) end(piped bool) error {
 			l.stage, l.pipe = 0, l.p.newPipe()
 		}
 	}()
+	all := c.Args
 	args, assign := unwrap(c.Args)
 	c.Args, c.Assign = args, append(c.Assign, assign...)
-	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 {
+	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 && c.body == "" {
 		return nil
 	}
 	if len(l.p.out) >= maxCommands {
 		return ErrTooComplex
 	}
 	c.Pipe, c.Stage, c.Dir, c.Depth = l.pipe, l.stage, l.dir, l.depth
+	c.Input = c.Heredoc
+	for _, r := range c.Redirs {
+		if r.Op == "<" || r.Op == "<>" {
+			c.Input += r.Target.proc
+		}
+	}
+	if l.stage == 0 && c.Input == "" {
+		c.Input = l.in
+	}
+	for i := len(l.p.out) - 1; i >= 0 && l.stage > 0 && c.Input == ""; i-- {
+		if p := &l.p.out[i]; p.Pipe == l.pipe && p.Stage == l.stage-1 {
+			c.Input = output(p)
+			break
+		}
+	}
 	l.p.out = append(l.p.out, c)
 	at := len(l.p.out) - 1
 	for i := range l.docs {
@@ -924,9 +1105,30 @@ func (l *lexer) end(piped bool) error {
 			}
 		}
 	}
-	for _, s := range l.scripts(&c) {
-		_ = l.p.script(s, l.depth+1, c.Dir) // notes a failure itself
+	if c.Name() == "read" && c.Input != "" && len(c.Input) <= maxValue {
+		for _, a := range c.Args[1:] {
+			if isName(a.Text) { // every line, for a loop
+				l.p.vars[a.Text] = strings.TrimSuffix(c.Input, "\n")
+			}
+		}
 	}
+	if c.Name() == "alias" {
+		for _, a := range c.Args[1:] {
+			if n, v, ok := strings.Cut(a.Text, "="); ok && len(v) <= maxValue {
+				l.p.alias[n] = v
+			}
+		}
+	}
+	if len(c.Args) > 0 && !c.Args[0].Quoted {
+		if v, ok := l.p.alias[c.Args[0].Text]; ok {
+			delete(l.p.alias, c.Args[0].Text) // an alias does not expand itself
+			_ = l.p.script(v+" "+quoted(c.Args[1:]), l.depth+1, c.Dir)
+			l.p.alias[c.Args[0].Text] = v
+		}
+	}
+	out, loose := scripts(&c, all)
+	l.runAll(c.Dir, out, loose)
+	l.given(&c)
 	return nil
 }
 
@@ -940,191 +1142,3 @@ func Join(dir, p string) string {
 	}
 	return dir + "/" + p
 }
-
-var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "ash": true, "fish": true}
-
-// IsShell reports whether name is a command interpreter.
-func IsShell(name string) bool { return shells[name] }
-
-// runsStdin reports whether c reads commands from its standard input.
-func runsStdin(c *Command) bool {
-	if c.Name() == "ssh" {
-		return true
-	}
-	if !shells[c.Name()] {
-		return false
-	}
-	for _, a := range c.Args[1:] {
-		if a.Text == "-s" || a.Text == "-" {
-			return true
-		}
-		if !strings.HasPrefix(a.Text, "-") || strings.HasPrefix(a.Text, "-c") {
-			return false
-		}
-	}
-	return true
-}
-
-// RunsStdin reports whether c executes what is piped into it.
-func (c *Command) RunsStdin() bool { return runsStdin(c) }
-
-// scripts returns the strings that c would itself run as shell commands.
-func (l *lexer) scripts(c *Command) []string {
-	var out []string
-	name := c.Name()
-	texts := func(ws []Word) string {
-		t := make([]string, len(ws))
-		for i, w := range ws {
-			t[i] = w.Text
-		}
-		return strings.Join(t, " ")
-	}
-	if name == "eval" {
-		return []string{texts(c.Args[1:])}
-	}
-	for _, a := range c.Assign {
-		if n, v, _ := strings.Cut(a, "="); runsValue[strings.TrimSuffix(n, "+")] {
-			out = append(out, v)
-		}
-	}
-	if name == "export" || name == "declare" || name == "typeset" || name == "rsync" || name == "git" {
-		for i, a := range c.Args {
-			k, v, ok := strings.Cut(a.Text, "=")
-			switch {
-			case name == "rsync" && len(a.Text) > 1 && a.Text[0] == '-' && a.Text[1] != '-':
-				// -e, or a cluster such as -avze
-				if e := strings.IndexAny(a.Text, "eBfTM"); e > 0 && a.Text[e] == 'e' {
-					if e < len(a.Text)-1 {
-						out = append(out, a.Text[e+1:])
-					} else if i+1 < len(c.Args) {
-						out = append(out, c.Args[i+1].Text)
-					}
-				}
-			case name == "rsync" && k == "--rsh" && !ok && i+1 < len(c.Args):
-				out = append(out, c.Args[i+1].Text)
-			case ok && (runsValue[k] || k == "--rsh" || strings.EqualFold(k, "core.sshCommand")):
-				out = append(out, v)
-			case name == "git" && !ok && strings.EqualFold(k, "core.sshCommand") && i+1 < len(c.Args):
-				out = append(out, c.Args[i+1].Text)
-			}
-		}
-	}
-	for i, a := range c.Args {
-		// sh -c '...', also behind docker exec, su, nsenter and the like.
-		if shells[base(a.Text)] || (i == 0 && name == "su") {
-			for j := i + 1; j < len(c.Args); j++ {
-				t := c.Args[j].Text
-				if !strings.HasPrefix(t, "-") && name != "su" {
-					break
-				}
-				if t == "--command" || strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "--") && strings.HasSuffix(t, "c") {
-					if j+1 < len(c.Args) {
-						out = append(out, c.Args[j+1].Text)
-					}
-					break
-				}
-			}
-			break
-		}
-	}
-	if name == "ssh" {
-		skip := false
-		for i, a := range c.Args[1:] {
-			switch {
-			case skip:
-				skip = false
-			case strings.HasPrefix(a.Text, "-"):
-				skip = len(a.Text) == 2 && strings.Contains("bcDEeFIiJLlmOopQRSWw", a.Text[1:])
-			default:
-				if rest := c.Args[i+2:]; len(rest) > 0 {
-					out = append(out, texts(rest))
-				}
-				return out
-			}
-		}
-	}
-	if c.Heredoc != "" && runsStdin(c) { // sh <<< '...'
-		out = append(out, c.Heredoc)
-	}
-	// echo '...' | sh
-	if l.stage > 0 && runsStdin(c) {
-		for i := range l.p.out {
-			prev := &l.p.out[i]
-			if prev.Pipe == l.pipe && prev.Stage == l.stage-1 {
-				if n := prev.Name(); n == "echo" || n == "printf" {
-					out = append(out, texts(prev.Args[1:]))
-				}
-				out = append(out, prev.Heredoc)
-			}
-		}
-	}
-	return out
-}
-
-// runsValue are variables whose value git or rsync runs as a command.
-var runsValue = map[string]bool{"GIT_SSH_COMMAND": true, "GIT_SSH": true, "RSYNC_RSH": true, "GIT_PROXY_COMMAND": true}
-
-// wrappers run the command that follows them. The value lists the flags
-// that take an argument.
-var wrappers = map[string]string{
-	"sudo": "ugpCThrtRDU", "doas": "uC", "env": "uCS", "command": "", "builtin": "", "exec": "a", "nohup": "",
-	"time": "fo", "nice": "n", "ionice": "cnp", "timeout": "ks", "gtimeout": "ks", "stdbuf": "ioe", "setsid": "",
-	"caffeinate": "tw", "xargs": "IiLnPsdEa", "busybox": "", "toybox": "", "unbuffer": "", "chroot": "",
-}
-
-var keywords = map[string]bool{"if": true, "then": true, "elif": true, "else": true, "do": true, "while": true, "until": true, "!": true, "{": true, "}": true, "fi": true, "done": true, "esac": true}
-
-// unwrap drops keywords and wrappers, so Args[0] is what really runs. xargs
-// is kept as a trailing marker because its input matters: see XArgs.
-// assign holds the NAME=value words given to env or sudo.
-func unwrap(args []Word) (rest []Word, assign []string) {
-	viaXargs := false
-	for len(args) > 0 {
-		if keywords[args[0].Text] && !args[0].Quoted {
-			args = args[1:]
-			continue
-		}
-		name := base(args[0].Text)
-		flags, ok := wrappers[name]
-		if !ok || len(args) == 1 {
-			break
-		}
-		rest := args[1:]
-		for len(rest) > 0 {
-			t := rest[0].Text
-			if n, _, ok := strings.Cut(t, "="); ok && isName(n) && (name == "env" || name == "sudo") {
-				assign = append(assign, t)
-				rest = rest[1:]
-				continue
-			}
-			if !strings.HasPrefix(t, "-") || t == "-" {
-				break
-			}
-			rest = rest[1:]
-			if t == "--" {
-				break
-			}
-			if len(t) == 2 && strings.Contains(flags, t[1:]) && len(rest) > 0 {
-				rest = rest[1:]
-			}
-		}
-		if (name == "timeout" || name == "gtimeout" || name == "chroot") && len(rest) > 0 {
-			rest = rest[1:] // the duration, or the new root
-		}
-		if len(rest) == 0 {
-			break
-		}
-		if name == "xargs" {
-			viaXargs = true
-		}
-		args = rest
-	}
-	if viaXargs {
-		args = append(append([]Word{}, args...), Word{Text: XArgs})
-	}
-	return args, assign
-}
-
-// XArgs is appended to a command that xargs runs: more arguments arrive from
-// the previous stage of the pipeline.
-const XArgs = "\x00xargs"

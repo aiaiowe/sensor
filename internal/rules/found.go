@@ -28,7 +28,10 @@ const (
 // agent wrote: clean it before display (package notice). Local only.
 type Trigger struct{ Kind, Text string }
 
-const maxFound = 64
+const (
+	maxFound   = 64
+	maxTrigger = 8 << 10 // bytes of one trigger
+)
 
 // found adds triggers to the hit on rule id, without secret values.
 func (r *Result) found(id string, ts ...Trigger) {
@@ -38,7 +41,10 @@ func (r *Result) found(id string, ts ...Trigger) {
 			continue
 		}
 		for _, t := range ts {
+			// Nobody reads more. The cut after the search leaves no half secret.
+			t.Text = t.Text[:min(len(t.Text), 2*maxTrigger)]
 			t.Text = reSecretValue.ReplaceAllString(strings.ReplaceAll(t.Text, shell.XArgs, "..."), "(secret)")
+			t.Text = strings.ToValidUTF8(t.Text[:min(len(t.Text), maxTrigger)], "")
 			if strings.TrimSpace(t.Text) != "" && !slices.Contains(h.Found, t) && len(h.Found) < maxFound {
 				h.Found = append(h.Found, t)
 			}

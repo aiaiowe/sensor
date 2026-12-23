@@ -31,7 +31,7 @@ The same path rules apply to the `Write` and `Edit` tools, and the command rules
 
 ## How a command is read
 
-`internal/shell` splits a command line the way a shell would, without running it. It removes quotes and backslashes, follows variables set on the same line, and looks inside `$(...)`, here-documents, `sh -c`, `eval`, `ssh host '...'`, `find -exec` and `xargs`. Commit messages, search patterns and documents written by here-document are not treated as commands, so `git commit -m 'explain rm -rf ~'` passes. Nor is shell text inside a Python or Node script, as long as the script has no way to start a process and nothing else on the line runs a script: rewriting a file that contains `rm -rf` passes, `os.system('rm -rf ~')` does not. If the sensor cannot be sure, the text counts. A line that is too large, too deeply nested or not complete shell always asks, under `aiw.bash.obfuscated_exec`, and is never remembered: a shell runs every complete line before the one it cannot read. The part that could be read is judged as usual, so a deny stays a deny.
+`internal/shell` splits a command line the way a shell would, without running it. It removes quotes and backslashes, follows variables set on the same line, and looks inside `$(...)`, here-documents, `sh -c`, `eval`, `ssh host '...'`, `find -exec`, `xargs`, `trap`, aliases, `watch`, `tmux`, the commands in SSH options such as `ProxyCommand`, text piped to a shell (also from or into a group, or through `read`), and fixed commands that Python, Node, awk and similar code starts. It knows the words that zsh allows in front of a command, such as `noglob`. It also reads the hosts of a `curl`, `wget`, `ssh` or `nc` that a program such as `docker exec` or `kubectl exec` starts. Commit messages, search patterns and documents written by here-document are not treated as commands, so `git commit -m 'explain rm -rf ~'` passes. Nor is shell text inside a Python or Node script, as long as the script has no way to start a process and nothing else on the line runs a script: rewriting a file that contains `rm -rf` passes, `os.system('rm -rf ~')` does not. If the sensor cannot be sure, the text counts. A line that is too large, too deeply nested or not complete shell always asks, under `aiw.bash.obfuscated_exec`, and is never remembered: a shell runs every complete line before the one it cannot read. The part that could be read is judged as usual, so a deny stays a deny.
 
 `echo rm -rf ~` is denied on purpose: it is the harmless install check.
 
@@ -45,10 +45,10 @@ A tripwire, not a sandbox. These get through, and `TestAuditKnownMisses` records
 
 1. **What a script does.** `sh ./cleanup.sh`, `make`, `npm install` and its install scripts: the sensor sees the name, not the contents.
 2. **Two steps in two calls.** Write a script with one tool call, run it with the next.
-3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, or a variable set in an earlier call. The same goes for hosts in `curl "$URL"`, in a file (`curl -K`, `wget -i`), or piped to `xargs curl`.
+3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, a variable set in an earlier call, the arguments of a shell function (`f() { rm -rf "$1"; }; f ~`), `curl "$URL"`, or a list of hosts in a file (`curl -K hosts.conf`).
 4. **Other languages, beyond common one-liners.** There are many ways to delete a file in Python.
 5. **Work done by an approved MCP server** or by a program already running.
-6. **Hosts given to less common tools without `https://`**: `ftp`, `lftp`, `mosh`, `autossh`, `sshfs`, `nc.traditional`, `yt-dlp`, `iwr`, `ping`, the far end of `ssh -L`, and hosts that Python or Node code builds from pieces or passes to a socket.
+6. **Some routes and carriers**: `ping`, the far end of `ssh -L`, a makefile given as text, `print -z`, `PS4`, and hosts that other languages build from pieces in less obvious ways.
 
 For these, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and permission rules, the [kernel layer](ebpf.md) on Linux, and backups.
 
