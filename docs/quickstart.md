@@ -8,8 +8,10 @@ OpenSSH 8.2+ and `sudo`.
 
 Sign up at <https://metrics.aiaiowe.uk/signup>. The email link opens your
 dashboard; **Sensors > Add a sensor** shows a single-use code such as
-`ABCD-EFGH-JKLM`, valid for 7 days. Skip this step to run the sensor fully
-offline: nothing leaves your machine.
+`ABCD-EFGH-JKLM`, valid for 7 days. Skip this step to run without an
+account: no usage figures leave your machine. The sensor still downloads its
+[threat feed](intel.md), which sends nothing about you. For no connections at
+all, add `-no-feed` when you install.
 
 ## 2. Download, read, run (3 minutes)
 

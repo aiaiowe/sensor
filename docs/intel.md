@@ -68,7 +68,9 @@ A feed that fails any step is discarded and the previous one stays in use. With 
 "intel": {"dir": "/var/lib/aiaiowe/intel", "url": "https://<feed host>/v0/", "refresh_minutes": 15}
 ```
 
-`init` sets `dir`. With no `url`, place a feed in `dir` by other means (offline install). The URL must be HTTPS, except a loopback mirror. Fetches every 15 minutes, plus up to 10% jitter.
+`install.sh` (from v0.7.3) sets `url` to the free community feed, `https://feed.aiaiowe.uk/community/`, where none is set. It says so before it does, and leaves an address you chose alone. Up to v0.7.2 no address was set, so a default install matched no feed. `-no-feed` clears the address and keeps it off on later upgrades; `-feed` turns it on again. A list already downloaded stays in `dir` and in use until you delete it.
+
+`init` alone sets only `dir`. With no `url`, place a feed in `dir` by other means (offline install). The URL must be HTTPS, except a loopback mirror. Fetches every 15 minutes, plus up to 10% jitter.
 
 ### Live feed (paid)
 

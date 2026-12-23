@@ -97,6 +97,11 @@ done
 answers 0.2.0; cmp -s "$record" "$w/record" || fail "a dry run wrote to the record"
 ok "-dry-run says what would change, and changes nothing"
 
+# Configs made by early versions have no intel section; the upgrade adds it.
+sed '/"intel": *{/,/}/d' "$HOME/.aiaiowe/sensor.json" > "$w/old.json"
+if grep -q '"intel"' "$w/old.json"; then fail "the test config still has an intel section"; fi
+cat "$w/old.json" > "$HOME/.aiaiowe/sensor.json"
+"$bin" endpoints -config "$HOME/.aiaiowe/sensor.json" >"$w/out" 2>&1 || fail "the test config does not load"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
 answers 9.0.1; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 0.2.0 ] || fail "previous version not kept"
@@ -106,11 +111,23 @@ done
 recorded "changed the sensor from 0.2.0 to 9.0.1"
 recorded "changed    $bin"
 recorded "$(shown "$managed")"
+feed='"url": "https://feed.aiaiowe.uk/community/"'
+grep -qF "$feed" "$HOME/.aiaiowe/sensor.json" || fail "the community feed is not on"
+grep -qF "\"dir\": \"$HOME/.aiaiowe/intel\"" "$HOME/.aiaiowe/sensor.json" || fail "no folder for the feed"
+grep -qF "NEW: every 15 minutes from https://feed.aiaiowe.uk/community/" "$w/out" || fail "the installer did not announce the download"
+recorded "now downloads the threat feed from https://feed.aiaiowe.uk/community/"
 case "$(ls -ln "$record")" in -rw-r--r--*" 0 "*) ;; *) fail "the record is not root's alone to write" ;; esac
 ok "upgrade 0.2.0 to 9.0.1; the installer shows a block and writes down what it changed"
 
 inst -from "$w/9.0.2" -policy-helper || fail "upgrade with helper"
 answers 9.0.2; grep -q policyHelper "$managed" || fail "no policyHelper"
+if grep -qF "NEW: every" "$w/out"; then fail "an old download called new"; fi
+inst -from "$w/9.0.2" -no-feed || fail "-no-feed"
+inst -from "$w/9.0.2" || fail "install after -no-feed"
+if grep -qF "$feed" "$HOME/.aiaiowe/sensor.json"; then fail "-no-feed did not last"; fi
+recorded "no longer downloads the threat feed"
+inst -from "$w/9.0.2" -feed || fail "-feed"
+grep -qF "$feed" "$HOME/.aiaiowe/sensor.json" || fail "-feed did not turn it on"
 grep -q "^WIRED " "$w/out" || fail "check does not see the hook behind the policy helper"
 /usr/local/bin/aiaiowe-policy-helper | grep -q managedSettings || fail "helper"
 if inst -from "$w/9.0.1"; then fail "downgrade accepted"; fi

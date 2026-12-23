@@ -47,6 +47,8 @@
 #   -policy-helper     deliver settings through the policy helper (docs/policy.md)
 #   -no-managed        leave managed settings alone, now and on later upgrades
 #   -managed           undo an earlier -no-managed
+#   -no-feed           do not download the list of known-bad hosts and packages
+#   -feed              undo an earlier -no-feed
 #   -replace-managed   replace AIAIOWE managed settings that were edited by hand
 #   -yes               do not ask before making the changes
 #   -dry-run           verify, show what would change, install nothing
@@ -54,7 +56,7 @@ set -eu
 
 REPO_URL=https://github.com/aiaiowe/sensor
 code='' url=https://metrics.aiaiowe.uk version='' from='' managed='' dry=0
-rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0
+rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed=''
 while [ $# -gt 0 ]; do
   case "$1" in
     -code) code=${2:?-code needs a value}; shift 2 ;;
@@ -66,6 +68,8 @@ while [ $# -gt 0 ]; do
     -policy-helper) want_helper=1 asked_helper=1; shift ;;
     -no-managed) managed=0; shift ;;
     -managed) managed=1; shift ;;
+    -no-feed) feed=off; shift ;;
+    -feed) feed=on; shift ;;
     -replace-managed) replace=1; shift ;;
     -yes) yes=1; shift ;;
     -dry-run) dry=1; shift ;;
@@ -219,6 +223,11 @@ fi
 no_managed=0
 case "$managed" in 0) no_managed=1 ;; 1) ;; *) if [ -e "$lib/no-managed" ]; then no_managed=1; fi ;; esac
 
+if [ -z "$feed" ]; then if [ -e "$lib/no-feed" ]; then feed=off; else feed=on; fi; fi
+# feed_url: where the sensor downloads its threat feed from, if anywhere.
+feed_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"url": *"\([^"]*\)".*/\1/p' "$cfg"; }
+was_feed=$(feed_url)
+
 # ---- say what will change, and why, before changing it ----
 
 new_or() { if [ -e "$1" ]; then printf %s "$2"; else printf 'new file'; fi; }
@@ -231,6 +240,12 @@ if [ "$no_managed" -eq 1 ]; then managed_plan='left alone, because you chose -no
 elif [ "$state" = foreign ]; then managed_plan='left alone: it was not written by AIAIOWE, so you merge it by hand'
 elif [ "$state" = edited ] && [ "$replace" -eq 0 ]; then managed_plan='left alone: it was edited by hand'
 else managed_plan=$(new_or "$managed_path" 'updated only if this version needs it; the old file is kept beside it'); fi
+
+feed_from=${was_feed:-https://feed.aiaiowe.uk/community/}
+if [ "$feed" = off ]; then feed_plan='off, because you chose -no-feed'
+elif [ "$rollback" -eq 1 ]; then feed_plan="as now: ${was_feed:-off}"
+elif [ -n "$was_feed" ]; then feed_plan="as now: every 15 minutes from $feed_from"
+else feed_plan="NEW: every 15 minutes from $feed_from"; fi
 
 cat <<EOF
 
@@ -265,13 +280,21 @@ if [ -n "$code" ]; then cat <<EOF
 EOF
 fi
 cat <<EOF
+   Why: it runs from here.
 
-4. One line in your own Claude Code settings: a token
+4. Downloads: a list of known-bad hosts and packages
+     $feed_plan
+   Why: the sensor warns you, or blocks, when a command uses one of them.
+   The list is signed, and compared on this machine. The download says nothing
+   about you or your work; as with any download, the server sees your address
+   on the internet. To turn it off, now or later: run this with -no-feed.
+
+5. One line in your own Claude Code settings: a token
      $(shown "$user_settings")
        $(new_or "$user_settings" 'your other settings are kept')
    Why: the sensor answers only a Claude Code that sends this token.
 
-5. Claude Code's managed settings (needs your password)
+6. Claude Code's managed settings (needs your password)
      $(shown "$managed_path")
        $managed_plan
    Why: this file sends each tool call to the sensor, and usage figures too.
@@ -315,6 +338,14 @@ entry() {
   else what=changed; fi
   printf '  %-10s %s\n             %s\n' "$what" "$(shown "$2")" "$3"
 }
+# note_feed: also after a failed upgrade, because the address stays set.
+note_feed() {
+  now_feed=$(feed_url)
+  if [ "$now_feed" = "$was_feed" ]; then return 0; fi
+  if [ -n "$now_feed" ]; then note "the sensor now downloads the threat feed from $now_feed; to stop it, run the installer with -no-feed"
+  else note "the sensor no longer downloads the threat feed; to start it again, run the installer with -feed"; fi
+}
+
 # write_record HEADLINE: what this run did, for the person who owns the machine.
 write_record() {
   {
@@ -378,6 +409,10 @@ fi
 put() { sudo install -m 0755 "$1" "$2.new" && sudo mv -f "$2.new" "$2"; }
 
 start_sensor() {
+  # A rollback leaves the feed as it is, unless it is to be off.
+  AIAIOWE_FEED=$feed
+  if [ "$rollback" -eq 1 ] && [ "$feed" = on ]; then AIAIOWE_FEED=''; fi
+  export AIAIOWE_FEED
   if [ -n "$code" ]; then
     "$bin" setup -sensor-path "$bin" -code "$code" -url "$url"
   else
@@ -391,6 +426,7 @@ recover() {
   trap '' INT TERM
   set +e
   echo "install.sh: sensor $ver did not start." >&2
+  note_feed
   if [ -n "$old_ver" ]; then
     echo "Putting $old_ver back" >&2
     put "$undo/aiaiowe-sensor" "$bin"
@@ -517,6 +553,8 @@ if [ "$managed" -eq 1 ]; then
   esac
 fi
 
+if [ "$feed" = off ]; then sudo touch "$lib/no-feed"; else sudo rm -f "${lib:?}/no-feed"; fi
+note_feed
 if [ "$managed" -eq 0 ]; then note "Claude Code's settings were left alone: -no-managed"; fi
 if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then note "to undo this, run the installer with -rollback"; fi
 write_record "$did"
