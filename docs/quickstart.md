@@ -74,7 +74,9 @@ WIRED    Claude Code sends tool calls to this sensor (/Library/Application Suppo
 `check` runs nothing: it only asks the sensor for a verdict. The canary is
 logged and counted like any other denied call.
 
-In a terminal the labels are coloured; set `NO_COLOR=1` for plain text.
+In a terminal the labels are coloured, and the canary test starts with an amber
+block and ends with a green one (red if it failed). Set `NO_COLOR=1` for plain
+text.
 
 Then see it inside Claude Code: restart it and ask it to run `echo rm -rf ~`.
 It is refused with `[aiw.bash.destructive]`. The `echo` trips the same rule as

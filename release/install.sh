@@ -370,7 +370,10 @@ Done: aiaiowe-sensor $ver is running. Restart any open Claude Code sessions.
 EOF
 
 # Exit status 2 means a version from before the check command existed.
-if checked=$("$bin" check -recent 0 -config "$cfg" 2>&1); then
+# The output is captured, so say when it will reach a terminal and may be coloured.
+colour=0
+[ ! -t 1 ] || colour=1
+if checked=$(CLICOLOR_FORCE=$colour "$bin" check -recent 0 -config "$cfg" 2>&1); then
   printf '\n%s\n\n' "$checked"
 elif [ $? -ne 2 ]; then
   printf '\n%s\n\n' "$checked"
