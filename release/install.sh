@@ -277,9 +277,12 @@ managed_new=no
 if [ "$state" = none ] && [ "$no_managed" -eq 0 ]; then managed_new=yes; fi
 
 feed_from=${was_feed:-https://feed.aiaiowe.uk/community/}
-if [ -n "$was_live" ]; then feed_from="the live feed, $was_live, or if that fails from $feed_from"; fi
-if [ "$feed" = off ]; then feed_plan='off, because you chose -no-feed'
-elif [ "$rollback" -eq 1 ] && [ -z "$was_feed" ]; then feed_plan='as now: off'
+if [ -n "$was_live" ]; then feed_from="the live feed,
+     $was_live
+     or, if that fails, from $feed_from"; fi
+feed_off=0
+if [ "$feed" = off ]; then feed_off=1 feed_plan='off, because you chose -no-feed'
+elif [ "$rollback" -eq 1 ] && [ -z "$was_feed" ]; then feed_off=1 feed_plan='as now: off'
 elif [ -n "$was_feed" ]; then feed_plan="as now: every 15 minutes from $feed_from"
 else feed_plan="NEW: every 15 minutes from $feed_from"; fi
 
@@ -310,7 +313,8 @@ EOF
 EOF
   fi
   cat <<EOF
-   Why: root owns the program, so a coding agent running as you cannot change it.
+   Why: root owns the program, so a coding agent that runs as you cannot
+   change it.
 
 2. A background service that runs as you
      $(shown "$service")
@@ -329,23 +333,36 @@ EOF
   cat <<EOF
    Why: it runs from here.
 
-4. Connections: a list of known-bad hosts and packages, and a check of Anthropic
+4. Download: a list of known-bad hosts and packages
      $feed_plan
+EOF
+  if [ "$feed_off" -eq 1 ]; then cat <<EOF
+   The sensor still checks each command with its built-in rules.
+   To turn the download on: $me -feed
+EOF
+  else cat <<EOF
    Why: the sensor warns you, or blocks, when a command uses one of them.
    The list is signed, and compared on this machine. The download says nothing
    about you or your work; as with any download, the server sees your address
-   on the internet. To turn it off, now or later: $me -no-feed
-   Every 15 minutes it also connects to Anthropic's own addresses, to check
-   that they are genuine and nobody sits in between. It sends no prompt, code
-   or key. To turn that off: "disabled": true under "endpoint" in
-   $(shown "$cfg")
+   on the internet.
+   To turn it off, now or later: $me -no-feed
+EOF
+  fi
+  cat <<EOF
 
-5. One line in your own Claude Code settings: a token
+5. Connection: a check of Anthropic's own addresses
+     every 15 minutes, unless your settings turn it off
+   Why: to see that they are genuine and that nobody sits in between.
+   It sends no prompt, code or key.
+   To turn it off: "disabled": true under "endpoint" in
+     $(shown "$cfg")
+
+6. One line in your own Claude Code settings: a token
      $(shown "$user_settings")
        $(new_or "$user_settings" 'your other settings are kept')
    Why: the sensor answers only a Claude Code that sends this token.
 
-6. Claude Code's managed settings (needs your password)
+7. Claude Code's managed settings (needs your password)
      $(shown "$managed_path")
        $managed_plan
    Why: this file sends each tool call to the sensor, and usage figures too.

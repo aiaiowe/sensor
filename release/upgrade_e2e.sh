@@ -139,6 +139,7 @@ feed='"url": "https://feed.aiaiowe.uk/community/"'
 grep -qF "$feed" "$HOME/.aiaiowe/sensor.json" || fail "the community feed is not on"
 grep -qF "\"dir\": \"$HOME/.aiaiowe/intel\"" "$HOME/.aiaiowe/sensor.json" || fail "no folder for the feed"
 grep -qF "NEW: every 15 minutes from https://feed.aiaiowe.uk/community/" "$w/out" || fail "the installer did not announce the download"
+grep -qx "5. Connection: a check of Anthropic.s own addresses" "$w/out" || fail "the endpoint check has no section of its own"
 recorded "now downloads the threat feed from https://feed.aiaiowe.uk/community/"
 case "$(ls -ln "$record")" in -rw-r--r--*" 0 "*) ;; *) fail "the record is not root's alone to write" ;; esac
 cp "$record" "$w/record"
