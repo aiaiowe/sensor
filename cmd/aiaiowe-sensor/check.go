@@ -64,10 +64,25 @@ func cmdCheck(args []string) error {
 }
 
 // terminal reports whether f is a terminal that wants colour. Piped output
-// stays plain: install.sh captures it.
+// stays plain unless CLICOLOR_FORCE is set: install.sh captures the output and
+// sets it when its own output is a terminal.
 func terminal(f *os.File) bool {
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" || os.Getenv("TERM") == "" {
+		return false
+	}
+	if v := os.Getenv("CLICOLOR_FORCE"); v != "" && v != "0" {
+		return true
+	}
 	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0 && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && os.Getenv("TERM") != ""
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// block pads a label into a solid block of colour. Plain text gets no padding.
+func block(st notice.Style, tag func(string) string, label string) string {
+	if st.Colour {
+		label = " " + label + " "
+	}
+	return tag(label)
 }
 
 func managedSettingsPath(goos string) string {
@@ -102,13 +117,13 @@ func check(w io.Writer, st notice.Style, base, token, managed, evidence string, 
 
 	// Say it is a test before the word BLOCKED appears, so nobody takes it for
 	// a real alert.
-	fmt.Fprintf(w, "\n%s  Asking the sensor about a harmless command. Nothing is run.\n", st.Warn("CANARY TEST"))
+	fmt.Fprintf(w, "\n%s  Asking the sensor about a harmless command. Nothing is run.\n", block(st, st.WarnTag, "CANARY TEST"))
 	reason, err := probe(cl, base, token)
 	if err != nil {
-		fmt.Fprintf(w, "%s     not blocked: %s\n%s\n\n", st.Bad("FAIL"), checkCommand, st.Bad("CANARY TEST FAILED"))
+		fmt.Fprintf(w, "%s     not blocked: %s\n%s\n\n", st.Bad("FAIL"), checkCommand, block(st, st.BadTag, "CANARY TEST FAILED"))
 		return fmt.Errorf("check: %w", err)
 	}
-	fmt.Fprintf(w, "%s  %s\n         %s\n%s  The sensor refused it, as it should.\n\n", st.Bad("BLOCKED"), checkCommand, notice.Printable(reason, 200), st.Good("CANARY TEST PASSED"))
+	fmt.Fprintf(w, "%s  %s\n         %s\n%s  The sensor refused it, as it should.\n\n", st.Bad("BLOCKED"), checkCommand, notice.Printable(reason, 200), block(st, st.GoodTag, "CANARY TEST PASSED"))
 
 	b, err := os.ReadFile(managed)
 	switch {

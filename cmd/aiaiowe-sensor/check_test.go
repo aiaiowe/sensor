@@ -59,6 +59,46 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 	}
 }
 
+// The first and last lines of the canary test are solid blocks of colour, and
+// removing the colour leaves the same words.
+func TestCanaryBlocks(t *testing.T) {
+	const amber, green, red = "\x1b[1;30;43m CANARY TEST \x1b[0m", "\x1b[1;30;42m CANARY TEST PASSED \x1b[0m", "\x1b[1;37;41m CANARY TEST FAILED \x1b[0m"
+	for answer, last := range map[string]string{denyAnswer: green, "": red} {
+		var out bytes.Buffer
+		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", 0)
+		first := strings.Index(out.String(), amber)
+		if first < 0 || strings.Index(out.String(), last) < first {
+			t.Errorf("want %q then %q in:\n%q", amber, last, &out)
+		}
+	}
+}
+
+func TestColourChoice(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, c := range []struct {
+		term, force, no string
+		want            bool
+	}{
+		{"xterm", "", "", false},
+		{"xterm", "0", "", false},
+		{"xterm", "1", "", true},
+		{"xterm", "1", "1", false},
+		{"dumb", "1", "", false},
+		{"", "1", "", false},
+	} {
+		t.Setenv("TERM", c.term)
+		t.Setenv("CLICOLOR_FORCE", c.force)
+		t.Setenv("NO_COLOR", c.no)
+		if got := terminal(f); got != c.want {
+			t.Errorf("%+v: got %v", c, got)
+		}
+	}
+}
+
 func TestCheckFails(t *testing.T) {
 	down := fakeSensor(t, "")
 	down.Close()

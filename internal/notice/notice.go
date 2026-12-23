@@ -53,6 +53,7 @@ func (s Style) Bold(t string) string    { return s.paint("1", t) }
 func (s Style) Dim(t string) string     { return s.paint("2", t) }
 func (s Style) BadTag(t string) string  { return s.paint("1;37;41", t) }
 func (s Style) WarnTag(t string) string { return s.paint("1;30;43", t) }
+func (s Style) GoodTag(t string) string { return s.paint("1;30;42", t) }
 
 // Person is the message for the person at the keyboard. decision is "deny",
 // "ask", "block" (a prompt) or "none" (noticed, not stopped).
