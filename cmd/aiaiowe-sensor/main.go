@@ -85,6 +85,8 @@ func main() {
 		err = cmdEnroll(os.Args[2:])
 	case "check":
 		err = cmdCheck(os.Args[2:])
+	case "hook-eval":
+		err = cmdHookEval(os.Args[2:])
 	case "hosts":
 		err = cmdHosts(os.Args[2:])
 	case "contact":
@@ -123,7 +125,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hosts|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hosts|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 

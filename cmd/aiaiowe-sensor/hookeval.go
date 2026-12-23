@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: 2026 The AIAIOWE authors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/notice"
+	"github.com/aiaiowe/sensor/internal/rules"
+)
+
+// knownEvents are the Claude Code hook events the evaluator recognises. A
+// recognised event other than PreToolUse gets no opinion (silence). Anything
+// NOT listed here — an empty name, a null body, an unknown event — is denied,
+// so a malformed event is refused rather than waved through as an allow.
+var knownEvents = map[string]bool{
+	hook.EventPreToolUse:         true,
+	hook.EventUserPromptSubmit:   true,
+	hook.EventPermissionRequest:  true,
+	hook.EventPostToolUse:        true,
+	hook.EventPostToolUseFailure: true,
+	"Notification":               true,
+	"Stop":                       true,
+	"SubagentStop":               true,
+	"PreCompact":                 true,
+	"SessionStart":               true,
+	"SessionEnd":                 true,
+}
+
+// baseEgressAllow is the allowlist the evaluator starts from in a cloud
+// container, which keeps no remembered-hosts file. It is the installer's
+// defaults plus AIAIOWE's own hosts and Anthropic's, so our feed and the
+// product's own links never read as an unknown host.
+var baseEgressAllow = []string{
+	"api.anthropic.com", "anthropic.com", "*.anthropic.com",
+	"claude.ai", "*.claude.ai", "claude.com", "*.claude.com",
+	"feed.aiaiowe.uk", "aiaiowe.uk", "*.aiaiowe.uk",
+	"github.com", "*.github.com", "*.githubusercontent.com",
+	"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org",
+}
+
+// cmdHookEval reads a single Claude Code hook event on stdin, runs the rules
+// engine in-process, and writes the hook's decision to stdout. It makes no
+// network call and keeps no state, so it can run inside a cloud session's
+// container as a plugin hook, where the loopback sensor cannot be reached.
+//
+// For a PreToolUse event it prints a deny or ask when a rule fires, and prints
+// nothing (an allow) otherwise. It never prints "allow", exactly as the server
+// never does. It fails closed: an event it cannot read, or that is malformed,
+// is denied. The command rules read the tool input; no command text leaves.
+//
+// With -unattended (the mode the cloud plugin uses) it suits a session with no
+// person at the keyboard: an "ask" would stall the thread, so it becomes a
+// deny, and the plain-text notice is dropped, since nothing is logged locally
+// for a person to inspect.
+func cmdHookEval(args []string) error {
+	fs := flag.NewFlagSet("hook-eval", flag.ExitOnError)
+	noColor := fs.Bool("no-color", false, "plain-text messages")
+	unattended := fs.Bool("unattended", false, "no person present: never ask (ask would stall the thread), only deny; drop the local notice")
+	fs.Parse(args)
+
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+	if err != nil {
+		return denyUnreadable("AIAIOWE guard could not read this call, so it blocked it.")
+	}
+	var in hook.Input
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return denyUnreadable("AIAIOWE guard could not read this call, so it blocked it.")
+	}
+	// An event name the guard does not recognise (including an empty name from
+	// {} or null) is refused rather than silently allowed.
+	if !knownEvents[in.HookEventName] {
+		return denyUnreadable("AIAIOWE guard did not recognise this event, so it blocked it.")
+	}
+	// A recognised event other than PreToolUse gets no opinion.
+	if in.HookEventName != hook.EventPreToolUse {
+		return nil
+	}
+	// A PreToolUse event must name a tool and carry an object tool_input, or no
+	// rule could read it. A string, array or other non-object input is refused.
+	if strings.TrimSpace(in.ToolName) == "" {
+		return denyUnreadable("AIAIOWE guard found no tool to check, so it blocked this call.")
+	}
+	if !objectOrEmpty(in.ToolInput) {
+		return denyUnreadable("AIAIOWE guard could not read this call's input, so it blocked it.")
+	}
+
+	// In the cloud guard the workspace.* tools are Cowork's shell and fetch by
+	// definition, so they are judged as Bash/WebFetch only; the MCP
+	// server-approval check must not run on them. A cloud container carries no
+	// approved-server list, so that check would otherwise deny every workspace
+	// call. The engine decides "is this Cowork?" from the transcript path, and
+	// a cloud transcript may not carry the marker, so set it here.
+	if strings.HasPrefix(in.ToolName, "mcp__workspace__") && !in.Cowork() {
+		in.TranscriptPath += "/local-agent-mode-sessions/"
+	}
+
+	e, err := rules.New(rules.Config{EgressAllow: egressAllow()})
+	if err != nil {
+		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
+	}
+	res := e.Evaluate(&in)
+	if res.Action < rules.ActionAsk {
+		return nil // nothing to object to: allow the call to proceed
+	}
+	decision := res.Action.String()
+	// With no person present, an "ask" cannot be answered and would stall the
+	// thread. Turn it into a deny (fail-safe) so the thread keeps moving and the
+	// call is refused rather than hanging. Floor rules (destructive, secret-path,
+	// pipe-to-shell) and attack-feed hosts already deny, so they are unaffected.
+	// The deny names the host or trigger, and the owner can add a host to the
+	// allowlist to permit it. (Whether an unknown host should deny or be allowed
+	// with a notice is a policy choice for the owner; this is the fail-safe
+	// default.)
+	if *unattended && res.Action == rules.ActionAsk {
+		decision = rules.ActionDeny.String()
+	}
+	out := hook.PreToolUseOutput{
+		HookSpecificOutput: hook.PreToolUseDecision{
+			HookEventName:            hook.EventPreToolUse,
+			PermissionDecision:       decision,
+			PermissionDecisionReason: notice.Model(res, decision),
+		},
+	}
+	// The plain-text notice ends with "Logged on this machine…", which is not
+	// true in a cloud container (no local sensor, no evidence log), so it is
+	// omitted in unattended mode; the model-facing reason still explains why.
+	if !*unattended {
+		out.SystemMessage = notice.Person(&in, res, decision, notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))})
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+		return err // a write that could not complete must not look like an allow
+	}
+	return nil
+}
+
+// objectOrEmpty reports whether tool_input is absent, JSON null, or a JSON
+// object. A string, array or scalar returns false: no rule could read it.
+func objectOrEmpty(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return true
+	}
+	var m map[string]any
+	return json.Unmarshal(raw, &m) == nil
+}
+
+// egressAllow is the baseline allowlist plus any hosts the owner set in
+// AIAIOWE_EGRESS_ALLOW (comma, space or newline separated). An export in the
+// agent's shell does not reach the hook process. The env section of a Claude
+// Code settings file might, so an edit of those files is itself a hit
+// (aiw.guard.agent_settings), and a repository's own settings file deserves a read.
+func egressAllow() []string {
+	allow := append([]string(nil), baseEgressAllow...)
+	for _, h := range strings.FieldsFunc(os.Getenv("AIAIOWE_EGRESS_ALLOW"), func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	}) {
+		if h != "" {
+			allow = append(allow, h)
+		}
+	}
+	return allow
+}
+
+// denyUnreadable prints a deny for a call the guard could not evaluate. It
+// returns the write error, so a broken stdout gives a non-zero exit that the
+// plugin's onFailure:block turns into a deny rather than a silent allow.
+func denyUnreadable(reason string) error {
+	out := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
+		HookEventName:            hook.EventPreToolUse,
+		PermissionDecision:       "deny",
+		PermissionDecisionReason: reason + " [aiw.guard.unreadable] Say no unless you know what it does.",
+	}}
+	fmt.Fprintln(os.Stderr, "aiaiowe-sensor hook-eval:", reason)
+	return json.NewEncoder(os.Stdout).Encode(out)
+}
