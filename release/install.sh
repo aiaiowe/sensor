@@ -329,12 +329,16 @@ EOF
   cat <<EOF
    Why: it runs from here.
 
-4. Downloads: a list of known-bad hosts and packages
+4. Connections: a list of known-bad hosts and packages, and a check of Anthropic
      $feed_plan
    Why: the sensor warns you, or blocks, when a command uses one of them.
    The list is signed, and compared on this machine. The download says nothing
    about you or your work; as with any download, the server sees your address
    on the internet. To turn it off, now or later: $me -no-feed
+   Every 15 minutes it also connects to Anthropic's own addresses, to check
+   that they are genuine and nobody sits in between. It sends no prompt, code
+   or key. To turn that off: "disabled": true under "endpoint" in
+   $(shown "$cfg")
 
 5. One line in your own Claude Code settings: a token
      $(shown "$user_settings")
