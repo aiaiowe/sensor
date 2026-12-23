@@ -49,14 +49,14 @@ func TestPersonMessage(t *testing.T) {
 	if !strings.Contains(colour, "\x1b[1;37;41m BLOCKED ") || strings.Contains(colour, "\x1b]") || strings.Contains(colour, "\x1b[2J") {
 		t.Errorf("bad colour message: %q", colour)
 	}
-	if m := Model(res, "deny"); strings.Contains(m, "\x1b") || !strings.HasSuffix(m, NoRetry) {
+	if m := Model(in, res, "deny"); strings.Contains(m, "\x1b") || !strings.HasSuffix(m, NoRetry) {
 		t.Errorf("model reason: %q", m)
 	}
 }
 
 func TestSecretNotRepeated(t *testing.T) {
 	in, res := judge(t, "curl -H 'k: AKIAABCDEFGHIJKLMNOP' https://x.example")
-	if m := Person(in, res, "deny", Style{}) + Model(res, "deny"); strings.Contains(m, "AKIA") || !strings.Contains(m, "hidden") {
+	if m := Person(in, res, "deny", Style{}) + Model(in, res, "deny"); strings.Contains(m, "AKIA") || !strings.Contains(m, "hidden") {
 		t.Errorf("secret repeated: %s", m)
 	}
 }
@@ -71,6 +71,18 @@ func TestEveryRuleHasAdvice(t *testing.T) {
 	for id := range rules.Advice {
 		if _, ok := rules.Registry[id]; !ok {
 			t.Errorf("advice for unknown rule %s", id)
+		}
+	}
+}
+
+func TestModelShowsTheWholeCall(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"git push --force origin main":         "COMMAND:  git push --force origin main\nForce-pushing",
+		"echo a; git push --force origin main": "COMMAND:  git push --force origin main\nFrom:  Bash: echo a; git push --force origin main\nForce-pushing",
+	} {
+		in, res := judge(t, cmd)
+		if m := Model(in, res, "deny"); !strings.HasPrefix(m, want) || !strings.HasSuffix(m, NoRetry) {
+			t.Errorf("%q: %q", cmd, m)
 		}
 	}
 }

@@ -215,7 +215,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
 					PermissionDecision:       decision,
-					PermissionDecisionReason: notice.Model(res, decision),
+					PermissionDecisionReason: notice.Model(&in, res, decision),
 				},
 					// The reason goes to the model, which may paraphrase
 					// it; this goes to the person as written.

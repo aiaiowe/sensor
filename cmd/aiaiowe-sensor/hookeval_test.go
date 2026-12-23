@@ -267,3 +267,14 @@ func TestHookEvalGuardVersion(t *testing.T) {
 		}
 	})
 }
+
+// TestHookEvalShowsFullCommand: a deny names the command as the agent ran it,
+// so a flagged fragment ("rm -rf ~") inside a harmless "echo rm -rf ~" is not
+// read as a real delete. The fragment still appears; the full command is added.
+func TestHookEvalShowsFullCommand(t *testing.T) {
+	bin := buildHookEval(t)
+	out, _ := runHookEval(t, bin, pre("Bash", `{"command":"echo rm -rf ~"}`), "-unattended")
+	if !strings.Contains(out, "echo rm -rf ~") {
+		t.Fatalf("refusal does not show the full command: %q", out)
+	}
+}

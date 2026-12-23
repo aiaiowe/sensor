@@ -147,7 +147,7 @@ func cmdHookEval(args []string) error {
 		HookSpecificOutput: hook.PreToolUseDecision{
 			HookEventName:            hook.EventPreToolUse,
 			PermissionDecision:       decision,
-			PermissionDecisionReason: notice.Model(res, decision) + versionSuffix(),
+			PermissionDecisionReason: notice.Model(&in, res, decision) + versionSuffix(),
 		},
 	}
 	// The plain-text notice ends with "Logged on this machine…", which is not

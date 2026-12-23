@@ -119,9 +119,9 @@ const NoRetry = " Do not retry this in another form. Tell the user what you were
 
 // Model is the reason given to the agent, and shown in the permission
 // dialog. Always plain text, so the trigger gets a line of its own.
-func Model(res rules.Result, decision string) string {
+func Model(in *hook.Input, res rules.Result, decision string) string {
 	var parts []string
-	for _, h := range shown(res) {
+	for i, h := range shown(res) {
 		t := h.Reason
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			t = contact(res)
@@ -129,7 +129,14 @@ func Model(res rules.Result, decision string) string {
 			t += " " + a
 		}
 		t += " [" + h.RuleID + "]"
-		if kind, l := lead(h); l != "" {
+		kind, l := lead(h)
+		// The whole call under the part that matched, which may be only an
+		// argument in it. A secret stays hidden, and a long call is cut. An
+		// ask needs no such line: Claude Code shows the call in its dialog.
+		if from := subject(in, res); i == 0 && decision == "deny" && from != in.ToolName && from != in.ToolName+": "+l {
+			t = "From:  " + from + "\n" + t
+		}
+		if l != "" {
 			t = kind + ":  " + l + "\n" + t
 		}
 		parts = append(parts, t)
