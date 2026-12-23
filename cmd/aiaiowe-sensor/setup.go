@@ -39,6 +39,7 @@ func cmdSetup(args []string) error {
 	url := fs.String("url", "https://metrics.aiaiowe.uk", "metrics server")
 	sensorPath := fs.String("sensor-path", "", "installed sensor binary (default: this binary)")
 	noService := fs.Bool("no-service", false, "do not install a launchd/systemd service")
+	checkOnly := fs.Bool("check", false, "change nothing; print what setup would put right, one item per line")
 	fs.Parse(args)
 	if os.Geteuid() == 0 {
 		return errors.New("setup: run as the developer, not root (install.sh does the root steps)")
@@ -54,6 +55,12 @@ func cmdSetup(args []string) error {
 		}
 	}
 	cfg := filepath.Join(*dir, "sensor.json")
+	if *checkOnly {
+		for _, l := range setupDiffs(runtime.GOOS, home, bin, cfg, *code, *url, os.Getenv(feedEnv)) {
+			fmt.Println(l)
+		}
+		return nil
+	}
 
 	if _, err := os.Stat(cfg); errors.Is(err, os.ErrNotExist) {
 		if err := cmdInit([]string{"-dir", *dir}); err != nil {
@@ -128,6 +135,46 @@ func setFeed(cfgPath, mode string) error {
 		return nil
 	}
 	return saveConfig(cfgPath, c)
+}
+
+// setupDiffs lists, in words for the person at the keyboard, what setup would
+// change. Nothing listed means that a second setup would change nothing.
+func setupDiffs(goos, home, bin, cfg, code, url, feed string) []string {
+	c, err := config.Load(cfg)
+	if errors.Is(err, os.ErrNotExist) {
+		return []string{"the sensor's settings are missing: " + shellPath(cfg)}
+	} else if err != nil {
+		return []string{fmt.Sprintf("the sensor's settings do not load: %v", err)}
+	}
+	var out []string
+	switch {
+	case feed == "on" && (c.Intel.URL == "" || c.Intel.Dir == ""):
+		out = append(out, "download a signed list of known-bad hosts every 15 minutes, from "+communityFeed)
+	case feed == "off" && c.Intel.URL+c.Intel.LiveURL != "":
+		out = append(out, "stop downloading the list of known-bad hosts")
+	}
+	if code != "" && c.Upload.URL == "" {
+		out = append(out, "send usage figures to "+url+", never your prompts or code")
+	}
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if token, err := loadToken(c.TokenEnv, filepath.Join(filepath.Dir(cfg), "token")); err != nil || token != userSetting(settings, c.TokenEnv) {
+		out = append(out, "the sensor's token is missing or different in "+shellPath(settings))
+	}
+	path, want, err := renderService(goos, home, bin, cfg, filepath.Dir(cfg))
+	if err != nil {
+		out = append(out, err.Error())
+	} else if have, err := os.ReadFile(path); err != nil || !bytes.Equal(have, want) {
+		out = append(out, "the background service is missing or different: "+shellPath(path))
+	}
+	cl := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}
+	resp, err := cl.Get("http://" + c.Listen + "/v0/healthz")
+	if err == nil {
+		resp.Body.Close()
+	}
+	if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get(server.VersionHeader) != version {
+		out = append(out, "the sensor is not running, or it is another version")
+	}
+	return out
 }
 
 // waitHealthy polls the sensor until version want answers, so that install.sh

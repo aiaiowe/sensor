@@ -60,11 +60,31 @@ release() { # release VERSION [KEY]: a signed release directory
     (cd "$top" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-X main.version=$1" -o "$d/$s" ./cmd/aiaiowe-sensor)
   fi
   (cd "$top" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-X main.version=$1" -o "$d/$r" ./cmd/aiaiowe-run)
-  (cd "$d" && sha "$s" "$r" > SHA256SUMS)
+  cp "$top/release/uninstall.sh" "$d/"
+  (cd "$d" && sha "$s" "$r" uninstall.sh > SHA256SUMS)
   rm -f "$d/SHA256SUMS.sig"
   ssh-keygen -q -Y sign -f "${2:-$w/key}" -n aiaiowe-release "$d/SHA256SUMS" 2>/dev/null
 }
 inst() { sh "$w/install.sh" "$@" >"$w/out" 2>&1; }
+# As Homebrew's aiaiowe-install. Not "VAR=x inst": macOS sh keeps VAR set after that.
+inst_brew() { env AIAIOWE_BREW_PREFIX="$b" sh "$w/install.sh" "$@" >"$w/out" 2>&1; }
+printed() { for want in "$@"; do grep -qF -- "$want" "$w/out" || fail "did not print: $want"; done; }
+# typed ANSWERS ARGS...: the installer in a terminal, with ANSWERS typed at it.
+typed() {
+  keys=$1; shift
+  python3 -c 'import os, pty, sys
+keys = iter(sys.argv[1]); seen = b""
+pid, fd = pty.fork()
+if pid == 0: os.execvp("sh", ["sh"] + sys.argv[2:])
+while True:
+    try: b = os.read(fd, 4096)
+    except OSError: break
+    if not b: break
+    sys.stdout.buffer.write(b); seen += b
+    if seen.endswith(b"with the reason): "):
+        seen = b""; os.write(fd, next(keys, "n").encode() + b"\n")
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' "$keys" "$w/install.sh" "$@" >"$w/out" 2>&1
+}
 answers() { # answers VERSION: the live sensor is VERSION, on disk and on the port
   [ "$("$bin" version)" = "$1" ] || fail "installed $("$bin" version), want $1"
   got=$(curl -fsSi http://127.0.0.1:47811/v0/healthz | tr -d '\r' | sed -n 's/^X-Aiaiowe-Version: //p') || fail "no sensor answering, want $1"
@@ -102,12 +122,16 @@ sed '/"intel": *{/,/}/d' "$HOME/.aiaiowe/sensor.json" > "$w/old.json"
 if grep -q '"intel"' "$w/old.json"; then fail "the test config still has an intel section"; fi
 cat "$w/old.json" > "$HOME/.aiaiowe/sensor.json"
 "$bin" endpoints -config "$HOME/.aiaiowe/sensor.json" >"$w/out" 2>&1 || fail "the test config does not load"
+if typed wn -from "$w/9.0.1"; then fail "went ahead after no"; fi
+printed "from 0.2.0 to 9.0.1:" "the program is replaced; 0.2.0 is kept" "NEW: it downloads" "Go ahead?" "1. The sensor program" "Nothing was changed."
+answers 0.2.0; cmp -s "$record" "$w/record" || fail "a no wrote to the record"
+ok "in a terminal: a short list, every file after w, and no means no"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
 answers 9.0.1; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 0.2.0 ] || fail "previous version not kept"
-for want in "RUNNING  aiaiowe-sensor 9.0.1" "CANARY TEST  " "BLOCKED  echo rm -rf ~" "CANARY TEST PASSED" "WIRED "; do
-  grep -qF "$want" "$w/out" || fail "installer did not print: $want"
-done
+printed "  tested " "  installed " "  running     9.0.1" "  connected " "CANARY TEST  " "BLOCKED  echo rm -rf ~" "CANARY TEST PASSED" "Then you are covered."
+if grep -qE "^(kept|wrote|set) " "$w/out"; then fail "internal messages shown"; fi
+"$bin" check -recent 0 | grep -q "^WIRED " || fail "not wired"
 recorded "changed the sensor from 0.2.0 to 9.0.1"
 recorded "changed    $bin"
 recorded "$(shown "$managed")"
@@ -117,6 +141,17 @@ grep -qF "\"dir\": \"$HOME/.aiaiowe/intel\"" "$HOME/.aiaiowe/sensor.json" || fai
 grep -qF "NEW: every 15 minutes from https://feed.aiaiowe.uk/community/" "$w/out" || fail "the installer did not announce the download"
 recorded "now downloads the threat feed from https://feed.aiaiowe.uk/community/"
 case "$(ls -ln "$record")" in -rw-r--r--*" 0 "*) ;; *) fail "the record is not root's alone to write" ;; esac
+cp "$record" "$w/record"
+inst -from "$w/9.0.1" || fail "the same version again"
+printed "9.0.1 is already running and every file is as it should be. Nothing was changed." "CANARY TEST PASSED" "-repair"
+cmp -s "$record" "$w/record" || fail "nothing to do, but the record changed"
+rm "$HOME/.claude/settings.json"
+typed y -from "$w/9.0.1" || fail "put right"
+printed "This will put these right:" "token is missing or different"
+if grep -q "the program is not" "$w/out"; then fail "a false alarm"; fi
+inst -repair -from "$w/9.0.1" || fail "-repair"
+recorded "every file was already as it should be"
+ok "the same version again: nothing to do, or only what is wrong; -repair puts every file back"
 ok "upgrade 0.2.0 to 9.0.1; the installer shows a block and writes down what it changed"
 
 inst -from "$w/9.0.2" -policy-helper || fail "upgrade with helper"
@@ -128,7 +163,7 @@ if grep -qF "$feed" "$HOME/.aiaiowe/sensor.json"; then fail "-no-feed did not la
 recorded "no longer downloads the threat feed"
 inst -from "$w/9.0.2" -feed || fail "-feed"
 grep -qF "$feed" "$HOME/.aiaiowe/sensor.json" || fail "-feed did not turn it on"
-grep -q "^WIRED " "$w/out" || fail "check does not see the hook behind the policy helper"
+"$bin" check -recent 0 | grep -q "^WIRED " || fail "check does not see the hook behind the policy helper"
 /usr/local/bin/aiaiowe-policy-helper | grep -q managedSettings || fail "helper"
 if inst -from "$w/9.0.1"; then fail "downgrade accepted"; fi
 answers 9.0.2
@@ -178,8 +213,6 @@ ok "no version starts: fail-closed settings are switched off, loudly"
 sleep 1
 inst -from "$w/9.0.2" || fail "repair"
 answers 9.0.2; [ ! -e "$managed.aiaiowe-off" ] || fail "leftover off file"
-inst -from "$w/9.0.2" || fail "install the same version again"
-recorded "every file was already as it should be"
 grep -q policyHelper "$managed" || fail "managed settings not restored"
 ok "rerun repairs it"
 
@@ -203,10 +236,31 @@ if grep -q cleanupPeriodDays "$managed"; then fail "edited settings not replaced
 answers 9.0.2
 ok "-policy-helper -replace-managed wires the helper in, even if it was already installed"
 
-sh "$top/release/uninstall.sh" >"$w/out" 2>&1 || fail uninstall
+sh /usr/local/libexec/aiaiowe/uninstall.sh >"$w/out" 2>&1 || fail uninstall
 recorded "removed the sensor"
 [ -e "$HOME/.aiaiowe/evidence.jsonl" ] || fail "uninstall without -purge deleted the evidence log"
+typed y -from "$w/9.0.2" || fail "first install"
+printed "AIAIOWE sensor 9.0.2. Signature good" "This will:" "use the settings, keys and log you already have" "What you will notice in Claude Code:" "/goal" "To undo it:     sh /usr/local/libexec/aiaiowe/uninstall.sh" "Then you are covered."
+answers 9.0.2
+ok "a first install in a terminal"
+b=$w/brew; mkdir -p "$b/bin"; touch "$b/bin/aiaiowe-install"
+note=$b/etc/aiaiowe-sensor/THE-SENSOR-IS-STILL-RUNNING.txt
+inst_brew -from "$w/9.0.2" || fail "as aiaiowe-install"
+printed "$note" "aiaiowe-uninstall"
+[ -f "$note" ] || fail "no note for brew uninstall"
+recorded "$note"
+inst -from "$w/9.0.2" || fail "install.sh beside Homebrew"
+printed "Nothing was changed."; [ -f "$note" ] || fail "install.sh forgot Homebrew's copy"
+rm "$b/bin/aiaiowe-install"
+"$bin" check -recent 0 | grep -qF "Homebrew's copy is gone" || fail "check does not notice"
+inst -from "$w/9.0.2" || fail "install.sh after brew uninstall"
+[ ! -e "$note" ] || fail "the note stayed"
+if "$bin" check -recent 0 | grep -qF "Homebrew's copy"; then fail "check still speaks of Homebrew"; fi
+touch "$b/bin/aiaiowe-install"
+inst_brew -from "$w/9.0.2" || fail "as aiaiowe-install again"
+ok "installed through Homebrew, and after brew uninstall"
 sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
+printed "brew uninstall aiaiowe-sensor"; [ ! -e "$note" ] || fail "uninstall left the note"
 for f in "$bin" /usr/local/bin/aiaiowe-policy-helper /usr/local/libexec/aiaiowe "$managed" "$HOME/.aiaiowe" "$record"; do
   [ ! -e "$f" ] || fail "uninstall left $f"
 done

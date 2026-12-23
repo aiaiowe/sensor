@@ -42,7 +42,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 	ts := fakeSensor(t, denyAnswer)
 	managed := filepath.Join(t.TempDir(), "managed.json")
 	var out bytes.Buffer
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", managed+".none", 5); err != nil {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", "none", managed+".none", 5); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"RUNNING  aiaiowe-sensor 9.9.9", "CANARY TEST  Asking the sensor about a harmless command. Nothing is run.\nBLOCKED  echo rm -rf ~\n         [aiw.bash.destructive] no\nCANARY TEST PASSED", "WARNING  Claude Code is not covered", "No tool calls blocked"} {
@@ -54,7 +54,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", "none", managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
 		t.Errorf("err %v, output:\n%s", err, &out)
 	}
 }
@@ -65,7 +65,7 @@ func TestCanaryBlocks(t *testing.T) {
 	const amber, green, red = "\x1b[1;30;43m CANARY TEST \x1b[0m", "\x1b[1;30;42m CANARY TEST PASSED \x1b[0m", "\x1b[1;37;41m CANARY TEST FAILED \x1b[0m"
 	for answer, last := range map[string]string{denyAnswer: green, "": red} {
 		var out bytes.Buffer
-		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", "none", 0)
+		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", "none", "none", 0)
 		first := strings.Index(out.String(), amber)
 		if first < 0 || strings.Index(out.String(), last) < first {
 			t.Errorf("want %q then %q in:\n%q", amber, last, &out)
@@ -87,7 +87,7 @@ func TestCheckPaths(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, record, "none", 0); err != nil {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, record, "none", "none", 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{managed, record} {
@@ -99,6 +99,41 @@ func TestCheckPaths(t *testing.T) {
 		if got := shellPath(in); got != want {
 			t.Errorf("shellPath(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// "brew uninstall" leaves the sensor running without a word, so check says it.
+func TestCheckNoticesThatBrewsCopyIsGone(t *testing.T) {
+	ts := fakeSensor(t, denyAnswer)
+	prefix := t.TempDir()
+	marker, tool := filepath.Join(prefix, "marker"), filepath.Join(prefix, "bin", "aiaiowe-install")
+	run := func() string {
+		var out bytes.Buffer
+		if err := check(&out, notice.Style{}, ts.URL, "tok", "none", "none", marker, "none", 0); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	const want = "Homebrew's copy is gone"
+	if strings.Contains(run(), want) {
+		t.Error("said so without Homebrew")
+	}
+	if err := os.Mkdir(filepath.Dir(tool), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for p, b := range map[string]string{marker: prefix + "\n", tool: "x"} {
+		if err := os.WriteFile(p, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Contains(run(), want) {
+		t.Error("said so while the copy is there")
+	}
+	if err := os.Remove(tool); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(run(), want) {
+		t.Error("said nothing")
 	}
 }
 
@@ -139,7 +174,7 @@ func TestCheckFails(t *testing.T) {
 		"wrong token": {fakeSensor(t, denyAnswer).URL, "bad"},
 	} {
 		var out bytes.Buffer
-		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
+		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
 			t.Errorf("%s: err %v, output:\n%s", name, err, &out)
 		}
 	}
