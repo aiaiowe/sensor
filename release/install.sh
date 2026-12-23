@@ -25,7 +25,9 @@
 #   2. checks SHA256SUMS.sig with ssh-keygen against the AIAIOWE hardware root
 #      keys embedded below (each release is signed by a maintainer's YubiKey,
 #      not by CI), then checks every binary against SHA256SUMS
-#   3. shows the list of changes and asks
+#   3. compares: if this version runs and every file is as it should be, it says
+#      so and stops. Otherwise it shows the list of changes and asks; "w" shows
+#      every file with the reason
 #   4. with sudo: copies them to a root-owned staging directory, checks them
 #      again there, and test-runs the new sensor on your existing config
 #   5. with sudo: swaps them into /usr/local/bin and /usr/local/libexec/aiaiowe,
@@ -49,6 +51,7 @@
 #   -managed           undo an earlier -no-managed
 #   -no-feed           do not download the list of known-bad hosts and packages
 #   -feed              undo an earlier -no-feed
+#   -repair            put every file back, even if nothing looks wrong
 #   -replace-managed   replace AIAIOWE managed settings that were edited by hand
 #   -yes               do not ask before making the changes
 #   -dry-run           verify, show what would change, install nothing
@@ -56,7 +59,7 @@ set -eu
 
 REPO_URL=https://github.com/aiaiowe/sensor
 code='' url=https://metrics.aiaiowe.uk version='' from='' managed='' dry=0
-rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed=''
+rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed='' repair=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -code) code=${2:?-code needs a value}; shift 2 ;;
@@ -70,6 +73,7 @@ while [ $# -gt 0 ]; do
     -managed) managed=1; shift ;;
     -no-feed) feed=off; shift ;;
     -feed) feed=on; shift ;;
+    -repair) repair=1; shift ;;
     -replace-managed) replace=1; shift ;;
     -yes) yes=1; shift ;;
     -dry-run) dry=1; shift ;;
@@ -106,6 +110,21 @@ cfg=$HOME/.aiaiowe/sensor.json
 off="$managed_path.aiaiowe-off"
 user_settings=$HOME/.claude/settings.json
 record=/var/log/aiaiowe-changes.log   # root-owned: an agent cannot rewrite it
+
+# Homebrew's aiaiowe-install says which Homebrew it belongs to. The commands
+# this script tells you to use depend on that.
+brew=${AIAIOWE_BREW_PREFIX:-}
+case "$brew" in /*) [ -d "$brew" ] || brew='' ;; *) brew='' ;; esac
+if [ -n "$brew" ]; then me=aiaiowe-install unme=aiaiowe-uninstall
+else me="sh install.sh" unme="sh $lib/uninstall.sh"; fi
+# "brew uninstall" cannot run code of ours, but it lists what is left in here.
+note_in=etc/aiaiowe-sensor/THE-SENSOR-IS-STILL-RUNNING.txt
+brew_note=$brew/$note_in
+# Installed with Homebrew before, and Homebrew's copy has since been removed?
+old_brew=$(cat "$lib/brew" 2>/dev/null) || old_brew=''
+case "$old_brew" in /*) ;; *) old_brew='' ;; esac
+left_brew=0
+if [ -z "$brew" ] && [ -n "$old_brew" ] && [ ! -e "$old_brew/bin/aiaiowe-install" ]; then left_brew=1; fi
 case "$goos" in
   darwin) service=$HOME/Library/LaunchAgents/uk.aiaiowe.sensor.plist ;;
   *) service=$HOME/.config/systemd/user/aiaiowe-sensor.service ;;
@@ -135,7 +154,7 @@ if [ -x "$bin" ]; then old_ver=$("$bin" version 2>/dev/null) || old_ver=unknown;
 if [ "$rollback" -eq 1 ]; then
   [ -x "$prev/aiaiowe-sensor" ] || die "no earlier version to go back to in $prev"
   ver=$("$prev/aiaiowe-sensor" version) || die "the earlier version does not run"
-  echo "Rolling back ${old_ver:-nothing} to $ver"
+  headline="AIAIOWE sensor $ver, the version kept by the last upgrade."
 else
   # ssh-keygen -Y needs OpenSSH 8.1 or later with sk-ed25519 verify support.
   ssh_ver=$(ssh -V 2>&1 | sed -n 's/^OpenSSH_\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')
@@ -160,13 +179,12 @@ else
   sensor_file="aiaiowe-sensor_${ver}_${goos}_${goarch}"
   run_file="aiaiowe-run_${ver}_${goos}_${goarch}"
   if [ -n "$from" ]; then
-    echo "Using $version for $goos/$goarch from $from"
-    for f in SHA256SUMS SHA256SUMS.sig "$sensor_file" "$run_file"; do
+    for f in SHA256SUMS SHA256SUMS.sig "$sensor_file" "$run_file" uninstall.sh; do
       cp "$from/$f" "$tmp/$f" || die "missing in $from: $f"
     done
   else
     echo "Downloading $version for $goos/$goarch"
-    for f in SHA256SUMS SHA256SUMS.sig "$sensor_file" "$run_file"; do
+    for f in SHA256SUMS SHA256SUMS.sig "$sensor_file" "$run_file" uninstall.sh; do
       curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$f" "$REPO_URL/releases/download/$version/$f" || die "download failed: $f"
     done
   fi
@@ -176,20 +194,19 @@ cat > "$tmp/release_signers" <<'SIGNERS'
 aiaiowe-root-1 namespaces="aiaiowe-release" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIK7SU6B6kaJjT5aeb1bSqYaGQ86DkpLNmZ1ITDiF3pKQAAAAC3NzaDphaWFpb3dl
 aiaiowe-root-2 namespaces="aiaiowe-release" sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMbrgmMNtPCSmUIDs2OdosOPDK+GT5Rc2pYEpmswqzboAAAAEnNzaDphaWFpb3dlLXJvb3QtMg==
 SIGNERS
-  # verify_dir DIR: root signature on DIR/SHA256SUMS, then both binaries. The
-  # file names carry the version, so the signature covers that too.
+  # verify_dir DIR: root signature on DIR/SHA256SUMS, then both binaries and the
+  # uninstaller. The file names carry the version, so the signature covers that.
   verify_dir() {
     who=$(ssh-keygen -Y find-principals -f "$1/release_signers" -s "$1/SHA256SUMS.sig" 2>/dev/null | head -1) || true
     [ -n "$who" ] || die "SHA256SUMS.sig is not signed by an AIAIOWE root key"
     ssh-keygen -Y verify -f "$1/release_signers" -I "$who" -n aiaiowe-release \
       -s "$1/SHA256SUMS.sig" < "$1/SHA256SUMS" >/dev/null || die "signature check failed"
-    sums=$(grep -E "^[0-9a-f]{64}  ($sensor_file|$run_file)\$" "$1/SHA256SUMS") || die "SHA256SUMS does not list $version for $goos/$goarch"
-    [ "$(printf '%s\n' "$sums" | wc -l)" -eq 2 ] || die "SHA256SUMS does not list $version for $goos/$goarch once"
+    sums=$(grep -E "^[0-9a-f]{64}  ($sensor_file|$run_file|uninstall\.sh)\$" "$1/SHA256SUMS") || die "SHA256SUMS does not list $version for $goos/$goarch"
+    [ "$(printf '%s\n' "$sums" | wc -l)" -eq 3 ] || die "SHA256SUMS does not list $version for $goos/$goarch once"
     (cd "$1" && printf '%s\n' "$sums" | sha -c - >/dev/null) || die "checksum mismatch"
   }
   verify_dir "$tmp"
-  echo "Signature: good, by $who"
-  echo "Checksums: good"
+  headline="AIAIOWE sensor $ver. Signature good ($who), checksums good."
   # A signed but old release is still signed: do not let a stale mirror or tap
   # quietly bring back a fixed bug.
   if [ -n "$old_ver" ] && [ "$old_ver" != unknown ] && older "$ver" "$old_ver" && [ "$downgrade" -eq 0 ] && [ "$dry" -eq 0 ]; then
@@ -226,7 +243,8 @@ case "$managed" in 0) no_managed=1 ;; 1) ;; *) if [ -e "$lib/no-managed" ]; then
 if [ -z "$feed" ]; then if [ -e "$lib/no-feed" ]; then feed=off; else feed=on; fi; fi
 # feed_url: where the sensor downloads its threat feed from, if anywhere.
 feed_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"url": *"\([^"]*\)".*/\1/p' "$cfg"; }
-was_feed=$(feed_url)
+live_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"live_url": *"\([^"]*\)".*/\1/p' "$cfg"; }
+was_feed=$(feed_url) was_live=$(live_url)
 
 # ---- say what will change, and why, before changing it ----
 
@@ -241,13 +259,37 @@ elif [ "$state" = foreign ]; then managed_plan='left alone: it was not written b
 elif [ "$state" = edited ] && [ "$replace" -eq 0 ]; then managed_plan='left alone: it was edited by hand'
 else managed_plan=$(new_or "$managed_path" 'updated only if this version needs it; the old file is kept beside it'); fi
 
+# Would the managed settings change? Ask the new version, as you.
+managed_as=$state
+if [ "$state" = none ] || [ "$state" = edited ]; then managed_as=plain; fi
+if [ "$asked_helper" -eq 1 ] || { [ "$state" = none ] && [ "$want_helper" -eq 1 ]; }; then managed_as=helper; fi
+managed_change=yes
+if [ "$no_managed" -eq 1 ] || [ "$state" = foreign ] || { [ "$state" = edited ] && [ "$replace" -eq 0 ]; }; then managed_change=no
+elif [ -f "$cfg" ]; then
+  if [ "$rollback" -eq 1 ]; then new_bin=$prev/aiaiowe-sensor; else new_bin=$tmp/$sensor_file; chmod 0755 "$new_bin"; fi
+  if [ "$managed_as" = helper ]; then new=$("$new_bin" managed-settings -config "$cfg" -policy-helper "$helper" 2>/dev/null) || new=''
+  else new=$("$new_bin" managed-settings -config "$cfg" 2>/dev/null) || new=''; fi
+  if [ -z "$new" ]; then managed_change=maybe
+  elif [ "$new" = "$current" ]; then managed_change=no; managed_plan='no change'
+  elif [ -n "$current" ]; then managed_plan='updated; the old file is kept beside it'; fi
+fi
+managed_new=no
+if [ "$state" = none ] && [ "$no_managed" -eq 0 ]; then managed_new=yes; fi
+
 feed_from=${was_feed:-https://feed.aiaiowe.uk/community/}
+if [ -n "$was_live" ]; then feed_from="the live feed, $was_live, or if that fails from $feed_from"; fi
 if [ "$feed" = off ]; then feed_plan='off, because you chose -no-feed'
-elif [ "$rollback" -eq 1 ]; then feed_plan="as now: ${was_feed:-off}"
+elif [ "$rollback" -eq 1 ] && [ -z "$was_feed" ]; then feed_plan='as now: off'
 elif [ -n "$was_feed" ]; then feed_plan="as now: every 15 minutes from $feed_from"
 else feed_plan="NEW: every 15 minutes from $feed_from"; fi
 
-cat <<EOF
+if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then undo_with="To undo it:     $me -rollback"
+elif [ -n "$old_ver" ]; then undo_with="To remove it:   $unme"
+else undo_with="To undo it:     $unme"; fi
+
+# every_file: the whole list, with the reasons.
+every_file() {
+  cat <<EOF
 
 This will $doing. What changes, and why:
 
@@ -255,15 +297,20 @@ This will $doing. What changes, and why:
      $(shown "$bin")
        $(new_or "$bin" 'replaced')
      $(shown "$lib")/
-       its launcher, and the version it replaces
+       its launcher, its uninstaller, and the version it replaces
 EOF
-if [ "$want_helper" -eq 1 ]; then cat <<EOF
+  if [ "$want_helper" -eq 1 ]; then cat <<EOF
      $(shown "$helper")
        $(new_or "$helper" 'replaced'): gives Claude Code its settings (-policy-helper)
 EOF
-fi
-cat <<EOF
-   Why: root owns these, so a coding agent running as you cannot change them.
+  fi
+  if [ -n "$brew" ]; then cat <<EOF
+     $(shown "$brew_note")
+       a note, so that "brew uninstall" shows you that the sensor still runs
+EOF
+  fi
+  cat <<EOF
+   Why: root owns the program, so a coding agent running as you cannot change it.
 
 2. A background service that runs as you
      $(shown "$service")
@@ -274,12 +321,12 @@ cat <<EOF
      $(shown "$HOME/.aiaiowe")/
        $(if [ -e "$cfg" ]; then echo 'your settings, keys and log are kept'; else echo 'new folder'; fi)
 EOF
-if [ -n "$code" ]; then cat <<EOF
+  if [ -n "$code" ]; then cat <<EOF
        -code connects it to $url, which then gets
        usage figures, never your prompts or code (docs/schema.md)
 EOF
-fi
-cat <<EOF
+  fi
+  cat <<EOF
    Why: it runs from here.
 
 4. Downloads: a list of known-bad hosts and packages
@@ -287,7 +334,7 @@ cat <<EOF
    Why: the sensor warns you, or blocks, when a command uses one of them.
    The list is signed, and compared on this machine. The download says nothing
    about you or your work; as with any download, the server sees your address
-   on the internet. To turn it off, now or later: run this with -no-feed.
+   on the internet. To turn it off, now or later: $me -no-feed
 
 5. One line in your own Claude Code settings: a token
      $(shown "$user_settings")
@@ -307,16 +354,181 @@ cat <<EOF
 
 While the sensor restarts, for a second or two, Claude Code refuses commands.
 EOF
-if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then echo "To undo it: run this again with -rollback."
-else echo "To undo it: run uninstall.sh, or aiaiowe-uninstall if you use Homebrew."; fi
-echo "What was changed is written down in $(shown "$record")"
-echo
+}
 
-if [ "$dry" -eq 1 ]; then echo "Dry run: verified, nothing installed."; exit 0; fi
-if [ "$yes" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
-  printf 'Go ahead? [Y/n] '
-  read -r answer || answer=n
-  case "$answer" in ''|[Yy]|[Yy][Ee][Ss]) ;; *) echo "Nothing was changed."; exit 1 ;; esac
+# what_you_notice: said before Claude Code is connected for the first time.
+what_you_notice() {
+  cat <<EOF
+
+What you will notice in Claude Code:
+  -  your own hooks, plugin hooks and status line stop working, and so does /goal
+  -  if the sensor is not running, shell, web and MCP calls are refused
+EOF
+}
+
+# short_first: the list for a machine without the sensor.
+short_first() {
+  cat <<EOF
+It checks each command Claude Code wants to run, and stops the dangerous ones.
+
+This will:
+  1  put the sensor in /usr/local, owned by root, so an agent cannot change it
+  2  keep it running in the background, as you
+  3  $(if [ -e "$cfg" ]; then echo 'use the settings, keys and log you already have in ~/.aiaiowe'; else echo 'keep its settings, keys and log in ~/.aiaiowe'; fi)
+EOF
+  if [ "$feed" = off ]; then echo "  4  download no list of known-bad hosts, because you chose -no-feed"
+  else cat <<EOF
+  4  download a signed list of known-bad hosts every 15 minutes
+     (our server sees your internet address, nothing about your work)
+EOF
+  fi
+  if [ "$no_managed" -eq 1 ]; then echo "  5  put its token in ~/.claude/settings.json; you connect Claude Code (-no-managed)"
+  elif [ "$managed_change" = no ] && [ "$state" != plain ] && [ "$state" != helper ]; then cat <<EOF
+  5  put its token in ~/.claude/settings.json. It leaves this file alone, because
+     somebody else wrote or edited it, so you connect Claude Code by hand:
+     $(shown "$managed_path")
+EOF
+  else cat <<EOF
+  5  connect Claude Code to it, in ~/.claude/settings.json and
+     $(shown "$managed_path")
+EOF
+  fi
+  if [ -n "$code" ]; then cat <<EOF
+  6  send usage figures to your dashboard at $url,
+     never your prompts or code
+EOF
+  fi
+  if [ "$managed_new" = yes ]; then what_you_notice; fi
+}
+
+# short_change: the list for a move from one version to another.
+short_change() {
+  cat <<EOF
+
+This will $doing:
+  -  the program is replaced; $old_ver is kept
+EOF
+  if [ "$managed_new" = yes ]; then echo "  -  Claude Code is connected to it, in $(shown "$managed_path")"
+  else case "$managed_change:$state" in
+    no:edited) echo "  -  Claude Code's settings: left alone, because you edited them" ;;
+    no:foreign) echo "  -  Claude Code's settings: left alone, because AIAIOWE did not write them" ;;
+    no:*) if [ "$no_managed" -eq 1 ]; then echo "  -  Claude Code's settings: left alone (-no-managed)"; else echo "  -  Claude Code's settings: no change"; fi ;;
+    maybe:*) echo "  -  Claude Code's settings: updated if this version needs it; the old file is kept" ;;
+    *) echo "  -  Claude Code's settings: updated, and the old file is kept:"
+       echo "     $(shown "$managed_path")" ;;
+  esac; fi
+  if [ "$feed" = off ]; then echo "  -  downloads: none, because you chose -no-feed"
+  elif [ -n "$was_live" ]; then echo "  -  downloads: as now, the live feed, with the community feed as fallback"
+  elif [ -n "$was_feed" ]; then echo "  -  downloads: as now, the list of known-bad hosts"
+  elif [ "$rollback" -eq 1 ]; then echo "  -  downloads: none, as now"
+  else cat <<EOF
+  -  NEW: it downloads a signed list of known-bad hosts every 15 minutes
+     (our server sees your internet address, nothing about your work)
+EOF
+  fi
+  if [ "$want_helper" -eq 1 ] && [ "$had_helper" -eq 0 ]; then echo "  -  NEW: $(shown "$helper") gives Claude Code its settings"; fi
+  if [ -n "$code" ]; then echo "  -  -code: usage figures go to $url, never your prompts or code"; fi
+  if [ "$managed_new" = yes ]; then what_you_notice; fi
+}
+
+# short_repair: the same version again, with what is wrong, if anything.
+short_repair() {
+  echo
+  if [ -s "$tmp/diffs" ]; then
+    echo "$ver is installed already. This will put these right:"
+    sed 's/^/  -  /' "$tmp/diffs"
+  else
+    echo "$ver is installed already, and nothing looks wrong. This will put every file back."
+  fi
+  if [ "$managed_new" = yes ]; then what_you_notice; fi
+}
+
+footer() {
+  cat <<EOF
+
+$undo_with
+Written down in $(shown "$record")
+
+EOF
+}
+
+# same FILE FILE: both there, with the same bytes.
+same() { [ -f "$1" ] && [ -f "$2" ] && cmp -s "$1" "$2"; }
+# diffs: what is not as it should be when this version is already installed.
+diffs() {
+  same "$tmp/$sensor_file" "$bin" || echo "the program is not the released one: $(shown "$bin")"
+  same "$tmp/$run_file" "$run" || echo "the launcher is missing or different: $(shown "$run")"
+  same "$tmp/uninstall.sh" "$lib/uninstall.sh" || echo "the uninstaller is missing or different: $(shown "$lib/uninstall.sh")"
+  if [ "$(cat "$lib/version" 2>/dev/null)" != "$ver" ] || [ "$left_brew" -eq 1 ] || { [ -n "$brew" ] && [ "$old_brew" != "$brew" ]; }; then echo "its notes on version and origin, in $(shown "$lib")/"; fi
+  if [ -n "$brew" ] && [ ! -f "$brew_note" ]; then echo "the note for \"brew uninstall\" is missing: $(shown "$brew_note")"; fi
+  if [ "$want_helper" -eq 1 ] && ! same "$tmp/$sensor_file" "$helper"; then echo "the policy helper is missing or different: $(shown "$helper")"; fi
+  if [ "$managed_change" != no ]; then echo "Claude Code's managed settings are missing or different: $(shown "$managed_path")"; fi
+  if [ "$asked_helper" -eq 1 ] && [ "$state" = edited ] && [ "$replace" -eq 0 ]; then echo "the policy helper was asked for, but the managed settings were edited by hand"; fi
+  case "$managed" in
+    0) [ -e "$lib/no-managed" ] || echo "remember -no-managed" ;;
+    1) [ ! -e "$lib/no-managed" ] || echo "forget -no-managed" ;;
+  esac
+  if [ "$feed" = off ] && [ ! -e "$lib/no-feed" ]; then echo "remember -no-feed"; fi
+  if [ "$feed" = on ] && [ -e "$lib/no-feed" ]; then echo "forget -no-feed"; fi
+  if ! AIAIOWE_FEED=$feed "$tmp/$sensor_file" setup -check -sensor-path "$bin" -code "$code" -url "$url" 2>/dev/null; then
+    echo "the sensor's own check of its setup did not run"
+  fi
+}
+
+# checked: the sensor's test of itself. Only the test is shown, unless there
+# is something to do. Status 2 means a version from before the check command.
+covered=1
+run_check() {
+  # The output is captured, so say when it will reach a terminal and may be coloured.
+  colour=0
+  [ ! -t 1 ] || colour=1
+  if CLICOLOR_FORCE=$colour "$bin" check -recent 0 -config "$cfg" > "$tmp/check" 2>&1; then
+    echo
+    sed -n "$1" "$tmp/check"
+    echo
+    # The label may carry a colour code.
+    if grep -q 'Claude Code is not covered' "$tmp/check"; then covered=0; grep 'Claude Code is not covered' "$tmp/check"; fi
+  elif [ $? -ne 2 ]; then
+    covered=0
+    printf '\n%s\n\n' "$(cat "$tmp/check")"
+    echo "WARNING: the sensor did not pass its own check. See $REPO_URL/blob/v$ver/docs/upgrade.md" >&2
+  fi
+}
+
+echo "$headline"
+again=0
+if [ "$rollback" -eq 0 ] && [ "$old_ver" = "$ver" ]; then
+  again=1
+  diffs > "$tmp/diffs"
+  if [ ! -s "$tmp/diffs" ] && [ "$repair" -eq 0 ]; then
+    echo
+    echo "$ver is already running and every file is as it should be. Nothing was changed."
+    if [ -n "$code" ]; then echo "It is already connected to a dashboard, so -code was not used."; fi
+    case "$no_managed:$state" in
+      1:*) echo "Claude Code's managed settings are left alone (-no-managed)." ;;
+      0:edited) echo "Claude Code's managed settings were edited by hand, so they are left alone. To replace them: $me -replace-managed" ;;
+      0:foreign) echo "Claude Code's managed settings are not ours, so they are left alone: $(shown "$managed_path")" ;;
+    esac
+    if [ "$dry" -eq 0 ]; then run_check '/CANARY TEST PASSED/p'; fi
+    echo "To put every file back anyway: $me -repair"
+    exit 0
+  fi
+fi
+
+if [ "$dry" -eq 1 ]; then every_file; footer; echo "Dry run: verified, nothing installed."; exit 0; fi
+if [ ! -t 0 ] || [ ! -t 1 ]; then every_file; footer
+else
+  if [ "$again" -eq 1 ]; then short_repair; elif [ -z "$old_ver" ]; then short_first; else short_change; fi
+  footer
+  while [ "$yes" -eq 0 ]; do
+    printf 'Go ahead? [Y]es, [n]o, or [w]hy (every file, with the reason): '
+    read -r answer || answer=n
+    case "$answer" in
+      ''|[Yy]|[Yy][Ee][Ss]) break ;;
+      [Ww]|[Ww][Hh][Yy]) every_file; footer ;;
+      *) echo "Nothing was changed."; exit 1 ;;
+    esac
+  done
 fi
 
 # ---- the record ----
@@ -324,6 +536,8 @@ fi
 # sum FILE: its checksum, to tell a file that changed from one that did not.
 sum() { if [ ! -e "$1" ]; then echo none; elif [ -r "$1" ]; then cksum < "$1"; else sudo cat "$1" | cksum; fi; }
 was_bin=$(sum "$bin") was_run=$(sum "$run") was_helper=$(sum "$helper") was_service=$(sum "$service")
+was_undo=$(sum "$lib/uninstall.sh") was_note=none
+if [ -n "$brew" ]; then was_note=$(sum "$brew_note"); fi
 was_cfg=$(sum "$cfg") was_user=$(sum "$user_settings") was_managed=$(sum "$managed_path")
 note() { printf '%s\n' "$*" >> "$tmp/notes"; }
 : > "$tmp/notes"
@@ -342,8 +556,8 @@ entry() {
 note_feed() {
   now_feed=$(feed_url)
   if [ "$now_feed" = "$was_feed" ]; then return 0; fi
-  if [ -n "$now_feed" ]; then note "the sensor now downloads the threat feed from $now_feed; to stop it, run the installer with -no-feed"
-  else note "the sensor no longer downloads the threat feed; to start it again, run the installer with -feed"; fi
+  if [ -n "$now_feed" ]; then note "the sensor now downloads the threat feed from $now_feed; to stop it: $me -no-feed"
+  else note "the sensor no longer downloads the threat feed; to start it again: $me -feed"; fi
 }
 
 # write_record HEADLINE: what this run did, for the person who owns the machine.
@@ -352,6 +566,8 @@ write_record() {
     printf '%s  %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$(id -un)" "$1"
     entry "$was_bin" "$bin" "the sensor: checks what Claude Code wants to run"
     entry "$was_run" "$run" "launcher that marks which agent started a command"
+    entry "$was_undo" "$lib/uninstall.sh" "removes all of this, also without Homebrew"
+    if [ -n "$brew" ]; then entry "$was_note" "$brew_note" "lets \"brew uninstall\" show you that the sensor still runs"; fi
     entry "$was_helper" "$helper" "gives Claude Code its managed settings"
     entry "$was_service" "$service" "starts the sensor when you log in and keeps it running"
     entry "$was_cfg" "$cfg" "the sensor's settings; its keys and log are in the same folder"
@@ -363,13 +579,16 @@ write_record() {
   echo >> "$tmp/record"
   if [ ! -e "$record" ]; then
     printf '%s\n%s\n\n' "What the AIAIOWE installer changed on this machine, and why. Newest last." \
-      "Remove it all: uninstall.sh, or aiaiowe-uninstall with Homebrew." | sudo tee "$record" >/dev/null
+      "Remove it all: sh $lib/uninstall.sh, or aiaiowe-uninstall with Homebrew." | sudo tee "$record" >/dev/null
   fi
   # shellcheck disable=SC2024 # the file read here is yours
   sudo tee -a "$record" < "$tmp/record" >/dev/null && sudo chmod 0644 "$record"
 }
 
-echo "Checking the new version before installing it (sudo)"
+# step WHAT DETAIL: one line of progress.
+step() { printf '  %-11s %s\n' "$1" "$2"; }
+
+if ! sudo -n true 2>/dev/null; then echo "Your password is needed, because root owns the program and Claude Code's managed settings."; fi
 sudo rm -rf "${lib:?}/staged" "${lib:?}/undo"
 sudo install -d -m 0755 /usr/local/bin "$lib" "$stage"
 if [ "$rollback" -eq 1 ]; then
@@ -377,7 +596,7 @@ if [ "$rollback" -eq 1 ]; then
 else
   # Check again on copies that only root can change, so that nothing running
   # as you can swap a file between the check and the install.
-  for f in SHA256SUMS SHA256SUMS.sig release_signers "$sensor_file" "$run_file"; do
+  for f in SHA256SUMS SHA256SUMS.sig release_signers "$sensor_file" "$run_file" uninstall.sh; do
     sudo install -m 0644 "$tmp/$f" "$stage/$f"
   done
   verify_dir "$stage"
@@ -404,6 +623,8 @@ if [ "$want_helper" -eq 1 ]; then
   esac
 fi
 
+step tested "the new version starts$([ ! -f "$cfg" ] || echo ' and reads your settings')"
+
 # put SRC DST: replace DST in one step. A new file, not a rewrite: the running
 # sensor keeps its own copy, and macOS kills a program whose file is rewritten.
 put() { sudo install -m 0755 "$1" "$2.new" && sudo mv -f "$2.new" "$2"; }
@@ -413,10 +634,13 @@ start_sensor() {
   AIAIOWE_FEED=$feed
   if [ "$rollback" -eq 1 ] && [ "$feed" = on ]; then AIAIOWE_FEED=''; fi
   export AIAIOWE_FEED
+  # What setup prints is for debugging: show it only if it fails.
+  set -- setup -sensor-path "$bin"
+  if [ -n "$code" ]; then set -- "$@" -code "$code" -url "$url"; fi
+  "$bin" "$@" > "$tmp/setup" 2>&1 || { cat "$tmp/setup" >&2; return 1; }
   if [ -n "$code" ]; then
-    "$bin" setup -sensor-path "$bin" -code "$code" -url "$url"
-  else
-    "$bin" setup -sensor-path "$bin"
+    if grep -q '^already enrolled' "$tmp/setup"; then step dashboard "already connected, so -code was not used"
+    else step dashboard "connected to $url"; fi
   fi
 }
 
@@ -466,7 +690,6 @@ on_exit() {
 }
 trap on_exit EXIT
 
-echo "Installing $ver${old_ver:+ over $old_ver}"
 sudo install -d -m 0755 "$undo"
 if [ -n "$old_ver" ]; then
   sudo install -m 0755 "$bin" "$undo/aiaiowe-sensor"
@@ -477,14 +700,36 @@ swapped=1
 put "$stage/aiaiowe-sensor" "$bin"
 put "$stage/aiaiowe-run" "$run"
 if [ "$want_helper" -eq 1 ]; then put "$stage/aiaiowe-policy-helper" "$helper"; fi
+step installed "$(shown "$bin")"
 start_sensor
 swapped=0
+step running "$ver"
 
 # Healthy. Keep the replaced version for -rollback; a reinstall of the same
 # version keeps the one already saved.
 if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ] && [ -e "$undo/aiaiowe-run" ]; then
   sudo rm -rf "${lib:?}/previous"
   sudo mv "$undo" "$prev"
+fi
+# The uninstaller stays here, so that removal works without Homebrew or this file.
+if [ "$rollback" -eq 0 ]; then sudo install -m 0644 "$stage/uninstall.sh" "$lib/uninstall.sh"; fi
+echo "$ver" | sudo tee "$lib/version" >/dev/null
+if [ -n "$brew" ]; then
+  echo "$brew" | sudo tee "$lib/brew" >/dev/null
+  if ! { mkdir -p "$(dirname "$brew_note")" && cat > "$brew_note" <<EOF
+The AIAIOWE sensor is still running, and Claude Code is still connected to it.
+"brew uninstall" removes only Homebrew's copy.
+
+To remove the sensor too:  sh $lib/uninstall.sh
+To keep it and its upgrades:  brew install aiaiowe/tap/aiaiowe-sensor
+
+You may delete this note. It changes nothing.
+EOF
+  } 2>/dev/null; then note "could not write the note for brew uninstall: $(shown "$brew_note")"; fi
+elif [ "$left_brew" -eq 1 ]; then
+  sudo rm -f "${lib:?}/brew"
+  rm -f "${old_brew:?}/$note_in" 2>/dev/null || true
+  note "Homebrew's copy is gone, so its note was removed: $(shown "$old_brew/$note_in")"
 fi
 sudo rm -rf "${lib:?}/staged" "${lib:?}/undo"
 
@@ -536,7 +781,7 @@ if [ "$managed" -eq 1 ]; then
         new=$("$bin" managed-settings -config "$cfg")
       fi
       if [ "$new" = "$current" ]; then
-        echo "Managed settings already up to date"
+        step connected "Claude Code"
       else
         sudo install -d -m 0755 "$(dirname "$managed_path")"
         if [ -n "$current" ]; then
@@ -547,7 +792,8 @@ if [ "$managed" -eq 1 ]; then
         printf '%s\n' "$new" | sudo tee "$managed_path.new" >/dev/null
         sudo chmod 0644 "$managed_path.new"
         sudo mv -f "$managed_path.new" "$managed_path"
-        echo "Installed $(shown "$managed_path")"
+        step connected "Claude Code, in $(shown "$managed_path")"
+        if [ -n "$current" ]; then step kept "the old file, as $(shown "$backup")"; fi
       fi
       sudo rm -f "${managed_path:?}.aiaiowe-off" ;;
   esac
@@ -556,36 +802,9 @@ fi
 if [ "$feed" = off ]; then sudo touch "$lib/no-feed"; else sudo rm -f "${lib:?}/no-feed"; fi
 note_feed
 if [ "$managed" -eq 0 ]; then note "Claude Code's settings were left alone: -no-managed"; fi
-if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then note "to undo this, run the installer with -rollback"; fi
+if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then note "to undo this: $me -rollback"; fi
 write_record "$did"
 
-cat <<EOF
-
-Done: aiaiowe-sensor $ver is running. Restart any open Claude Code sessions.
-
-What was done:
-
-$(sed '/^$/d; /^  no change /d' "$tmp/record")
-
-This is written down, with what did not change. To read it again: less $(shown "$record")
-EOF
-
-# Exit status 2 means a version from before the check command existed.
-# The output is captured, so say when it will reach a terminal and may be coloured.
-colour=0
-[ ! -t 1 ] || colour=1
-if checked=$(CLICOLOR_FORCE=$colour "$bin" check -recent 0 -config "$cfg" 2>&1); then
-  printf '\n%s\n\n' "$checked"
-elif [ $? -ne 2 ]; then
-  printf '\n%s\n\n' "$checked"
-  echo "WARNING: the sensor did not pass its own check. See $REPO_URL/blob/v$ver/docs/upgrade.md" >&2
-fi
-if [ -z "$old_ver" ]; then
-  cat <<EOF
-See it inside Claude Code: ask it to run 'echo rm -rf ~' (it only prints text, so it is
-safe if the sensor is not working). It is denied with [aiw.bash.destructive].
-Verify this install yourself: $REPO_URL/blob/v$ver/docs/quickstart.md
-EOF
-elif [ "$old_ver" != "$ver" ]; then
-  echo "To go back to $old_ver, run this again with -rollback."
-fi
+run_check '/CANARY TEST/,/CANARY TEST PASSED/p'
+if [ "$covered" -eq 1 ]; then echo "Restart any open Claude Code sessions. Then you are covered."
+else echo "Claude Code is NOT covered yet: see above."; fi

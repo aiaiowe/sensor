@@ -10,8 +10,10 @@ Sign up at <https://metrics.aiaiowe.uk/signup>. The email link opens your
 dashboard; **Sensors > Add a sensor** shows a single-use code such as
 `ABCD-EFGH-JKLM`, valid for 7 days. Skip this step to run without an
 account: no usage figures leave your machine. The sensor still downloads its
-[threat feed](intel.md), which sends nothing about you. For no connections at
-all, add `-no-feed` when you install.
+[threat feed](intel.md), which sends nothing about you; `-no-feed` turns that
+off. Every 15 minutes it also connects to Anthropic's own addresses to check
+that they are genuine; to turn that off too, set `"disabled": true` in the
+`endpoint` section of `~/.aiaiowe/sensor.json` ([endpoints](endpoints.md)).
 
 ## 2. Download, read, run (3 minutes)
 
@@ -24,9 +26,10 @@ sh install.sh -code ABCD-EFGH-JKLM
 We ask you to read the installer because piping a script from the internet
 into a shell is one of the things the sensor blocks.
 
-Before it changes anything, the installer lists every file it will add or
-change, why, and how to undo it. Then it asks. `-yes` skips the question. What
-it did is written down in `/var/log/aiaiowe-changes.log`, which only root can
+Before it changes anything, the installer says what it will do, what you will
+notice in Claude Code, and how to undo it. Then it asks: `y` goes ahead, `n`
+changes nothing, `w` lists every file with the reason and asks again. `-yes`
+skips the question. What it did is written down in `/var/log/aiaiowe-changes.log`, which only root can
 change. The installer:
 
 1. downloads the binaries for your OS and CPU, `SHA256SUMS` and
@@ -35,8 +38,8 @@ change. The installer:
    keys written into the script. Each release is signed by a maintainer's
    hardware key, after the maintainer rebuilt it and got the same bytes as
    CI. CI cannot sign a release on its own;
-3. installs `/usr/local/bin/aiaiowe-sensor` and the `aiaiowe-run` launcher
-   (sudo);
+3. installs `/usr/local/bin/aiaiowe-sensor`, the `aiaiowe-run` launcher and
+   the uninstaller (sudo);
 4. runs `aiaiowe-sensor setup` as you: state in `~/.aiaiowe`, the hook token
    in `~/.claude/settings.json`, enrolment, and a launchd agent
    (`uk.aiaiowe.sensor`) or systemd user unit (`aiaiowe-sensor.service`);
@@ -55,9 +58,12 @@ purpose: a hook an agent can write must not stand in for the checks.
 ### Or with Homebrew (macOS)
 
 ```sh
-brew install aiaiowe/tap/aiaiowe-sensor
-aiaiowe-install -code ABCD-EFGH-JKLM
+brew install aiaiowe/tap/aiaiowe-sensor && aiaiowe-install -code ABCD-EFGH-JKLM
 ```
+
+Use the full name. It tells Homebrew to trust this one formula, which Homebrew
+[asks for since version 6](https://docs.brew.sh/Tap-Trust); the short name is
+refused on a fresh machine.
 
 `brew` only downloads the signed release. `aiaiowe-install` is the installer
 above: it checks the root signature and does steps 2 to 5. Upgrades and
@@ -127,10 +133,12 @@ attached to every release ([release.yml](../.github/workflows/release.yml)).
 ## Remove it
 
 ```sh
-curl -fsSLO https://github.com/aiaiowe/sensor/releases/latest/download/uninstall.sh
-sh uninstall.sh          # keeps ~/.aiaiowe (evidence log, keys)
-sh uninstall.sh -purge   # deletes it too
+sh /usr/local/libexec/aiaiowe/uninstall.sh          # keeps ~/.aiaiowe (evidence log, keys)
+sh /usr/local/libexec/aiaiowe/uninstall.sh -purge   # deletes it too
 ```
+
+If that file is missing (installed before v0.7.5), download `uninstall.sh` from
+the [latest release](https://github.com/aiaiowe/sensor/releases/latest).
 
 It also shows what it will remove and asks first.
 

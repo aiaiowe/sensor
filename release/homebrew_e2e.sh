@@ -43,19 +43,28 @@ git init -q --object-format=sha256 -b main "$w/tap"; mkdir "$w/tap/Formula"
 release 9.0.1
 brew tap aiaiowe/tap "file://$w/tap"
 [ "$(git -C "$(brew --repository aiaiowe/tap)" rev-parse --show-object-format)" = sha256 ] || fail "tap clone is not SHA-256"
-brew install --formula aiaiowe/tap/aiaiowe-sensor
+if brew install aiaiowe-sensor; then echo "note: this Homebrew takes the short name"; fi
+brew uninstall --force aiaiowe-sensor 2>/dev/null || true
+caveats() { brew info aiaiowe/tap/aiaiowe-sensor | grep -qF "$1" || fail "brew does not say: $1"; }
+brew install aiaiowe/tap/aiaiowe-sensor
+caveats "It is downloaded, not switched on."
 brew style aiaiowe/tap
 brew audit --formula --strict aiaiowe/tap/aiaiowe-sensor
 brew test aiaiowe/tap/aiaiowe-sensor
 [ ! -e /usr/local/bin/aiaiowe-sensor ] || fail "brew install activated the sensor by itself"
 aiaiowe-install
 live 9.0.1
+caveats "9.0.1 is already running. Nothing to do."
+note=$(brew --prefix)/etc/aiaiowe-sensor/THE-SENSOR-IS-STILL-RUNNING.txt
+[ -f "$note" ] || fail "no note for brew uninstall"
+aiaiowe-install | grep -F "Nothing was changed." || fail "the same version is not left alone"
 ok "brew install, then aiaiowe-install"
 
 release 9.0.2
 brew update
 brew upgrade aiaiowe/tap/aiaiowe-sensor
 live 9.0.1
+caveats "9.0.1 is still running. To see what changes, and switch to 9.0.2:"
 ok "brew upgrade leaves the running sensor alone"
 aiaiowe-install
 live 9.0.2
@@ -63,9 +72,14 @@ aiaiowe-install -rollback
 live 9.0.1
 ok "aiaiowe-install switches to 9.0.2, -rollback switches back"
 
-brew uninstall --force aiaiowe-sensor
+brew cleanup aiaiowe-sensor # else 9.0.1 may still be there after the upgrade
+brew uninstall aiaiowe-sensor 2>&1 | tee "$w/out"
+grep -qF "$note" "$w/out" || fail "brew uninstall does not show the note"
+/usr/local/bin/aiaiowe-sensor check | grep -F "Homebrew's copy is gone" || fail "check does not notice"
 live 9.0.1
 ok "brew uninstall leaves the running sensor (and Claude Code) working"
-sh "$top/release/uninstall.sh" -purge
+sh /usr/local/libexec/aiaiowe/uninstall.sh -purge
+[ ! -e "$note" ] || fail "uninstall left the note"
+brew uninstall --force aiaiowe-sensor 2>/dev/null || true
 brew untap aiaiowe/tap
 echo "all passed"

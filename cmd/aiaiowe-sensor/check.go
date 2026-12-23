@@ -60,7 +60,7 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	return check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, installRecord, c.EvidenceLog, *recent)
+	return check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, installRecord, brewPrefix, c.EvidenceLog, *recent)
 }
 
 // terminal reports whether f is a terminal that wants colour. Piped output
@@ -88,6 +88,21 @@ func block(st notice.Style, tag func(string) string, label string) string {
 // installRecord is where install.sh writes down what it changed.
 const installRecord = "/var/log/aiaiowe-changes.log"
 
+// brewPrefix holds Homebrew's folder, if install.sh got the sensor from there.
+const brewPrefix = "/usr/local/libexec/aiaiowe/brew"
+
+// brewGone reports whether the sensor came from Homebrew and Homebrew's copy
+// has since been removed. "brew uninstall" cannot run code of ours.
+func brewGone(marker string) bool {
+	b, err := os.ReadFile(marker)
+	prefix := strings.TrimSpace(string(b))
+	if err != nil || !filepath.IsAbs(prefix) {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(prefix, "bin", "aiaiowe-install"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // shellPath quotes a path that holds a space or the like, so that it can be
 // pasted into a shell.
 func shellPath(p string) string {
@@ -112,7 +127,7 @@ func managedSettingsPath(goos string) string {
 	return "/etc/claude-code/managed-settings.json"
 }
 
-func check(w io.Writer, st notice.Style, base, token, managed, record, evidence string, recent int) error {
+func check(w io.Writer, st notice.Style, base, token, managed, record, brew, evidence string, recent int) error {
 	// No proxy: the token must only ever go to the loopback sensor.
 	cl := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
 
@@ -153,6 +168,11 @@ func check(w io.Writer, st notice.Style, base, token, managed, record, evidence 
 	}
 	if _, err := os.Stat(record); err == nil {
 		fmt.Fprintf(w, "%s   What the installer changed on this machine, and why, is written down here:\n         %s\n", st.Good("RECORD"), shellPath(record))
+	}
+	if brewGone(brew) {
+		fmt.Fprintf(w, "%s     Homebrew's copy is gone, so there will be no upgrades. The sensor still runs.\n"+
+			"         To remove it:    sh /usr/local/libexec/aiaiowe/uninstall.sh\n"+
+			"         To get upgrades: brew install aiaiowe/tap/aiaiowe-sensor\n", st.Warn("NOTE"))
 	}
 
 	if recent <= 0 {

@@ -100,6 +100,7 @@ class AiaioweSensor < Formula
     system "/bin/sh", libexec/"install.sh", "-dry-run", "-from", libexec
     (bin/"aiaiowe-install").write <<~SH
       #!/bin/sh
+      export AIAIOWE_BREW_PREFIX="#{HOMEBREW_PREFIX}"
       exec /bin/sh "#{opt_libexec}/install.sh" -from "#{opt_libexec}" "\$@"
     SH
     (bin/"aiaiowe-uninstall").write <<~SH
@@ -109,18 +110,28 @@ class AiaioweSensor < Formula
   end
 
   def caveats
-    <<~EOS
-      Nothing is running yet, and an upgrade is not live yet. To switch to #{version}:
-        aiaiowe-install
-      It shows what it will change and why, and asks first. It needs sudo,
-      restarts the sensor, and goes back if the new one fails.
-      To go back later: aiaiowe-install -rollback
-      Before "brew uninstall", remove the running sensor: aiaiowe-uninstall
-    EOS
+    live = File.read("/usr/local/libexec/aiaiowe/version").strip if File.file?("/usr/local/libexec/aiaiowe/version")
+    if live == version.to_s
+      <<~EOS
+        #{version} is already running. Nothing to do.
+      EOS
+    elsif File.exist?("/usr/local/bin/aiaiowe-sensor")
+      live ||= "An earlier version"
+      <<~EOS
+        #{live} is still running. To see what changes, and switch to #{version}:
+          aiaiowe-install
+      EOS
+    else
+      <<~EOS
+        AIAIOWE checks each command Claude Code wants to run.
+        It is downloaded, not switched on. To see what it will change, and decide:
+          aiaiowe-install
+      EOS
+    end
   end
 
   test do
-    assert_match "Signature: good", shell_output("#{bin}/aiaiowe-install -dry-run")
+    assert_match "Signature good", shell_output("#{bin}/aiaiowe-install -dry-run")
   end
 end
 RUBY
