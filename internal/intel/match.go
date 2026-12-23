@@ -224,12 +224,18 @@ func set(words ...string) map[string]bool {
 
 var reShellSplit = regexp.MustCompile(`&&|\|\||[;|&\n()]`)
 
+// joinLines undoes shell line continuations, so that an install command
+// written over several lines is read as one.
+func joinLines(cmd string) string {
+	return strings.NewReplacer("\\\r\n", " ", "\\\n", " ").Replace(cmd)
+}
+
 // PackagesInCommand finds packages named in install commands inside a shell
 // command line. It is a tripwire like the rest of the rules: an obfuscated
 // command will get past it.
 func PackagesInCommand(cmd string) []Package {
 	var out []Package
-	for _, part := range reShellSplit.Split(cmd, -1) {
+	for _, part := range reShellSplit.Split(joinLines(cmd), -1) {
 		words := strings.Fields(part)
 		for len(words) > 0 && (words[0] == "sudo" || strings.Contains(words[0], "=")) {
 			words = words[1:] // sudo, VAR=value prefixes

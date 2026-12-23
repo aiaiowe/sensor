@@ -66,7 +66,7 @@ func editorStore(word string) string {
 // .vsix file has no marketplace id and is not reported.
 func ExtensionsInCommand(cmd string) []Package {
 	var out []Package
-	for _, part := range reShellSplit.Split(cmd, -1) {
+	for _, part := range reShellSplit.Split(joinLines(cmd), -1) {
 		words := strings.Fields(part)
 		store := ""
 		for i := 0; i < len(words); i++ {

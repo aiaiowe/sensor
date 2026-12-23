@@ -88,12 +88,15 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		in.uploads()
 		in.gitPush(protected)
 		words := in.visibleWords()
+		program := jqProgram(c)
 		for _, w := range words {
 			if in.harmlessSSH(w) {
 				continue
 			}
-			vis.WriteByte(' ')
-			vis.WriteString(w)
+			if w != program {
+				vis.WriteByte(' ')
+				vis.WriteString(w)
+			}
 			// Quoted code or an unknown program's argument: match the text.
 			if strings.ContainsAny(w, " \n;(") {
 				in.codeText(w)
@@ -1408,6 +1411,72 @@ func (j *judge) after() []*shell.Command {
 // sendsOut reports a command that can pass its input to another machine.
 func sendsOut(c *shell.Command) bool {
 	return slices.Contains([]string{"curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "openssl", "telnet", "xargs"}, c.Name()) || c.Has(shell.XArgs)
+}
+
+// jqTwoValues and jqOneValue are the jq options that take the next words.
+var (
+	jqTwoValues = []string{"--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile"}
+	jqOneValue  = []string{"--indent", "-L", "--library-path"}
+	// ghCommands are gh's own commands that take a jq program. An extension
+	// may read -q in its own way.
+	ghCommands = []string{"api", "cache", "codespace", "issue", "label", "pr", "release", "repo", "ruleset", "run", "search", "secret", "variable", "workflow"}
+)
+
+// jqProgram returns the word of c that is a jq program, or "". Its .key and
+// .env are fields of the input. A program can open a file only through import
+// or include, so one that holds either word is not returned. (yq is left out,
+// because its load() opens files too.)
+func jqProgram(c *shell.Command) string {
+	var program string
+	switch c.Name() {
+	case "jq", "gojq", "jaq":
+		if c.Has("--from-file") || shortFlag(c, "f") {
+			return "" // the program is in a file, and every other word may be one
+		}
+		for i := 1; i < len(c.Args) && program == ""; i++ {
+			switch t := c.Args[i].Text; {
+			case slices.Contains(jqTwoValues, t):
+				i += 2
+			case slices.Contains(jqOneValue, t):
+				i++
+			case t == shell.XArgs:
+				return ""
+			case !strings.HasPrefix(t, "-"):
+				program = t
+			}
+		}
+	case "gh":
+		if len(c.Args) < 2 || !slices.Contains(ghCommands, c.Args[1].Text) {
+			return ""
+		}
+		for i := 2; i < len(c.Args); i++ {
+			t := c.Args[i].Text
+			if strings.HasPrefix(t, "--jq=") {
+				program = t
+			} else if (t == "--jq" || t == "-q") && i+1 < len(c.Args) {
+				program = c.Args[i+1].Text
+			}
+		}
+	}
+	if strings.Contains(program, "import") || strings.Contains(program, "include") {
+		return ""
+	}
+	// The same word may stand elsewhere in the command as a file.
+	n := 0
+	for _, a := range c.Args {
+		if a.Text == program {
+			n++
+		}
+	}
+	for _, r := range c.Redirs {
+		if r.Target.Text == program {
+			n++
+		}
+	}
+	if n != 1 {
+		return ""
+	}
+	return program
 }
 
 var searchTools = []string{"grep", "egrep", "fgrep", "rg", "ag", "ack"}
