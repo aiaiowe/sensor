@@ -21,7 +21,10 @@ case "$goos" in
   darwin) managed="/Library/Application Support/ClaudeCode/managed-settings.json"; sha() { shasum -a 256 "$@"; } ;;
   *) managed=/etc/claude-code/managed-settings.json; sha() { sha256sum "$@"; } ;;
 esac
-fail() { echo "FAIL: $*" >&2; tail -20 "$w/out" "$HOME/.aiaiowe/sensor.log" 2>/dev/null >&2 || true; exit 1; }
+record=/var/log/aiaiowe-changes.log
+shown() { case "$1" in *' '*) printf "'%s'" "$1" ;; *) printf %s "$1" ;; esac; }
+recorded() { grep -qF -- "$1" "$record" || fail "not in $record: $1"; }
+fail() { echo "FAIL: $*" >&2; tail -20 "$w/out" "$HOME/.aiaiowe/sensor.log" >&2 2>/dev/null || true; exit 1; }
 ok() { echo "ok - $*"; }
 
 if [ "$goos" = linux ]; then
@@ -84,13 +87,27 @@ grep -q "checksum mismatch" "$w/out" || fail "wrong refusal"
 answers 0.2.0
 ok "refuses a wrong key and a changed binary; nothing touched"
 
+# A dry run shows the list of changes and makes none.
+recorded "installed 0.2.0"; recorded "added      $bin"
+cp "$record" "$w/record"
+inst -dry-run -from "$w/9.0.1" || fail "dry run"
+for want in "This will change the sensor from 0.2.0 to 9.0.1" "$bin" "$(shown "$managed")" "Dry run: verified, nothing installed."; do
+  grep -qF -- "$want" "$w/out" || fail "dry run did not print: $want"
+done
+answers 0.2.0; cmp -s "$record" "$w/record" || fail "a dry run wrote to the record"
+ok "-dry-run says what would change, and changes nothing"
+
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
 answers 9.0.1; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 0.2.0 ] || fail "previous version not kept"
 for want in "RUNNING  aiaiowe-sensor 9.0.1" "CANARY TEST  " "BLOCKED  echo rm -rf ~" "CANARY TEST PASSED" "WIRED "; do
   grep -qF "$want" "$w/out" || fail "installer did not print: $want"
 done
-ok "upgrade 0.2.0 to 9.0.1; the installer shows a block"
+recorded "changed the sensor from 0.2.0 to 9.0.1"
+recorded "changed    $bin"
+recorded "$(shown "$managed")"
+case "$(ls -ln "$record")" in -rw-r--r--*" 0 "*) ;; *) fail "the record is not root's alone to write" ;; esac
+ok "upgrade 0.2.0 to 9.0.1; the installer shows a block and writes down what it changed"
 
 inst -from "$w/9.0.2" -policy-helper || fail "upgrade with helper"
 answers 9.0.2; grep -q policyHelper "$managed" || fail "no policyHelper"
@@ -102,6 +119,7 @@ ok "upgrade to 9.0.2 with the policy helper; silent downgrade refused"
 
 inst -rollback || fail "rollback"
 answers 9.0.1; cmp -s "$bin" /usr/local/bin/aiaiowe-policy-helper || fail "helper not rolled back"
+recorded "went back from 9.0.2 to 9.0.1"
 inst -rollback || fail "roll forward"
 answers 9.0.2
 ok "rollback to 9.0.1, helper too, and forward again"
@@ -121,6 +139,7 @@ release 9.0.3
 if inst -from "$w/9.0.3"; then fail "broken release reported success"; fi
 answers 9.0.2; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 9.0.1 ] || fail "previous version lost"
+recorded "tried to change the sensor from 9.0.2 to 9.0.3; it did not start, so 9.0.2 was put back"
 ok "a release that does not start is undone; 9.0.2 running again"
 
 # Nothing can start: something else holds the port.
@@ -137,10 +156,13 @@ if inst -from "$w/9.0.2"; then kill "$hog"; fail "success with no sensor"; fi
 kill "$hog"
 if [ -e "$managed" ] || [ ! -e "$managed.aiaiowe-off" ]; then fail "Claude Code left fail-closed with no sensor"; fi
 grep -q "NO SENSOR IS RUNNING" "$w/out" || fail "no warning"
+recorded "NO SENSOR WAS RUNNING"
 ok "no version starts: fail-closed settings are switched off, loudly"
 sleep 1
 inst -from "$w/9.0.2" || fail "repair"
 answers 9.0.2; [ ! -e "$managed.aiaiowe-off" ] || fail "leftover off file"
+inst -from "$w/9.0.2" || fail "install the same version again"
+recorded "every file was already as it should be"
 grep -q policyHelper "$managed" || fail "managed settings not restored"
 ok "rerun repairs it"
 
@@ -164,8 +186,11 @@ if grep -q cleanupPeriodDays "$managed"; then fail "edited settings not replaced
 answers 9.0.2
 ok "-policy-helper -replace-managed wires the helper in, even if it was already installed"
 
-sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail uninstall
-for f in "$bin" /usr/local/bin/aiaiowe-policy-helper /usr/local/libexec/aiaiowe "$managed" "$HOME/.aiaiowe"; do
+sh "$top/release/uninstall.sh" >"$w/out" 2>&1 || fail uninstall
+recorded "removed the sensor"
+[ -e "$HOME/.aiaiowe/evidence.jsonl" ] || fail "uninstall without -purge deleted the evidence log"
+sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
+for f in "$bin" /usr/local/bin/aiaiowe-policy-helper /usr/local/libexec/aiaiowe "$managed" "$HOME/.aiaiowe" "$record"; do
   [ ! -e "$f" ] || fail "uninstall left $f"
 done
 ok "uninstall leaves nothing behind"

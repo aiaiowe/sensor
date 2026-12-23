@@ -42,7 +42,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 	ts := fakeSensor(t, denyAnswer)
 	managed := filepath.Join(t.TempDir(), "managed.json")
 	var out bytes.Buffer
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".none", 5); err != nil {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", managed+".none", 5); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"RUNNING  aiaiowe-sensor 9.9.9", "CANARY TEST  Asking the sensor about a harmless command. Nothing is run.\nBLOCKED  echo rm -rf ~\n         [aiw.bash.destructive] no\nCANARY TEST PASSED", "WARNING  Claude Code is not covered", "No tool calls blocked"} {
@@ -54,7 +54,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
 		t.Errorf("err %v, output:\n%s", err, &out)
 	}
 }
@@ -65,10 +65,39 @@ func TestCanaryBlocks(t *testing.T) {
 	const amber, green, red = "\x1b[1;30;43m CANARY TEST \x1b[0m", "\x1b[1;30;42m CANARY TEST PASSED \x1b[0m", "\x1b[1;37;41m CANARY TEST FAILED \x1b[0m"
 	for answer, last := range map[string]string{denyAnswer: green, "": red} {
 		var out bytes.Buffer
-		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", 0)
+		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", "none", 0)
 		first := strings.Index(out.String(), amber)
 		if first < 0 || strings.Index(out.String(), last) < first {
 			t.Errorf("want %q then %q in:\n%q", amber, last, &out)
+		}
+	}
+}
+
+// Paths are printed so that they can be pasted into a shell.
+func TestCheckPaths(t *testing.T) {
+	ts := fakeSensor(t, denyAnswer)
+	dir := filepath.Join(t.TempDir(), "Application Support")
+	managed, record := filepath.Join(dir, "managed.json"), filepath.Join(dir, "changes.log")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for p, body := range map[string]string{managed: ts.URL + hookPath, record: "x"} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, record, "none", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{managed, record} {
+		if !strings.Contains(out.String(), "\n         "+shellPath(p)+"\n") {
+			t.Errorf("no %s in:\n%s", shellPath(p), &out)
+		}
+	}
+	for in, want := range map[string]string{"/etc/x-1.json": "/etc/x-1.json", "/a b/c": "'/a b/c'", "/it's": `'/it'\''s'`, `C:\Program Files\x`: `"C:\Program Files\x"`} {
+		if got := shellPath(in); got != want {
+			t.Errorf("shellPath(%q) = %s, want %s", in, got, want)
 		}
 	}
 }
@@ -110,7 +139,7 @@ func TestCheckFails(t *testing.T) {
 		"wrong token": {fakeSensor(t, denyAnswer).URL, "bad"},
 	} {
 		var out bytes.Buffer
-		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
+		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
 			t.Errorf("%s: err %v, output:\n%s", name, err, &out)
 		}
 	}
