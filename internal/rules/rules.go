@@ -149,7 +149,7 @@ var Registry = map[string]Def{
 	SecretInPrompt:     {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
 	MCPUnapproved:      {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
 	IntelDest:          {ActionAsk, 70, "Network destination matches an AIAIOWE threat-intelligence indicator."},
-	IntelPackage:       {ActionAsk, 70, "Package matches an AIAIOWE threat-intelligence indicator."},
+	IntelPackage:       {ActionAsk, 70, "Package or editor extension matches an AIAIOWE threat-intelligence indicator."},
 
 	KernelSecretAccess:       {ActionRecord, 85, "An agent process opened, linked or renamed a credential file (kernel layer)."},
 	KernelPortSquat:          {ActionRecord, 95, "A process other than the sensor tried to bind the sensor's port (kernel layer)."},
@@ -554,7 +554,8 @@ func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func
 		}
 	}
 	if shellTool(in.ToolName) {
-		for _, p := range intel.PackagesInCommand(str("command")) {
+		cmd := str("command")
+		for _, p := range append(intel.PackagesInCommand(cmd), intel.ExtensionsInCommand(cmd)...) {
 			if m := set.MatchPackage(p); len(m) > 0 {
 				e.intelHit(st, r, IntelPackage, m)
 				r.found(IntelPackage, packageFound(p))

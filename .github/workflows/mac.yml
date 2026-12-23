@@ -1,0 +1,38 @@
+# The Mac tests, for release candidates only: put the label
+# "release-candidate" on the pull request, and every push to it is tested
+# until the label comes off. Tag a release only when mac-result is green on
+# the code being released.
+#
+# GitHub cancels a job that finds no free Mac within 15 minutes. That is
+# retried once, and so is a job that runs out of time. A test that fails is not.
+name: mac
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.event.pull_request.number }}-${{ github.event.action != 'labeled' || github.event.label.name == 'release-candidate' }}
+  cancel-in-progress: true
+jobs:
+  first:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'release-candidate') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'release-candidate')
+    uses: ./.github/workflows/mac-tests.yml
+  retry:
+    needs: first
+    if: ${{ !cancelled() && needs.first.result == 'cancelled' }}
+    uses: ./.github/workflows/mac-tests.yml
+  mac-result:
+    needs: [first, retry]
+    if: ${{ !cancelled() && needs.first.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: passed on a Mac
+        env:
+          FIRST: ${{ needs.first.result }}
+          RETRY: ${{ needs.retry.result }}
+        run: |
+          echo "first: $FIRST, retry: $RETRY"
+          [ "$FIRST" = success ] || [ "$RETRY" = success ]

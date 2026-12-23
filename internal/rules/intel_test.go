@@ -16,6 +16,7 @@ func intelSet() *intel.Set {
 		{ID: "01JF0000000000000000000001", Type: intel.TypeDest, MatchForm: "plain", Match: intel.Match{Host: "evil.example"}, Action: "deny", Severity: 92},
 		{ID: "01JF0000000000000000000002", Type: intel.TypeDest, MatchForm: "plain", Match: intel.Match{Host: "cdn.evil.example"}, Action: "record", Severity: 40},
 		{ID: "01JF0000000000000000000003", Type: intel.TypePackage, MatchForm: "plain", Match: intel.Match{Ecosystem: "npm", Name: "reqeusts-async"}, Action: "ask", Severity: 65},
+		{ID: "01JF0000000000000000000004", Type: intel.TypeExtension, MatchForm: "plain", Match: intel.Match{Ecosystem: "openvsx", Name: "evil.theme"}, Action: "ask", Severity: 80},
 	}}, time.Now())
 }
 
@@ -57,6 +58,13 @@ func TestIntelMatches(t *testing.T) {
 		t.Fatalf("bash dest: %+v", r.Hits)
 	}
 
+	r = eng.Evaluate(bash("cursor --install-extension Evil.Theme"))
+	if p := findHit(r, IntelPackage); p == nil || p.Action != ActionAsk || p.Severity != 80 {
+		t.Fatalf("extension: %+v", r.Hits)
+	}
+	if r := eng.Evaluate(bash("code --install-extension evil.theme")); findHit(r, IntelPackage) != nil {
+		t.Fatal("an Open VSX indicator matched the VS Code Marketplace")
+	}
 	if r := eng.Evaluate(bash("npm i left-pad")); findHit(r, IntelPackage) != nil {
 		t.Fatal("clean package matched")
 	}

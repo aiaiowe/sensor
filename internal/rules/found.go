@@ -137,5 +137,12 @@ func packageFound(p intel.Package) Trigger {
 	if p.Version != "" {
 		t += "@" + p.Version
 	}
-	return Trigger{KindPackage, t + " (" + p.Ecosystem + ")"}
+	from := p.Ecosystem
+	switch from {
+	case intel.StoreVSCode:
+		from = "VS Code extension"
+	case intel.StoreOpenVSX:
+		from = "Open VSX extension"
+	}
+	return Trigger{KindPackage, t + " (" + from + ")"}
 }

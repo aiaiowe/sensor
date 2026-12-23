@@ -22,6 +22,12 @@ hardware key, around one CI build that must reproduce byte for byte.
    second PIN and touch) and pushes. No CI token can write to the tap. If this
    step fails, the release is still out; run `bump-tap.sh` again.
 
+Before tagging, the Mac tests must be green on the code being released. Put
+the label `release-candidate` on the pull request: `mac.yml` then runs every
+test that needs a real Mac, in one job, and again on each push while the label
+is on. The check to read is `mac-result`; "skipped" means not tested. If GitHub has no free Mac, the job
+is tried once more by itself.
+
 Before tagging, make sure the last release can still read what the new one
 writes to `~/.aiaiowe`: `install.sh -rollback` depends on it.
 
