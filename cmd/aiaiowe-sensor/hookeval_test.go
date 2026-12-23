@@ -210,3 +210,60 @@ func TestHookEvalAllowIsSilent(t *testing.T) {
 		t.Fatalf("allow wrote to stderr %q, want none", stderr)
 	}
 }
+
+// TestHookEvalDenyMissingCommand: a Bash or web-fetch call must carry the text
+// the rules read. A missing, null or non-string command/url is refused rather
+// than passing as an allow.
+func TestHookEvalDenyMissingCommand(t *testing.T) {
+	bin := buildHookEval(t)
+	cases := []struct {
+		name  string
+		event string
+	}{
+		{"bash empty object", pre("Bash", `{}`)},
+		{"bash null command", pre("Bash", `{"command":null}`)},
+		{"bash numeric command", pre("Bash", `{"command":123}`)},
+		{"bash blank command", pre("Bash", `{"command":"   "}`)},
+		{"workspace bash no command", pre("mcp__workspace__bash", `{}`)},
+		{"webfetch no url", pre("WebFetch", `{}`)},
+		{"workspace web_fetch null url", pre("mcp__workspace__web_fetch", `{"url":null}`)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, _ := runHookEval(t, bin, c.event, "-unattended")
+			dec, rule := decision(t, out)
+			if dec != "deny" {
+				t.Fatalf("decision = %q, want deny (output %q)", dec, out)
+			}
+			if rule != "aiw.guard.unreadable" {
+				t.Fatalf("rule = %q, want aiw.guard.unreadable", rule)
+			}
+		})
+	}
+}
+
+// TestHookEvalGuardVersion: with -guard-version the version is shown at
+// the end of a decision reason (both a rule deny and a guard-unreadable deny),
+// and nothing is added when the flag is absent.
+func TestHookEvalGuardVersion(t *testing.T) {
+	bin := buildHookEval(t)
+	const tag = "(aiaiowe-guard 9.9.9)"
+	t.Run("rule deny carries the version", func(t *testing.T) {
+		out, _ := runHookEval(t, bin, pre("Bash", `{"command":"rm -rf ~"}`), "-unattended", "-guard-version", "9.9.9")
+		if !strings.Contains(out, tag) {
+			t.Fatalf("decision reason missing %q: %q", tag, out)
+		}
+	})
+	t.Run("unreadable deny carries the version", func(t *testing.T) {
+		out, _ := runHookEval(t, bin, "not json", "-guard-version", "9.9.9")
+		if !strings.Contains(out, tag) {
+			t.Fatalf("unreadable reason missing %q: %q", tag, out)
+		}
+	})
+	t.Run("absent flag adds nothing", func(t *testing.T) {
+		out, _ := runHookEval(t, bin, pre("Bash", `{"command":"rm -rf ~"}`), "-unattended")
+		if strings.Contains(out, "aiaiowe-guard ") {
+			t.Fatalf("version shown without the flag: %q", out)
+		}
+	})
+}

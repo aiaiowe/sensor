@@ -46,6 +46,17 @@ var baseEgressAllow = []string{
 	"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org",
 }
 
+// guardVersion is the caller's version, from -guard-version. When set it is shown
+// at the end of every decision reason, so the user can see what decided.
+var guardVersion string
+
+func versionSuffix() string {
+	if guardVersion == "" {
+		return ""
+	}
+	return " (aiaiowe-guard " + guardVersion + ")"
+}
+
 // cmdHookEval reads a single Claude Code hook event on stdin, runs the rules
 // engine in-process, and writes the hook's decision to stdout. It makes no
 // network call and keeps no state, so it can run inside a cloud session's
@@ -64,7 +75,9 @@ func cmdHookEval(args []string) error {
 	fs := flag.NewFlagSet("hook-eval", flag.ExitOnError)
 	noColor := fs.Bool("no-color", false, "plain-text messages")
 	unattended := fs.Bool("unattended", false, "no person present: never ask (ask would stall the thread), only deny; drop the local notice")
+	guardVer := fs.String("guard-version", "", "the caller's version, shown at the end of each decision reason")
 	fs.Parse(args)
+	guardVersion = *guardVer
 
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 	if err != nil {
@@ -102,6 +115,14 @@ func cmdHookEval(args []string) error {
 		in.TranscriptPath += "/local-agent-mode-sessions/"
 	}
 
+	// A shell or web-fetch call must carry the text the rules read. If the
+	// command or url is missing, null or not a string, no rule could judge it, so
+	// refuse rather than let an unreadable call pass as an allow. (File tools
+	// carry file_path, not a command, and are judged by the engine instead.)
+	if b := in.AsBuiltin(); (b.ToolName == "Bash" || b.ToolName == "WebFetch") && !b.Readable() {
+		return denyUnreadable("AIAIOWE guard found no command to check, so it blocked this call.")
+	}
+
 	e, err := rules.New(rules.Config{EgressAllow: egressAllow()})
 	if err != nil {
 		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
@@ -126,7 +147,7 @@ func cmdHookEval(args []string) error {
 		HookSpecificOutput: hook.PreToolUseDecision{
 			HookEventName:            hook.EventPreToolUse,
 			PermissionDecision:       decision,
-			PermissionDecisionReason: notice.Model(res, decision),
+			PermissionDecisionReason: notice.Model(res, decision) + versionSuffix(),
 		},
 	}
 	// The plain-text notice ends with "Logged on this machine…", which is not
@@ -176,7 +197,7 @@ func denyUnreadable(reason string) error {
 	out := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 		HookEventName:            hook.EventPreToolUse,
 		PermissionDecision:       "deny",
-		PermissionDecisionReason: reason + " [aiw.guard.unreadable] Say no unless you know what it does.",
+		PermissionDecisionReason: reason + " [aiw.guard.unreadable]" + versionSuffix() + " Say no unless you know what it does.",
 	}}
 	fmt.Fprintln(os.Stderr, "aiaiowe-sensor hook-eval:", reason)
 	return json.NewEncoder(os.Stdout).Encode(out)
