@@ -29,7 +29,7 @@ type Set struct {
 	hosts     map[string]*Indicator // plain host or hashed "dest:host:" key
 	ips       map[string]*Indicator // hashed "dest:ip:" key
 	cidrs     []cidrIndicator
-	packages  map[string][]*Indicator // "eco:name" or hashed key
+	packages  map[string][]*Indicator // "eco:name" or hashed key; extensions too, under their marketplace
 	Unmatched int                     // indicators of types this version does not match
 	Active    int
 }
@@ -59,9 +59,12 @@ func NewSet(f *Feed, now time.Time) *Set {
 		case in.Type == TypeDest:
 			_, n, _ := net.ParseCIDR(in.Match.IPCIDR)
 			s.cidrs = append(s.cidrs, cidrIndicator{n, in})
-		case in.Type == TypePackage && hashed:
+		case in.Type == TypeExtension && in.Match.Ecosystem != StoreVSCode && in.Match.Ecosystem != StoreOpenVSX:
+			s.Unmatched++
+			continue
+		case (in.Type == TypePackage || in.Type == TypeExtension) && hashed:
 			s.packages[in.Match.SHA256] = append(s.packages[in.Match.SHA256], in)
-		case in.Type == TypePackage:
+		case in.Type == TypePackage || in.Type == TypeExtension:
 			k := in.Match.Ecosystem + ":" + in.Match.Name
 			s.packages[k] = append(s.packages[k], in)
 		default:
@@ -107,7 +110,7 @@ func (s *Set) MatchHost(host string) []Hit {
 	return out
 }
 
-// MatchPackage checks one package an install command would fetch.
+// MatchPackage checks one package or extension an install command would fetch.
 func (s *Set) MatchPackage(p Package) []Hit {
 	if s == nil {
 		return nil
@@ -116,7 +119,11 @@ func (s *Set) MatchPackage(p Package) []Hit {
 	k := p.Ecosystem + ":" + p.Name
 	cands := s.packages[k]
 	if s.salt != "" {
-		cands = append(cands, s.packages[HashValue(s.salt, "package:"+k)]...)
+		typ := TypePackage
+		if p.Ecosystem == StoreVSCode || p.Ecosystem == StoreOpenVSX {
+			typ = TypeExtension
+		}
+		cands = append(cands, s.packages[HashValue(s.salt, typ+":"+k)]...)
 	}
 	for _, in := range cands {
 		if in.Match.Ecosystem != p.Ecosystem {
@@ -149,7 +156,8 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Package is one package named in an install command.
+// Package is one package named in an install command, or one editor
+// extension, whose Ecosystem is then its marketplace.
 type Package struct {
 	Ecosystem, Name, Version string
 }

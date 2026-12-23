@@ -10,7 +10,10 @@ The sensor pulls a signed feed of indicators, like antivirus definitions, and ma
 | :- | :- | :- | :- |
 | `dest` | Yes: a host and all its subdomains, an IP CIDR | `aiw.intel.dest` | `{"host":"evil.example"}` |
 | `package` | Yes: packages named in `npm`, `yarn`, `pnpm`, `bun`, `npx`, `pip`, `uv`, `poetry`, `pipx`, `go get/install`, `cargo` and `gem` install commands | `aiw.intel.package` | `{"ecosystem":"npm","name":"reqeusts-async","versions":["1.0.2"]}` |
+| `extension` | Yes, after v0.7.5: editor extensions installed by id with `--install-extension` (VS Code, VSCodium, Cursor, Windsurf, Antigravity, Kiro, Trae, Positron, code-server) or `ovsx get` | `aiw.intel.package` | `{"ecosystem":"openvsx","name":"publisher.name","versions":["1.8.12"]}` |
 | `mcp_server`, `agent_config`, `injection`, `sequence`, `usage` | Not yet: accepted, counted, kept for later versions | | |
+
+An `extension` names its marketplace in `ecosystem`: `vscode` for the VS Code Marketplace, `openvsx` for Open VSX and the editors that install from it. It never covers the other one, because an impostor on Open VSX can carry the exact id of an honest extension on the VS Code Marketplace. A match uses the package rule, so an override for `aiw.intel.package` covers both, and your organisation's package policy does not apply to extensions. A local `.vsix` file and a click in the editor's own window are not seen.
 
 A type this version does not know is also accepted and counted, so an old sensor keeps working with a newer feed.
 
@@ -22,7 +25,7 @@ The feed is a precision feed by design. A `feed.json` larger than 32 MiB is refu
 
 We do not claim to remove all risk, and nobody can. The feed aims at the threats being used now, not every record ever filed. Most malicious packages are removed from their registry within days, so last year's spam protects almost nothing. Indicators are ranked by recency, severity, independent corroboration, and whether they target the AI and agent ecosystem. When the budget is tight, the least urgent are left out.
 
-Indicators that AIAIOWE imports from public sources are always `ask`, never `deny`, and carry their own `source_class` (for example `osv-mal`). Only indicators that AIAIOWE has verified itself can deny.
+Indicators that AIAIOWE imports from public sources are always `ask`, never `deny`, and carry their own `source_class` (for example `osv-mal`). Extensions come from Microsoft's list of [extensions removed from the VS Code Marketplace](https://github.com/microsoft/vsmarketplace/blob/main/RemovedPackages.md) (`vsmarketplace-removed`, MIT, Copyright (c) Microsoft Corporation), from Open VSX's list (`openvsx-malicious`) and from OpenSSF reports (`osv-mal`). Only indicators that AIAIOWE has verified itself can deny.
 
 ## Files
 
@@ -50,7 +53,7 @@ The root keys are the keys in `trust/allowed_signers`, limited to the intel name
    "tenants_bucket":"3-9","source_class":"network","tlp":"GREEN"}]}
 ```
 
-Unknown fields are rejected: a signed document means exactly what this version reads. `match_form: "hashed"` replaces the readable value with `sha256(salt || key)`, where the key is `dest:host:<name>`, `dest:ip:<ip>` or `package:<ecosystem>:<name>`. This only hides the list from casual copying: anyone with the feed can test a guess.
+Unknown fields are rejected: a signed document means exactly what this version reads. `match_form: "hashed"` replaces the readable value with `sha256(salt || key)`, where the key is `dest:host:<name>`, `dest:ip:<ip>`, `package:<ecosystem>:<name>` or `extension:<marketplace>:<name>`. This only hides the list from casual copying: anyone with the feed can test a guess.
 
 ## Verification, in order
 
