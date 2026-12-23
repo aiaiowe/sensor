@@ -4,13 +4,18 @@
 package main
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/server"
 )
 
@@ -31,6 +36,83 @@ func TestWaitHealthyWantsThisVersion(t *testing.T) {
 	}
 	if err := waitHealthy(srv.URL, "1.2.0", 300*time.Millisecond); err == nil {
 		t.Fatal("accepted another version")
+	}
+}
+
+func TestSetFeed(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sensor.json")
+	if err := cmdInit([]string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	const mirror = "https://mirror.example/feed/"
+	for i, s := range []struct{ url, mode, want string }{
+		{"", "", ""}, {"", "on", communityFeed}, {mirror, "on", mirror}, {mirror, "", mirror}, {communityFeed, "off", ""}, {mirror, "off", ""},
+	} {
+		c, err := config.Load(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Intel.URL = s.url
+		if err := saveConfig(cfg, c); err != nil {
+			t.Fatal(err)
+		}
+		if err := setFeed(cfg, s.mode); err != nil {
+			t.Fatal(err)
+		}
+		if c, err = config.Load(cfg); err != nil || c.Intel.URL != s.want {
+			t.Errorf("step %d: %v, url %q, want %q", i, err, c.Intel.URL, s.want)
+		}
+	}
+}
+
+// A config from an early version has no intel section at all.
+func TestSetFeedFillsMissingSection(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sensor.json")
+	if err := cmdInit([]string{"-dir", dir}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		b, err := os.ReadFile(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{}
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	// Any save writes default paths out in full, so start from a saved file.
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfig(cfg, c); err != nil {
+		t.Fatal(err)
+	}
+	old := read()
+	delete(old, "intel")
+	b, _ := json.Marshal(old)
+	if err := os.WriteFile(cfg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := setFeed(cfg, "on"); err != nil {
+		t.Fatal(err)
+	}
+	c, err = config.Load(cfg)
+	if err != nil || c.Intel.URL != communityFeed || c.Intel.Dir != filepath.Join(dir, "intel") {
+		t.Fatalf("%v, intel %+v", err, c.Intel)
+	}
+	now := read()
+	for k, v := range old {
+		if !reflect.DeepEqual(v, now[k]) {
+			t.Errorf("%s changed from %v to %v", k, v, now[k])
+		}
+	}
+	if st, err := os.Stat(cfg); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("config mode %v, %v", st.Mode(), err)
 	}
 }
 

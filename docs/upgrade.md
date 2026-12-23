@@ -43,6 +43,9 @@ The installer shows this list before it starts, with the reasons, and asks.
 | macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls to the sensor and allows no other hooks | root |
 | `/var/log/aiaiowe-changes.log` | The record of all this | root |
 
+It also turns on one download, the signed [threat feed](intel.md), unless you
+pass `-no-feed`.
+
 Each install, upgrade, rollback, failed upgrade and removal adds an entry to
 the record: when, who, each file that was added, changed or removed, why it is
 there, and where a backup is. An agent running as you can read it but not

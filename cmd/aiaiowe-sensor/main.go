@@ -452,6 +452,19 @@ func cmdServe(args []string) error {
 // cmdEnroll registers this sensor with the metrics server using a
 // single-use code from the tenant's admin page, then records the tenant ID
 // and URL in the config. The sensor's upload key is created if missing.
+// saveConfig replaces the config file in one step.
+func saveConfig(path string, c *config.Config) error {
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 func cmdEnroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "sensor config")
@@ -482,12 +495,7 @@ func cmdEnroll(args []string) error {
 	if err := c.Validate(); err != nil {
 		return fmt.Errorf("enroll: server returned an unusable tenant: %w", err)
 	}
-	b, _ := json.MarshalIndent(c, "", "  ")
-	tmp := *cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, *cfgPath); err != nil {
+	if err := saveConfig(*cfgPath, c); err != nil {
 		return err
 	}
 	fmt.Printf("enrolled sensor %s in tenant %s; restart the sensor to start uploading\n", c.SensorID, tenant)

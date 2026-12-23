@@ -128,7 +128,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T32 | A stolen online feed key signs a malicious feed (S, E) | Feed and timestamp keys are separate; the root delegation names them and expires; a new delegation with a higher serial drops a stolen key. Indicators can only `record`, `ask` or `deny`: a feed can never allow anything | Partly mitigated. Worst case is denial of service by false `deny` indicators; customers can override `aiw.intel.*` to `ask` or `record` |
 | T33 | A false-positive `deny` indicator blocks developers at every customer at once (D) | Analyst review before `deny`; customer overrides; revocation by a new feed within one refresh (15 minutes) | Partly mitigated; process controls live in the intel pipeline |
 | T34 | Matching leaks what a developer is doing (I) | The feed is downloaded whole and matched in memory. No per-lookup request leaves the machine. Indicator IDs stay in local evidence; egress carries only the two published rule IDs | Mitigated |
-| T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required | Accepted. A fetch shows a sensor is running, nothing about its use |
+| T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required. The installer announces the download first, and `-no-feed` keeps it off | Accepted. A fetch shows a sensor is running, nothing about its use |
 
 ### Organisation policy (B6)
 

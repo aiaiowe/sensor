@@ -26,6 +26,7 @@ import (
 // what is already there.
 //
 //  1. init the state directory, unless sensor.json exists
+//     then turn the community feed on or off, if install.sh says so
 //  2. put the hook token in ~/.claude/settings.json (user-settings)
 //  3. enrol with the metrics server, if -code is given
 //  4. install and start a per-user service (launchd agent or systemd --user)
@@ -63,6 +64,11 @@ func cmdSetup(args []string) error {
 	} else {
 		fmt.Printf("kept %s\n", cfg)
 	}
+	// In the environment, not a flag: -rollback runs an older setup, which
+	// would refuse a flag it does not know.
+	if err := setFeed(cfg, os.Getenv(feedEnv)); err != nil {
+		return err
+	}
 	if err := cmdUserSettings([]string{"-config", cfg}); err != nil {
 		return err
 	}
@@ -90,6 +96,38 @@ func cmdSetup(args []string) error {
 		return err
 	}
 	return waitHealthy("http://"+c.Listen+"/v0/healthz", version, 15*time.Second)
+}
+
+const (
+	feedEnv       = "AIAIOWE_FEED"
+	communityFeed = "https://feed.aiaiowe.uk/community/"
+)
+
+// setFeed turns the download of the signed threat feed on or off. "on" fills
+// in the folder (configs made by early versions have none) and the community
+// address only where they are blank, so a mirror or a live feed stays; "off"
+// clears the addresses; anything else changes nothing.
+func setFeed(cfgPath, mode string) error {
+	c, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	switch {
+	case mode == "on" && (c.Intel.URL == "" || c.Intel.Dir == ""):
+		if c.Intel.Dir == "" {
+			c.Intel.Dir = filepath.Join(filepath.Dir(cfgPath), "intel")
+		}
+		if c.Intel.URL == "" {
+			c.Intel.URL = communityFeed
+		}
+		fmt.Printf("threat feed on: %s\n", c.Intel.URL)
+	case mode == "off" && c.Intel.URL+c.Intel.LiveURL != "":
+		c.Intel.URL, c.Intel.LiveURL = "", ""
+		fmt.Println("threat feed off: nothing more is downloaded")
+	default:
+		return nil
+	}
+	return saveConfig(cfgPath, c)
 }
 
 // waitHealthy polls the sensor until version want answers, so that install.sh

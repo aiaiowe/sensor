@@ -74,7 +74,7 @@ else
 fi
 sudo rm -f "${managed:?}.aiaiowe-off"
 sudo rm -f /usr/local/bin/aiaiowe-sensor /usr/local/bin/aiaiowe-policy-helper \
-  /usr/local/libexec/aiaiowe/aiaiowe-run /usr/local/libexec/aiaiowe/no-managed
+  /usr/local/libexec/aiaiowe/aiaiowe-run /usr/local/libexec/aiaiowe/no-managed /usr/local/libexec/aiaiowe/no-feed
 sudo rm -rf /usr/local/libexec/aiaiowe/previous /usr/local/libexec/aiaiowe/staged /usr/local/libexec/aiaiowe/undo
 sudo rmdir /usr/local/libexec/aiaiowe 2>/dev/null || true
 if [ "$purge" -eq 1 ]; then
