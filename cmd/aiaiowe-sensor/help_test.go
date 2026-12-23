@@ -62,16 +62,17 @@ func swap(t *testing.T, a, b help.Dir, aName, bName string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		words := k.Card().Words()
 		card := filepath.Join(t.TempDir(), "card")
 		os.WriteFile(card, []byte(k.Card().Armor()), 0o600)
-		p, out := typing("11111 22222 33333 44444 55555 66666")
+		p, out := typing("new england clam chowder") // never on a card: see the words test
 		if err := contact(p, d, []string{"add", name, card}); err == nil {
-			t.Fatal("added on the wrong numbers")
+			t.Fatal("added on the wrong words")
 		}
-		if strings.Contains(out.String(), k.Card().Fingerprint()) {
-			t.Error("the numbers were given away before the call")
+		if strings.Contains(out.String(), words) {
+			t.Error("the words were given away before the call")
 		}
-		p, _ = typing(k.Card().Fingerprint())
+		p, _ = typing(words)
 		if err := contact(p, d, []string{"add", name, card}); err != nil {
 			t.Fatal(err)
 		}

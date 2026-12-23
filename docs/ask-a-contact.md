@@ -16,9 +16,9 @@ An answer is an opinion. The call stays blocked, and nothing on either machine c
 
 1. Both of you run `aiaiowe-sensor contact card > my.card` and send the card to each other.
 2. Both run `aiaiowe-sensor contact add NAME CARDFILE`.
-3. On a call, or in person, each reads out the 30 digits printed under their own card, and the other types them in.
+3. On a call, or in person, each reads out the four words printed under their own card, and the other types them in.
 
-The command does not show the digits it expects, so it cannot be waved through without the call. `contact list` shows your contacts. `contact remove NAME` forgets one, and takes away nobody's access to anything.
+The command does not show the words it expects, so it cannot be waved through without the call. `contact list` shows your contacts. `contact remove NAME` forgets one, and takes away nobody's access to anything.
 
 If a contact gets a new machine they have a new key. It is never accepted as an update: remove the old contact, find out why it changed, and add the new card.
 
@@ -50,7 +50,14 @@ A script the agent writes and runs has your user's rights, and could still open 
 
 ## Format
 
-A card is `AIAIOWE CONTACT CARD` in PEM: a 32-byte Ed25519 public key and a 1,216-byte ML-KEM-768 + X25519 public key. The fingerprint is the first 30 bytes of `SHA-256("aiaiowe-help-v0\ncard\n" || card)`, each 5 bytes taken modulo 100,000: 30 digits, about 100 bits.
+A card is `AIAIOWE CONTACT CARD` in PEM: a 32-byte Ed25519 public key and a 1,216-byte ML-KEM-768 + X25519 public key. The words come from the [EFF large word list](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) of 7,776, sorted (`internal/help/words.txt`):
+
+```
+n     = scrypt(card, salt = "aiaiowe-help-v0\ncard words\n", N = 2^18, r = 8, p = 1), 8 bytes, big-endian
+words = list[n mod 7776], list[n / 7776 mod 7776], and so on, four times
+```
+
+Only the letters are compared, so capitals, spaces and hyphens do not matter.
 
 A message is JSON, `aiaiowe.help.v0` or `aiaiowe.help-answer.v0`. It is signed, padded, then encrypted:
 
@@ -68,6 +75,16 @@ HPKE is RFC 9180 base mode with ML-KEM-768 + X25519, HKDF-SHA256 and ChaCha20-Po
 * There is no forward secrecy: someone who takes a contact key can open files that person was sent before.
 
 The cryptography has had no outside review yet.
+
+## Why four words are enough
+
+Someone who can change your mail can swap your card for their own. To get past the call, their card must give the same four words as yours. They cannot choose the words, but they can make keys in private until one fits. That takes about 7,776^4 tries, or 3.7 x 10^15 (52 bits).
+
+With a fast hash that is under a week on one graphics processor (GPU). So each try is made slow and needs 256 MB of memory (scrypt). It costs you about a second. An RTX 4090 manages [7,126 tries a second](https://gist.github.com/Chick3nman/32e662a5bb63bc4f51b847bb422222fd) at 16 MB, so at most 445 at 256 MB: about 260,000 GPU-years on average. This is an estimate for hardware of 2026, and one contact card is used for years.
+
+* **Guessing on the call** is hopeless: one chance in 3.7 x 10^15, with a person listening.
+* **Any victim will do:** someone happy to match any one of a thousand people's cards needs a thousandth of the work, about 260 GPU-years.
+* **The words come from one card, never both.** Words made from the pair would let someone in the middle change both sides until they agree, which takes about 2^26 tries. Protocols that do use the pair, such as ZRTP, need an extra exchange first to prevent that.
 
 ## Where it is kept
 

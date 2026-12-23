@@ -73,24 +73,6 @@ func ParseCard(text []byte) (Card, error) {
 	return c, c.valid()
 }
 
-// Fingerprint is 30 digits (about 100 bits) to read aloud, the length Signal
-// uses for one person's half of a safety number.
-func (c Card) Fingerprint() string {
-	h := sha256.Sum256(append([]byte(context+"card\n"), c.bytes()...))
-	var g []string
-	for i := range 6 {
-		n := uint64(h[5*i])<<32 | uint64(binary.BigEndian.Uint32(h[5*i+1:]))
-		g = append(g, fmt.Sprintf("%05d", n%100000))
-	}
-	return strings.Join(g, " ")
-}
-
-// SameFingerprint compares what a person typed, ignoring spaces and dashes.
-func (c Card) SameFingerprint(typed string) bool {
-	strip := strings.NewReplacer(" ", "", "-", "", "\t", "")
-	return strip.Replace(typed) == strip.Replace(c.Fingerprint())
-}
-
 // Key is this person's own contact key.
 type Key struct {
 	sign ed25519.PrivateKey
