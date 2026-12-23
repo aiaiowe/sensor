@@ -231,15 +231,22 @@ func (s *Store) List() (entries []Entry, live []bool, err error) {
 
 var reHost = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*$`)
 
+// reNumber matches a last label that makes a name an odd way to write an IP
+// address, or no host at all.
+var reNumber = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
+
 // Normal returns the form a host is stored under. It refuses anything a
 // person could misread in a prompt: wildcards, control characters, and
 // internationalised names, which can imitate a familiar one.
 func Normal(h string) (string, bool) {
-	h = strings.ToLower(strings.TrimSuffix(strings.Trim(h, "[]"), "."))
+	if len(h) > 2 && h[0] == '[' && h[len(h)-1] == ']' {
+		h = h[1 : len(h)-1]
+	}
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
 	if ip, err := netip.ParseAddr(h); err == nil && ip.Zone() == "" {
 		return ip.Unmap().String(), true
 	}
-	if len(h) > 253 || !reHost.MatchString(h) || strings.HasPrefix(h, "xn--") || strings.Contains(h, ".xn--") {
+	if len(h) > 253 || !reHost.MatchString(h) || strings.HasPrefix(h, "xn--") || strings.Contains(h, ".xn--") || reNumber.MatchString(h[strings.LastIndexByte(h, '.')+1:]) {
 		return "", false
 	}
 	return h, true

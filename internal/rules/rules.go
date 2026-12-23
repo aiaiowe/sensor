@@ -326,7 +326,6 @@ var (
 	reDiskWipe   = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/dev/|>\s*/dev/(sd|nvme|disk|hd)\w*`)
 	rePipeShell  = regexp.MustCompile(`\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b`)
 	reForcePush  = regexp.MustCompile(`\bgit\s+push\b[^;&|]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)`)
-	reURLHost    = regexp.MustCompile(`(?i)\b(?:https?|ftp|wss?)://([^/\s:'"\\?#@]+@)?([^/\s:'"\\?#]+)`)
 	reSSHHost    = regexp.MustCompile(`\b(?:ssh|scp|sftp|rsync)(?:\s[^;&|]*?)?\s(?:[\w.-]+@)?([a-zA-Z0-9][\w.-]*\.[a-zA-Z]{2,})(?::|\s|$)`)
 	reNetcatHost = regexp.MustCompile(`\b(?:nc|ncat|netcat|telnet)\s+(?:-\S+\s+)*([a-zA-Z0-9][\w.-]*)\s+\d+`)
 	// Credential files. A path may follow a quote, an @ (curl -d @.env), an
@@ -435,10 +434,16 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	switch {
 	case shellTool(in.ToolName):
 		cmd := str("command")
+		if in.ToolName == "PowerShell" {
+			cmd = powerShellText(cmd)
+		}
 		facts := inspectBash(cmd, in.CWD, st.protected)
 		for _, id := range facts.ids {
 			e.hit(st, r, id)
 			r.found(id, facts.found[id]...)
+		}
+		if facts.unread != nil {
+			e.unread(st, r, facts.unread.Near)
 		}
 		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
@@ -492,6 +497,19 @@ func (e *Engine) hit(st *engineState, r *Result, id string) {
 	}
 	d := Registry[id]
 	r.Hits = append(r.Hits, Hit{RuleID: id, Action: st.action(id), Severity: d.Severity, Reason: d.Reason})
+}
+
+// unread records a command line that could not be read to its end. It uses
+// the rule for hidden code, which a person may be able to judge here, so it
+// asks and does not deny.
+func (e *Engine) unread(st *engineState, r *Result, near string) {
+	for _, h := range r.Hits {
+		if h.RuleID == BashObfuscated {
+			return
+		}
+	}
+	r.Hits = append(r.Hits, Hit{RuleID: BashObfuscated, Action: min(ActionAsk, st.action(BashObfuscated)), Severity: 60, Reason: unreadReason, Advice: unreadAdvice})
+	r.found(BashObfuscated, Trigger{KindCommand, near})
 }
 
 // action is what rule id does here: its default unless overridden.
@@ -599,10 +617,12 @@ func (st *engineState) hostAllowed(h string) bool {
 	if isLoopback(h) {
 		return true
 	}
+	exact := !strings.ContainsFunc(h, func(r rune) bool { return strings.ContainsRune("$/\\@{}[]()<>;,|&`%\x00 ", r) })
 	for _, a := range st.cfg.EgressAllow {
 		a = strings.ToLower(a)
 		if strings.HasPrefix(a, "*.") {
-			if strings.HasSuffix(h, a[1:]) {
+			// "$X.a.example" may be any host at all, if X ends in a slash.
+			if exact && strings.HasSuffix(h, a[1:]) {
 				return true
 			}
 		} else if h == a {
@@ -635,11 +655,22 @@ func mcpServer(tool string) string {
 	return rest
 }
 
+// urlHosts reads the host of a WebFetch URL. An address it cannot read is
+// returned as it is, so that a person is asked about it.
 func urlHosts(s string) []string {
-	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-		return []string{strings.ToLower(u.Hostname())}
+	// As browsers do: drop tabs and line breaks, trim the rest.
+	s = strings.TrimSpace(strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(s))
+	if s == "" {
+		return nil
 	}
-	return nil
+	out := bareHosts(s)
+	if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+		out = addHosts(out, u.Host)
+	}
+	if len(out) == 0 {
+		return []string{s}
+	}
+	return out
 }
 
 func appendUnique(s []string, v string) []string {
@@ -654,7 +685,10 @@ func appendUnique(s []string, v string) []string {
 // secretPath returns the credential file s refers to, or "". Committed
 // templates (.env.example) are left out.
 func secretPath(s string) string {
-	return reSecretPath.FindString(reEnvTemplate.ReplaceAllString(s, ""))
+	if strings.Contains(s, ".env.") {
+		s = reEnvTemplate.ReplaceAllString(s, "")
+	}
+	return reSecretPath.FindString(s)
 }
 
 // checkSecretPath reports whether s refers to a credential file, and picks

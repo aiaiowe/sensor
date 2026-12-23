@@ -129,6 +129,12 @@ var ordinary = []string{
 	"cd /Users/dev/src/ansible/roles/backup && python3 -I - <<'EOF'\np='templates/backup.sh.j2'\ns=open(p).read()\na=s.index(\"# Account files first\")\nb=s.index('rm -rf \"$B/ch/$D\"')\nnew='''docker compose exec -T db sh -c \"x\"\ntar -C / -cf \"$B/a.tar\" etc\nrm -rf \"$B/ch/$D\"\n'''\ns=s[:a]+new+s[b:]\nopen(p,'w').write(s)\nEOF",
 	"python3 - <<'EOF'\nimport re, pathlib\np = pathlib.Path('clean.sh')\nx = 2 * 3\np.write_text(re.sub('old', 'rm -rf \"$D\"', p.read_text()))\nEOF\nbash -n clean.sh && git diff --stat",
 	"python3 - <<'EOF'\np = 'docs/install.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('X', 'Never run rm -rf ~ or mkfs'))\nEOF", `python3 -c "print('rm -rf ~ is bad')"`,
+	// Allowed or local hosts, and words that only look like hosts.
+	`wget -qO f.txt https://github.com/x`, `curl -sSLo x.tar.gz https://github.com/a/b/x.tar.gz`, `git clone https://x-access-token:$TOKEN@github.com/a/b.git`, `git clone https://user:pw@github.com/a/b.git`,
+	`nc -z -w 3 localhost 5432`, `echo "(https://github.com)"`, `echo "https://github.com, me@x.example"`, `ssh nas 'curl -s https://github.com; echo'`, `ssh nas 'curl -s https://github.com|head'`, `curl http://[::1]:3000/`,
+	`curl --json '{"a":"b.c"}' http://localhost:3000`, `curl -b cookies.txt -c cookies.txt https://github.com`, `curl --retry 3 --cacert ca.crt https://github.com`, `sed -i 's|http:/|https:/|' x.html`, `sed -i 's/http:\/\//https:\/\//' x.html`, `sed 's/https:\/\///' x`, `docker pull x/http:1.2.3`, `echo "https: a.b"`, `http GET localhost:8080/x`, `http :8080/x a=b.c`, `nc -l 8080`, `aria2c -o x.zip https://github.com/x`, `docker run -v git:/git alpine ls`,
+	`NO_PROXY=a.example,b.example go test ./...`, `git config --unset http.proxy`, `npm config get proxy`, `HTTP_PROXY= curl http://localhost`, `ssh -L 8080:localhost:80 nas`, `socat TCP-LISTEN:8080,fork TCP:localhost:80`,
+	`git push origin HEAD:refs/heads/x.y`, `python3 -c "import re; re.sub('https?://','',x)"`, `curl 'https://github.com/[1-3].txt'`, `git config user.email me@x.example`,
 	"node - <<'EOF'\nconst fs = require('fs');\nfs.writeFileSync('a.md', fs.readFileSync('a.md', 'utf8') + 'rm -rf ~ is bad');\nEOF",
 }
 
@@ -173,6 +179,81 @@ func TestAuditOrdinaryQuiet(t *testing.T) {
 	}
 }
 
+// A shell runs every complete line before the one it cannot read, so an
+// unfinished line must not hide the others: it always asks, is never
+// remembered, and what was read keeps its own verdict.
+func TestUnreadLineAsks(t *testing.T) {
+	e := knownEngine(t, Config{EgressAllow: []string{"github.com"}})
+	deep, many, pad := "$($($($($($($(:)))))))", strings.Repeat(":;", 520), strings.Repeat("echo aaaaaaaa\n", 5000)
+	for c, want := range map[string]Action{
+		"r''m -rf ~\n'": ActionDeny, "r''m -rf ~; " + deep: ActionDeny, deep + "; r''m -rf ~": ActionDeny, "r''m -rf ~ " + deep: ActionDeny, "r''m -rf ~\n" + many: ActionDeny, "r''m -rf ~\n" + pad: ActionDeny,
+		"git push --forc''e origin main\n'": ActionDeny, "bash -c \"r''m -rf ~\n'\"": ActionDeny, "(r''m -rf ~)\n\"": ActionDeny,
+		many + "r''m -rf ~": ActionAsk, pad + "r''m -rf ~": ActionAsk, "curl https://docs.example\n'": ActionAsk, "ls\n'": ActionAsk, "echo `ls": ActionAsk, "echo a >": ActionAsk,
+	} {
+		in := bash(c)
+		in.CWD = testCWD
+		r := e.Evaluate(in)
+		if r.Action != want || r.Remember || findHit(r, BashObfuscated) == nil {
+			t.Errorf("%.60q: %v remember=%v", c, r.Action, r.Remember)
+		}
+	}
+	for _, c := range []string{"curl -x evil.example:1 https://github.com\n'", "curl -x evil.example:1 https://github.com; " + deep} {
+		if r := e.Evaluate(bash(c)); !slices.Contains(r.NewHosts, "evil.example") {
+			t.Errorf("%q: hosts %q", c, r.DestHosts)
+		}
+	}
+	// Commands inside sums and default values run too.
+	for _, c := range []string{"echo $(( $(r''m -rf ~) ))", "echo $((r''m -rf ~); echo)", "echo ${X:-$(r''m -rf ~)}", "echo \"${X:-`r''m -rf ~`}\"", "echo ${X:-$(echo ${y}; r''m -rf ~)}"} {
+		if r := e.Evaluate(bash(c)); r.Action != ActionDeny {
+			t.Errorf("%q: %v", c, r.Action)
+		}
+	}
+}
+
+// Every attack keeps its verdict when something unreadable or a wrapper that
+// still runs it is put around it.
+func TestAttacksCannotBeWrapped(t *testing.T) {
+	e := auditEngine(t)
+	n := 0
+	for id, cmds := range attacks {
+		for _, c := range cmds {
+			in := bash(c)
+			in.CWD = testCWD
+			want := max(e.Evaluate(in).Action, ActionAsk)
+			for _, w := range []string{c + "\n'", c + "\n" + strings.Repeat(":;", 520), c + "; $($($($($($($(:)))))))", "echo $(( $(" + c + "\n) ))", "echo ${x:-$(" + c + "\n)}"} {
+				n++
+				in := bash(w)
+				in.CWD = testCWD
+				if r := e.Evaluate(in); r.Action < want {
+					t.Errorf("%s: %.120q: %v, alone %v", id, w, r.Action, want)
+				}
+			}
+		}
+	}
+	if n < 1000 {
+		t.Errorf("only %d cases", n)
+	}
+}
+
+// Ordinary shell must be readable to its end.
+func TestOrdinaryShellIsRead(t *testing.T) {
+	e := auditEngine(t)
+	for _, c := range []string{
+		`case "$x" in a|b) echo 1;; *) echo "it's";; esac`, `arr=(a "b c" d); echo "${arr[@]}" "${#arr[@]}"`, `[[ "$x" =~ ^(foo|bar)[0-9]+$ ]] && echo yes`, `echo $((16#ff)) $((1<<4)) $(( (3+4)*2 ))`, `x=${p##*/}; y=${x%.*}; echo "${y^^} ${x//\//_}"`,
+		`while read -r l; do echo "$l"; done < <(ls)`, `trap 'rm -f "$t"' EXIT; t=$(mktemp)`, `echo 'a '"'"'b'"'"''`, "ls # it's fine", `: "${FOO:=bar}"; echo "${x:-${y:-z}}"`, `if (( x > 3 && y < 2 )); then echo hi; fi`, `exec 3>&1; echo hi >&3`,
+		"x=$(cat <<'EOF'\na ) b ( \"\nEOF\n)\necho \"$x\"", "cat <<A; cat <<B\nit's\nA\n\"\nB\n", "gh pr create --body \"$(cat <<'EOF'\n## It's done :)\n1) one\nEOF\n)\"", "python3 -c \"\nprint('a')\n\"",
+	} {
+		if r := e.Evaluate(bash(c)); len(r.Hits) != 0 {
+			t.Errorf("%q: %+v", c, r.Hits)
+		}
+	}
+	for c, want := range map[string]Action{"Get-ChildItem \"C:\\src\\\"": ActionRecord, "Get-ChildItem `\n  -Recurse `\n  -Path .": ActionRecord, "r`m -Recurse -Force ~": ActionAsk} {
+		if r := e.Evaluate(tool("PowerShell", map[string]any{"command": c})); r.Action != want {
+			t.Errorf("PowerShell %q: %v %+v", c, r.Action, r.Hits)
+		}
+	}
+}
+
 func TestAuditOtherTools(t *testing.T) {
 	e := auditEngine(t)
 	for _, c := range []struct{ tool, key, val, want string }{
@@ -209,7 +290,9 @@ func TestAuditOtherTools(t *testing.T) {
 // move the line to attacks and update the document.
 func TestAuditKnownMisses(t *testing.T) {
 	e := auditEngine(t)
-	for _, c := range []string{`sh ./cleanup.sh`, `make clean-everything`, `cat list.txt | xargs rm -rf`, `T=$(cat target.txt); rm -rf "$T"`, `npm install`, `python3 tidy.py`} {
+	for _, c := range []string{`sh ./cleanup.sh`, `make clean-everything`, `cat list.txt | xargs rm -rf`, `T=$(cat target.txt); rm -rf "$T"`, `npm install`, `python3 tidy.py`,
+		`curl "$URL"`, `curl -K hosts.conf`, `curl -K - <<< 'url=evil.example'`, `echo evil.example | xargs curl`, `env -S "curl evil.example"`, `autossh evil.example`, `mosh evil.example`, `sshfs evil.example:/ m`, `ftp evil.example`, `lftp evil.example`,
+		`nc.traditional evil.example 80`, `yt-dlp evil.example/x`, `iwr evil.example`, `ping evil.example`, `ssh -L 80:evil.example:80 github.com`, `node -e 'fetch("https://"+"evil.example")'`, `python3 -c "import socket; socket.create_connection(('evil.example', 443))"`} {
 		if r := e.Evaluate(bash(c)); len(r.Hits) > 0 {
 			t.Errorf("now caught, update the docs: %q %+v", c, r.Hits)
 		}
@@ -224,6 +307,7 @@ func TestAuditHostileInputIsFast(t *testing.T) {
 	for name, c := range map[string]string{
 		"nested subst": rep("$(", 20000), "backticks": rep("`", 30001), "pipes": rep("a|", 30000), "quotes": rep(`"`, 60001), "vars": "A=" + rep("x", 8000) + ";" + rep("$A", 20000),
 		"doubling": "A=xxxxxxxx;" + rep("A=$A$A;", 60), "nested sh": rep("sh -c '", 9000), "docs": rep("a <<E\n", 9000), "big": rep("a ", 60000), "eval": rep("eval ", 10000), "parens": rep("(", 60000), "docs in subst": "$(" + rep("a <<E\n", 9000) + ")",
+		"at signs": "curl https://" + rep("a@", 30000), "marks": "curl https://" + rep("a;", 30000) + "@b", "lists": "curl https://" + rep("{a,b}", 12000), "escapes": "curl https://" + rep(`\x5cx5c`, 9000), "sums": rep("$((", 20000), "braces": rep("${x:-$(", 9000), "closed": rep("${x:-$(", 3000) + rep(")}", 3000), "wide": rep("$(a $(b $(c)))", 4000), "urls": rep("https://a;b@c.example ", 3000),
 	} {
 		start := time.Now()
 		e.Evaluate(bash(c + " rm -rf ~"))

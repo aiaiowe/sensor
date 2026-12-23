@@ -26,9 +26,16 @@ const (
 	maxDocs     = 256 // unmatched < inside one substitution
 )
 
-// ErrTooComplex means the input is over a limit or not valid shell. The
-// caller must fall back to matching the raw text.
+// ErrTooComplex means the input is over a limit or not valid shell.
 var ErrTooComplex = errors.New("shell: cannot parse")
+
+// UnreadError is returned with the commands that could be read. A real shell
+// runs those too, so the caller must judge them, and must not treat the rest
+// as harmless.
+type UnreadError struct{ Near string } // the text where reading stopped
+
+func (e *UnreadError) Error() string { return ErrTooComplex.Error() }
+func (e *UnreadError) Unwrap() error { return ErrTooComplex }
 
 // Word is one argument with its quotes removed. $HOME becomes ~.
 type Word struct {
@@ -101,15 +108,26 @@ func (c *Command) Text() string {
 }
 
 // Parse returns every simple command src would run, including nested ones.
+// With an *UnreadError the list holds what was read.
 func Parse(src string) ([]Command, error) {
-	if len(src) > maxInput {
-		return nil, ErrTooComplex
-	}
 	p := &parser{vars: map[string]string{}}
-	if err := p.script(src, 0, ""); err != nil {
-		return nil, err
+	if len(src) > maxInput {
+		p.unread(src[maxInput:])
+		src = src[:maxInput]
+	}
+	_ = p.script(src, 0, "")
+	if p.failed != nil {
+		return p.out, p.failed
 	}
 	return p.out, nil
+}
+
+// unread notes the first text that could not be read.
+func (p *parser) unread(s string) {
+	if p.failed == nil {
+		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+		p.failed = &UnreadError{Near: s[:min(len(s), 200)]}
+	}
 }
 
 type parser struct {
@@ -117,6 +135,8 @@ type parser struct {
 	vars map[string]string
 	pipe int
 	work int // bytes read, over all nested scripts
+	// failed is set if any part could not be read.
+	failed *UnreadError
 }
 
 // lexer reads one script.
@@ -142,10 +162,23 @@ type pendingDoc struct {
 func (p *parser) script(src string, depth int, dir string) error {
 	p.work += len(src)
 	if depth > maxDepth || p.work > 4*maxInput {
+		p.unread(src)
 		return ErrTooComplex
 	}
 	l := &lexer{p: p, s: src, depth: depth, dir: dir, pipe: p.newPipe()}
-	return l.run()
+	err := l.run()
+	if err != nil {
+		at := min(l.i, len(src))
+		p.unread(src[strings.LastIndexByte(src[:at], '\n')+1:])
+		// Keep the command that was being read.
+		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && len(p.out) < maxCommands {
+			c := l.cur
+			c.Args, c.Assign = args, append(c.Assign, assign...)
+			c.Pipe, c.Stage, c.Dir, c.Depth = l.pipe, l.stage, l.dir, l.depth
+			p.out = append(p.out, c)
+		}
+	}
+	return err
 }
 
 func (p *parser) newPipe() int { p.pipe++; return p.pipe }
@@ -506,10 +539,16 @@ func (l *lexer) ansiC(b *strings.Builder) error {
 			b.WriteByte('\n')
 		case c == 't':
 			b.WriteByte('\t')
+		case c == 'r':
+			b.WriteByte('\r')
 		case c == 'x':
-			b.WriteByte(l.number(16, 2, 0))
+			b.WriteByte(byte(l.number(16, 2, 0)))
+		case c == 'u':
+			b.WriteRune(rune(l.number(16, 4, 0)))
+		case c == 'U':
+			b.WriteRune(rune(l.number(16, 8, 0)))
 		case c >= '0' && c <= '7':
-			b.WriteByte(l.number(8, 2, int(c-'0')))
+			b.WriteByte(byte(l.number(8, 2, int(c-'0'))))
 		default:
 			b.WriteByte(c)
 		}
@@ -517,7 +556,7 @@ func (l *lexer) ansiC(b *strings.Builder) error {
 	return ErrTooComplex
 }
 
-func (l *lexer) number(radix, digits, v int) byte {
+func (l *lexer) number(radix, digits, v int) int {
 	for ; digits > 0 && l.i < len(l.s); digits-- {
 		d := strings.IndexByte("0123456789abcdef", l.s[l.i]|0x20)
 		if d < 0 || d >= radix {
@@ -526,7 +565,7 @@ func (l *lexer) number(radix, digits, v int) byte {
 		v = v*radix + d
 		l.i++
 	}
-	return byte(v)
+	return v
 }
 
 // expansion reads $NAME, ${...}, $(...), $((...)) or `...`.
@@ -550,21 +589,38 @@ func (l *lexer) expansion() (string, error) {
 	rest := l.s[l.i:]
 	switch {
 	case strings.HasPrefix(rest, "(("):
-		end := strings.Index(rest, "))")
-		if end < 0 {
-			return "", ErrTooComplex
+		if end := strings.Index(rest, "))"); end >= 0 && !strings.ContainsAny(rest[2:end], "()`") {
+			l.i += end + 2
+			return "0", nil
 		}
-		l.i += end + 2
+		// Sums can hold $(...), and $((a); b) is no sum at all.
+		end, err := closing(l.s, l.i)
+		if err != nil {
+			return "", err
+		}
+		body := l.s[l.i+1 : end]
+		if e, err := closing(body, 0); err != nil || e != len(body)-1 {
+			return l.substitution()
+		}
+		l.i = end + 1
+		if _, err := l.inner(body[1 : len(body)-1]); err != nil {
+			return "", err
+		}
 		return "0", nil
 	case strings.HasPrefix(rest, "("):
 		return l.substitution()
 	case strings.HasPrefix(rest, "{"):
-		end := strings.IndexByte(rest, '}')
-		if end < 0 {
-			return "", ErrTooComplex
+		end, err := closingBrace(rest)
+		if err != nil {
+			return "", err
 		}
 		body := rest[1:end]
 		l.i += end + 1
+		if strings.Contains(body, "$(") || strings.Contains(body, "`") {
+			if body, err = l.inner(body); err != nil {
+				return "", err
+			}
+		}
 		n := 0
 		for n < len(body) && nameByte(body[n], n == 0) {
 			n++
@@ -601,6 +657,52 @@ func (l *lexer) expansion() (string, error) {
 		return v, nil
 	}
 	return "$" + rest[:n], nil
+}
+
+// inner reads the substitutions in s, which is text and not a command.
+func (l *lexer) inner(s string) (string, error) {
+	sub := &lexer{p: l.p, s: s, depth: l.depth, dir: l.dir}
+	var b strings.Builder
+	err := sub.doubleQuoted(&b, 0)
+	l.cur.Subs = append(l.cur.Subs, sub.cur.Subs...)
+	return b.String(), err
+}
+
+// closingBrace finds the } that ends ${...}; s starts at the {.
+func closingBrace(s string) (int, error) {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '`':
+			n := strings.IndexByte(s[i+1:], '`')
+			if n < 0 {
+				return 0, ErrTooComplex
+			}
+			i += n + 1
+		case '$':
+			if strings.HasPrefix(s[i:], "$(") {
+				e, err := closing(s, i+1)
+				if err != nil {
+					return 0, err
+				}
+				i = e
+			} else if strings.HasPrefix(s[i:], "${") {
+				depth++
+				i++
+			}
+		case '{':
+			if i == 0 {
+				depth++
+			}
+		case '}':
+			if depth--; depth == 0 {
+				return i, nil
+			}
+		}
+	}
+	return 0, ErrTooComplex
 }
 
 func (l *lexer) lookup(name string) (string, bool) {
@@ -707,8 +809,9 @@ func skipDoc(s string, i int) (int, bool) {
 func (l *lexer) nested(src string) (string, error) {
 	first := len(l.p.out)
 	before := l.p.pipe
-	if err := l.p.script(src, l.depth+1, l.dir); err != nil {
-		return "", err
+	if l.p.script(src, l.depth+1, l.dir) != nil {
+		// Read on: what follows runs whatever is in here.
+		return "$(" + strings.TrimSpace(src) + ")", nil
 	}
 	for i := before + 1; i <= l.p.pipe; i++ {
 		l.cur.Subs = append(l.cur.Subs, i)
@@ -771,9 +874,7 @@ func (l *lexer) readDocs() error {
 			t.Heredoc += text
 			t.Subs = append(t.Subs, c.Subs...)
 			if runsStdin(t) {
-				if err := l.p.script(text, l.depth+1, t.Dir); err != nil {
-					return err
-				}
+				_ = l.p.script(text, l.depth+1, t.Dir) // notes a failure itself
 			}
 		}
 	}
@@ -791,7 +892,8 @@ func (l *lexer) end(piped bool) error {
 			l.stage, l.pipe = 0, l.p.newPipe()
 		}
 	}()
-	c.Args = unwrap(c.Args)
+	args, assign := unwrap(c.Args)
+	c.Args, c.Assign = args, append(c.Assign, assign...)
 	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 {
 		return nil
 	}
@@ -823,9 +925,7 @@ func (l *lexer) end(piped bool) error {
 		}
 	}
 	for _, s := range l.scripts(&c) {
-		if err := l.p.script(s, l.depth+1, c.Dir); err != nil {
-			return err
-		}
+		_ = l.p.script(s, l.depth+1, c.Dir) // notes a failure itself
 	}
 	return nil
 }
@@ -882,6 +982,33 @@ func (l *lexer) scripts(c *Command) []string {
 	if name == "eval" {
 		return []string{texts(c.Args[1:])}
 	}
+	for _, a := range c.Assign {
+		if n, v, _ := strings.Cut(a, "="); runsValue[strings.TrimSuffix(n, "+")] {
+			out = append(out, v)
+		}
+	}
+	if name == "export" || name == "declare" || name == "typeset" || name == "rsync" || name == "git" {
+		for i, a := range c.Args {
+			k, v, ok := strings.Cut(a.Text, "=")
+			switch {
+			case name == "rsync" && len(a.Text) > 1 && a.Text[0] == '-' && a.Text[1] != '-':
+				// -e, or a cluster such as -avze
+				if e := strings.IndexAny(a.Text, "eBfTM"); e > 0 && a.Text[e] == 'e' {
+					if e < len(a.Text)-1 {
+						out = append(out, a.Text[e+1:])
+					} else if i+1 < len(c.Args) {
+						out = append(out, c.Args[i+1].Text)
+					}
+				}
+			case name == "rsync" && k == "--rsh" && !ok && i+1 < len(c.Args):
+				out = append(out, c.Args[i+1].Text)
+			case ok && (runsValue[k] || k == "--rsh" || strings.EqualFold(k, "core.sshCommand")):
+				out = append(out, v)
+			case name == "git" && !ok && strings.EqualFold(k, "core.sshCommand") && i+1 < len(c.Args):
+				out = append(out, c.Args[i+1].Text)
+			}
+		}
+	}
 	for i, a := range c.Args {
 		// sh -c '...', also behind docker exec, su, nsenter and the like.
 		if shells[base(a.Text)] || (i == 0 && name == "su") {
@@ -934,6 +1061,9 @@ func (l *lexer) scripts(c *Command) []string {
 	return out
 }
 
+// runsValue are variables whose value git or rsync runs as a command.
+var runsValue = map[string]bool{"GIT_SSH_COMMAND": true, "GIT_SSH": true, "RSYNC_RSH": true, "GIT_PROXY_COMMAND": true}
+
 // wrappers run the command that follows them. The value lists the flags
 // that take an argument.
 var wrappers = map[string]string{
@@ -946,7 +1076,8 @@ var keywords = map[string]bool{"if": true, "then": true, "elif": true, "else": t
 
 // unwrap drops keywords and wrappers, so Args[0] is what really runs. xargs
 // is kept as a trailing marker because its input matters: see XArgs.
-func unwrap(args []Word) []Word {
+// assign holds the NAME=value words given to env or sudo.
+func unwrap(args []Word) (rest []Word, assign []string) {
 	viaXargs := false
 	for len(args) > 0 {
 		if keywords[args[0].Text] && !args[0].Quoted {
@@ -962,6 +1093,7 @@ func unwrap(args []Word) []Word {
 		for len(rest) > 0 {
 			t := rest[0].Text
 			if n, _, ok := strings.Cut(t, "="); ok && isName(n) && (name == "env" || name == "sudo") {
+				assign = append(assign, t)
 				rest = rest[1:]
 				continue
 			}
@@ -990,7 +1122,7 @@ func unwrap(args []Word) []Word {
 	if viaXargs {
 		args = append(append([]Word{}, args...), Word{Text: XArgs})
 	}
-	return args
+	return args, assign
 }
 
 // XArgs is appended to a command that xargs runs: more arguments arrive from

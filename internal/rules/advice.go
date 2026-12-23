@@ -38,6 +38,11 @@ var Advice = map[string]string{
 	PolicyMCPUnlisted:     "Ask whoever runs your organisation's policy to add this server.",
 }
 
+const (
+	unreadReason = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
+	unreadAdvice = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."
+)
+
 // secretAdvice picks the next step that fits the credential file p names.
 func secretAdvice(p string) string {
 	for _, a := range secretKinds {

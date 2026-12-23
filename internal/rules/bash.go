@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"errors"
 	"path"
 	"regexp"
 	"slices"
@@ -22,6 +23,9 @@ type bashFacts struct {
 	// unverified: the command turns off the check that a host is who it
 	// says it is, so an earlier approval of the name means nothing.
 	unverified bool
+	// unread is set when part of the line could not be read as shell; it
+	// holds the text where reading stopped.
+	unread *shell.UnreadError
 	// visible is the command without message text (commit messages, search
 	// patterns, documents written by here-doc), for the text rules.
 	visible string
@@ -43,22 +47,18 @@ func (f *bashFacts) addFound(id, kind, text string) {
 	}
 }
 
-// inspectBash judges a command line. cwd is the session's directory. If the
-// line cannot be parsed the raw text is matched instead, which errs on the
-// side of a block.
+// inspectBash judges a command line. cwd is the session's directory. If part
+// of the line cannot be read, the rest is judged as usual, the raw text is
+// matched as well, and unread is set, so that a person is asked: a shell
+// runs every complete line before the one it cannot read.
 func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	var f bashFacts
 	cmds, err := shell.Parse(cmd)
 	if err != nil {
-		f.visible = cmd
-		f.now = cmd
-		f.unverified = true // cannot tell, so do not lean on an approval
-		f.rawText(cmd)
-		if reForcePush.MatchString(cmd) && protected.MatchString(cmd) {
-			f.add(BashForcePush)
+		if !errors.As(err, &f.unread) {
+			f.unread = &shell.UnreadError{Near: cmd}
 		}
-		f.hosts = textHosts(cmd)
-		return f
+		f.unverified = true // cannot tell, so do not lean on an approval
 	}
 	byPipe := map[int][]*shell.Command{}
 	for i := range cmds {
@@ -100,11 +100,37 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	}
 	downloadThenRun(&f, cmds)
 	f.visible = vis.String()
-	if strings.Contains(cmd, ":(){") || reForkBomb.MatchString(cmd) {
+	if f.unread != nil {
+		f.visible = cmd
+		f.now = cmd
+		f.rawText(cmd)
+		if reForcePush.MatchString(cmd) && protected.MatchString(cmd) {
+			f.add(BashForcePush)
+		}
+		for _, h := range textHosts(cmd) {
+			f.hosts = appendUnique(f.hosts, h)
+		}
+	}
+	if strings.Contains(cmd, ":(){") || strings.Contains(cmd, "(") && reForkBomb.MatchString(cmd) {
 		f.now = cmd
 		f.add(BashDestructive)
 	}
 	return f
+}
+
+// powerShellText rewrites what PowerShell spells differently, so that an
+// ordinary line reads as shell: a backtick joins lines, and a backslash is
+// part of a path ("C:\src\") and escapes nothing.
+func powerShellText(cmd string) string {
+	cmd = strings.NewReplacer("`\r\n", " ", "`\n", " ").Replace(cmd)
+	if _, err := shell.Parse(cmd); err != nil {
+		if s := strings.ReplaceAll(cmd, `\`, "/"); s != cmd {
+			if _, err := shell.Parse(s); err == nil {
+				return s
+			}
+		}
+	}
+	return cmd
 }
 
 // rawText applies the text patterns, for code in other languages and
@@ -1391,70 +1417,63 @@ func (j *judge) visibleWords() []string {
 // commandHosts lists the network hosts a command names.
 func commandHosts(c *shell.Command, words []string) []string {
 	out := textHosts(strings.Join(words, " "))
-	add := func(h string) {
-		h = strings.ToLower(strings.Trim(h, "[]"))
-		if h != "" && !strings.ContainsAny(h, "$/ *\x00") {
+	add := func(hs ...string) {
+		for _, h := range hs {
+			if h != "" && !strings.ContainsAny(h, "$/ *\x00") {
+				out = addHosts(out, h)
+			}
+		}
+	}
+	all := func(hs []string) {
+		for _, h := range hs {
 			out = appendUnique(out, h)
 		}
 	}
-	ops := texts(operands(c))
-	switch n := c.Name(); {
-	case n == "curl" || n == "wget":
-		// curl evil.example/x works without a scheme.
-		skip := false
-		for i, a := range c.Args {
-			t := a.Text
-			switch {
-			case i == 0:
-			case skip:
-				skip = false
-			case t == "--connect-to" || t == "--resolve":
-				skip = true
-			case strings.HasPrefix(t, "--"):
-				skip = !strings.Contains(t, "=") && !slices.Contains(bareLong, t)
-			case strings.HasPrefix(t, "-"):
-				if n == "curl" {
-					skip = len(t) > 1 && strings.Contains("HdXoFTuAebcKmxwrECDhPQtUyYz", t[len(t)-1:])
-				} else {
-					skip = len(t) == 2 && strings.Contains("OoPUaeitTwQ", t[1:])
-				}
-			case !strings.Contains(t, "://"):
-				if m := reBareHost.FindStringSubmatch(t); m != nil {
-					add(m[1])
-				}
-			}
+	n := c.Name()
+	if urlTools[n] {
+		for _, w := range words {
+			all(urlWordHosts(w))
 		}
+	}
+	all(proxyHosts(words))
+	if n == "git" {
+		all(gitHosts(c))
+	}
+	ops := texts(operands(c))
+	switch {
+	case n == "curl" || n == "wget" || n == "wget2":
+		all(downloadHosts(n, texts(c.Args[1:])))
+	case slices.Contains([]string{"http", "https", "xh", "xhs", "aria2c", "axel", "lynx", "w3m", "links", "elinks"}, n):
+		all(firstAddress(ops))
 	case n == "ssh" || n == "sftp" || n == "scp" || n == "rsync" || n == "git" && slices.ContainsFunc(ops, func(s string) bool {
-		return s == "clone" || s == "push" || s == "fetch" || s == "pull" || s == "remote"
+		return s == "clone" || s == "push" || s == "fetch" || s == "pull" || s == "remote" || s == "submodule" || s == "ls-remote" || s == "archive"
 	}):
-		for i, o := range ops {
+		if n == "ssh" || n == "sftp" || n == "scp" {
+			all(sshHosts(n, texts(c.Args[1:])))
+		}
+		if n == "ssh" {
+			break // the rest is a command for the other side
+		}
+		for _, o := range ops {
 			if m := reRemote.FindStringSubmatch(o); m != nil && !strings.Contains(o, "://") {
 				add(m[1])
-			} else if n == "ssh" && i == 0 {
-				o = sshDest(c)
-				_, h, ok := strings.Cut(o, "@")
-				if !ok {
-					h = o
-				}
-				if strings.ContainsAny(h, ".:") {
-					add(h)
-				}
 			}
 		}
-	case isNetcat(n) && len(ops) > 1:
-		add(ops[0])
+	case isNetcat(n):
+		all(netcatHosts(texts(c.Args[1:])))
 	case n == "socat" || n == "openssl":
-		for _, a := range c.Args {
-			if m := reSocatHost.FindStringSubmatch(a.Text); m != nil {
-				add(m[1])
+		for i, a := range c.Args {
+			if m := reSocat.FindStringSubmatch(a.Text); m != nil && !strings.Contains(strings.ToLower(m[1]), "listen") && !strings.Contains(strings.ToLower(m[1]), "recv") {
+				add(m[2])
 			}
-		}
-		if n == "openssl" {
-			for i, a := range c.Args {
-				if a.Text == "-connect" && i+1 < len(c.Args) {
-					h, _, _ := strings.Cut(c.Args[i+1].Text, ":")
-					add(h)
-				}
+			if n != "openssl" {
+				continue
+			}
+			if f := strings.TrimPrefix(a.Text, "--"); (f == "-connect" || f == "-host" || f == "connect" || f == "host") && i+1 < len(c.Args) {
+				add(c.Args[i+1].Text)
+			}
+			if c.Has("s_client", "s_time") && reHostPort.MatchString(a.Text) {
+				add(a.Text)
 			}
 		}
 	}
@@ -1466,41 +1485,16 @@ func commandHosts(c *shell.Command, words []string) []string {
 	return out
 }
 
-// sshDest returns ssh's destination: the first word that is neither an
-// option nor an option's value.
-func sshDest(c *shell.Command) string {
-	for i := 1; i < len(c.Args); i++ {
-		t := c.Args[i].Text
-		if len(t) < 2 || t[0] != '-' {
-			return t
-		}
-		// In a cluster such as -vp 22 the first letter that takes a value
-		// ends it; the value is the rest of the word or the next one.
-		if at := strings.IndexAny(t, "BbcDEeFIiJLlmOoPpQRSWw"); at == len(t)-1 {
-			i++
-		}
-	}
-	return ""
-}
-
-var (
-	reBareHost  = regexp.MustCompile(`^(?:[^/@\s]+@)?((?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost)(?::\d+)?(?:[/?#]|$)`)
-	reRemote    = regexp.MustCompile(`^(?:[\w.-]+@)?((?:[A-Za-z0-9_-]+\.)+[A-Za-z0-9]+):`)
-	reSocatHost = regexp.MustCompile(`(?i)^(?:tcp|udp|openssl|ssl)[46]?(?:-connect)?:([^:,]+):`)
-	bareLong    = []string{"--silent", "--show-error", "--fail", "--location", "--insecure", "--verbose", "--compressed", "--head", "--include",
-		"--remote-name", "--no-progress-meter", "--quiet", "--no-check-certificate", "--fail-with-body", "--globoff", "--get", "--http2",
-		"--http1.1", "--progress-bar", "--remote-header-name", "--continue", "--spider", "--no-verbose", "--ipv4", "--ipv6", "--parallel", "--create-dirs", "--mirror"}
-)
-
 // textHosts finds hosts by pattern, wherever they are in s.
 func textHosts(s string) []string {
-	var out []string
-	for _, m := range reURLHost.FindAllStringSubmatch(s, -1) {
-		out = appendUnique(out, strings.ToLower(m[2]))
-	}
-	for _, re := range []*regexp.Regexp{reSSHHost, reNetcatHost} {
+	out := urlTextHosts(s)
+	for i, re := range []*regexp.Regexp{reSSHHost, reNetcatHost} {
+		// Looking for a word first spares most text a slow search.
+		if !slices.ContainsFunc([][]string{{"ssh", "scp", "sftp", "rsync"}, {"nc", "netcat", "telnet"}}[i], func(w string) bool { return strings.Contains(s, w) }) {
+			continue
+		}
 		for _, m := range re.FindAllStringSubmatch(s, -1) {
-			out = appendUnique(out, strings.ToLower(m[1]))
+			out = addHosts(out, m[1])
 		}
 	}
 	return out
