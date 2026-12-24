@@ -14,6 +14,8 @@ package shell
 import (
 	"errors"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -44,10 +46,18 @@ func (e *UnreadError) Unwrap() error { return ErrTooComplex }
 // Word is one argument with its quotes removed. $HOME becomes ~.
 type Word struct {
 	Text   string
-	Quoted bool   // some part was quoted, so spaces in Text are literal
-	Glob   bool   // holds an unquoted *, ? or [
-	proc   string // what the <(...) in it is known to print
-	into   string // the script in a >(...) in it
+	Quoted bool // some part was quoted, so spaces in Text are literal
+	Glob   bool // holds an unquoted *, ? or [
+	// Unset says that the word is one variable that is empty here, and that
+	// every other value it gets in the text is in May: a trap or a function
+	// runs later.
+	Unset bool
+	May   []string
+	bare  bool   // "" or ''
+	used  string // the empty variables in any word, as in vars
+	vars  string // the empty variable, or variables, in an empty word
+	proc  string // what the <(...) in it is known to print
+	into  string // the script in a >(...) in it
 }
 
 // Redir is a redirection such as > file.
@@ -69,6 +79,8 @@ type Command struct {
 	// body is the source of the loop or group that this word closes, and
 	// prints what its commands are known to print.
 	body, prints string
+	// ignores says that it does not read its input.
+	ignores bool
 	// Pipe identifies the pipeline; Stage is the position in it.
 	Pipe, Stage int
 	// Dir is the last directory a preceding `cd` moved to, "" if none.
@@ -127,22 +139,195 @@ func (c *Command) Text() string {
 func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxCommands) }
 
 // ParseScript is Parse for the text of a script file.
-func ParseScript(src string) ([]Command, error) { return parse(src, maxScript, maxScriptCommands) }
+// full reports that the file holds more commands than are read.
+func ParseScript(src string) (cmds []Command, full bool) {
+	cmds, _ = parse(src, maxScript, maxScriptCommands)
+	return cmds, len(cmds) >= maxScriptCommands
+}
 
 func parse(src string, input, commands int) ([]Command, error) {
-	p := &parser{vars: map[string]string{}, alias: map[string]string{}, input: input, commands: commands}
+	p := &parser{vars: map[string]string{}, given: map[string][]string{}, sure: map[string]bool{}, copies: map[string][]string{}, find: ownFind(src), alias: map[string]string{}, input: input, commands: commands}
 	if len(src) > input {
 		p.unread(src[input:])
 		src = src[:input]
 	}
 	_ = p.script(src, 0, "")
+	type fact struct {
+		may   []string
+		unset bool
+	}
+	facts := map[string]fact{}
 	for i := range p.out {
 		feedXArgs(&p.out[i])
+		for k, w := range p.out[i].Args {
+			if w.Text != "" {
+				continue
+			}
+			f, ok := facts[w.vars]
+			if !ok && isName(w.vars) {
+				f.may, f.unset = p.known(w.vars, src)
+				facts[w.vars] = f
+			}
+			p.out[i].Args[k].May, p.out[i].Args[k].Unset = f.may, f.unset || w.bare
+		}
 	}
 	if p.failed != nil {
 		return p.out, p.failed
 	}
 	return p.out, nil
+}
+
+// set gives a variable its value.
+func (p *parser) set(name, v string) {
+	if len(v) > maxValue {
+		p.sure[name] = false
+		return
+	}
+	if v == "" {
+		switch name {
+		case "HOME", "USERPROFILE", "PWD", "SHELL", "BASH":
+			return // HOME= make, or in a subshell: it is still set elsewhere
+		}
+	} else {
+		p.may(name, v)
+	}
+	p.vars[name] = v
+}
+
+func (p *parser) may(name, v string) {
+	if g := p.given[name]; !slices.Contains(g, v) {
+		if len(g) >= maxGiven || len(v) > maxValue {
+			p.sure[name] = false
+			return
+		}
+		p.given[name] = append(g, v)
+	}
+}
+
+// maxGiven is how many values of a variable are kept.
+const maxGiven = 16
+
+var (
+	// What stands before a name that a command sets, on its line.
+	reSetter = regexp.MustCompile(`(?:^|\W)(?:read|for|foreach|select|getopts|let|vared|coproc|mapfile|readarray|set["'\\ \t]+-A|printf["'\\ \t]+-["']?v|print["'\\ \t][^\n]*-["']?v|wait["'\\ \t]+-p)\W[^\n]*$`)
+	// The name comes from a variable, or stands for another one.
+	reAnyName  = regexp.MustCompile(`(?:^|[\n;&|({]|\b(?:while|until|if|then|do|else)\b)[ \t]*(?:\w+=\S*[ \t]+|(?:builtin|command)[ \t]+)*(?:(?:read|mapfile|readarray|printf["' \t]+-["']?v)\b[^\n;|&<]*\$[^0-9]|(?:declare|typeset|local)(?:(?:[ \t]|\\\n)+-\w+)*(?:[ \t]|\\\n)+-\w*n)`)
+	reSetOp    = regexp.MustCompile(`^(?:\[[^\]]*\])?:{0,2}=`)
+	reDefaults = regexp.MustCompile(`^:?[-=+?]`)
+	reIndex    = regexp.MustCompile(`^\[\w+\]$`)
+	rePlain    = regexp.MustCompile(`^[\w./ ~@%,:-]*$`)
+)
+
+// from notes that y=$x gave y its empty value.
+func (p *parser) from(y string, w Word, raw string) {
+	switch vars := w.used; {
+	case isName(vars) && len(p.copies[y]) > maxGiven:
+		p.sure[y] = false
+	case isName(vars):
+		if !slices.Contains(p.copies[y], vars) {
+			p.copies[y] = append(p.copies[y], vars)
+		}
+	case strings.ContainsAny(raw, "$`"):
+		p.sure[y] = false
+	}
+}
+
+// known returns every value that the variable gets in src, if the reader
+// understands every place that names it.
+func (p *parser) known(name, src string) ([]string, bool) {
+	if p.mentions == nil {
+		p.mentions = map[string][]int{}
+		for i := 0; i < len(src); i++ {
+			from := i
+			for i < len(src) && nameByte(src[i], i == from) {
+				i++
+			}
+			if i > from {
+				p.mentions[src[from:i]] = append(p.mentions[src[from:i]], from)
+			}
+			for i > from && i < len(src) && nameByte(src[i], false) {
+				i++
+			}
+		}
+		p.other = reAnyName.MatchString(src)
+		p.other = p.other || len(p.dirs) > maxGiven
+	}
+	if p.other {
+		return nil, false
+	}
+	var vs []string
+	names := []string{name}
+	for i := 0; i < len(names); i++ {
+		n := names[i]
+		if _, bad := p.sure[n]; bad || len(names) > maxGiven || slices.Contains(shellSets, n) || !understood(src, n, p.mentions[n]) {
+			return nil, false
+		}
+		vs = append(vs, p.given[n]...)
+		for _, c := range p.copies[n] {
+			if !slices.Contains(names, c) {
+				names = append(names, c)
+			}
+		}
+	}
+	for _, v := range vs[:len(vs):len(vs)] {
+		for _, d := range p.dirs {
+			vs = append(vs, Join(d, v))
+		}
+	}
+	return vs, true
+}
+
+// shellSets are variables that the shell fills in by itself.
+var shellSets = []string{"_", "REPLY", "OPTARG", "OPTIND", "OLDPWD", "PWD", "MAPFILE", "BASH_REMATCH", "PIPESTATUS", "DIRSTACK", "COPROC", "HOME", "USERPROFILE", "match", "reply"}
+
+// understood reports whether each mention of the variable n in src, at the
+// given places, only reads it whole, or is n=value.
+func understood(src, n string, at []int) bool {
+	if len(at) > 1024 {
+		return false
+	}
+	for _, i := range at {
+		before, after := src[max(0, i-256):i], src[i+len(n):]
+		switch {
+		case strings.HasSuffix(before, "$"):
+			if strings.HasPrefix(after, "[") || strings.HasPrefix(after, ":") {
+				return false // zsh: $x[1], $x:h
+			}
+		case strings.HasSuffix(before, "${"):
+			// Another operator makes the word in which it stands unknown.
+			if reSetOp.MatchString(after[:min(len(after), 64)]) {
+				return false
+			}
+		case strings.HasPrefix(after, "="):
+		case strings.HasPrefix(after, "+=") || strings.HasPrefix(after, "["):
+			return false
+		default:
+			line := before[strings.LastIndexByte(before, '\n')+1:]
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") && (reSetter.MatchString(line+" ") || len(line) == 256) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ownFind reports a text that has a function or alias in place of find.
+func ownFind(src string) bool {
+	if strings.Contains(src, "PATH=") || strings.Contains(src, "hash ") || strings.Contains(src, "eval ") {
+		return true // perhaps
+	}
+	for i := 0; ; i += 4 {
+		n := strings.Index(src[i:], "find")
+		if n < 0 {
+			return false
+		}
+		i += n
+		rest := strings.TrimLeft(src[i+4:], " \t")
+		before := strings.TrimRight(src[:i], " \t\"'")
+		if strings.HasPrefix(rest, "(") || strings.HasPrefix(rest, "=") || strings.HasSuffix(before, "function") || strings.HasSuffix(before, "alias") {
+			return true
+		}
+	}
 }
 
 // unread notes the first text that could not be read.
@@ -156,9 +341,19 @@ func (p *parser) unread(s string) {
 type parser struct {
 	out   []Command
 	vars  map[string]string
-	alias map[string]string
-	pipe  int
-	work  int // bytes read, over all nested scripts
+	given map[string][]string // the values that each variable gets
+	sure  map[string]bool     // holds the names for which given is not complete
+	// copies[y] holds x if y=$x while x was empty.
+	copies map[string][]string
+	find   bool // the text has its own find
+	// For known: where each name stands, the folders that the text goes to,
+	// and whether a command may set any variable at all.
+	mentions map[string][]int
+	dirs     []string
+	other    bool
+	alias    map[string]string
+	pipe     int
+	work     int // bytes read, over all nested scripts
 	// failed is set if any part could not be read.
 	failed *UnreadError
 	loose  int // above 0 while reading text that need not be shell
@@ -184,6 +379,9 @@ type lexer struct {
 	groups []group
 	closed *group
 	from   int // where the current command starts
+	scan   sumScan
+	ends   map[string]int // where a line that is one word stands, for inSum
+	empty  []string       // the variables found empty, in order
 }
 
 type group struct {
@@ -305,7 +503,6 @@ func (l *lexer) run() error {
 	return l.readDocs()
 }
 
-// operator reads a redirection that starts at < or >.
 func (l *lexer) operator() error {
 	rest := l.s[l.i:]
 	switch {
@@ -316,6 +513,12 @@ func (l *lexer) operator() error {
 			return err
 		}
 		l.cur.Heredoc += w.Text + "\n"
+		return nil
+	case strings.HasPrefix(rest, "<<") && l.inSum():
+		// ((x = 1 << 2)) is a shift. Taken for a here-document, it would
+		// hide every line up to one that says 2.
+		l.i += 2
+		l.skipIndex()
 		return nil
 	case strings.HasPrefix(rest, "<<"):
 		l.i += 2
@@ -337,6 +540,140 @@ func (l *lexer) operator() error {
 		}
 	}
 	return ErrTooComplex
+}
+
+// sumScan follows the brackets of the line being read, up to at.
+type sumScan struct {
+	at, paren, index int
+	sum              int  // the depth outside a ((, or -1
+	name             bool // the index is of a name: a[
+}
+
+// inSum reports whether the << at l.i is a shift, inside ((...)), $[...] or
+// a[...]=.
+func (l *lexer) inSum() bool {
+	n := len(l.groups)
+	in := n > 1 && l.groups[n-1].paren && l.groups[n-2].paren && l.groups[n-1].at == l.groups[n-2].at+1
+	if in = l.bracketed() || in; !in {
+		return false
+	}
+	rest := strings.TrimLeft(l.s[l.i+2:], " \t")
+	if rest != "" && (rest[0] >= '0' && rest[0] <= '9' || rest[0] == '$' || rest[0] == '(') {
+		return true
+	}
+	// ((x << n)), or a here-document in ( (sh <<E)? The second has an end.
+	word := strings.Trim(rest[:len(rest)-len(strings.TrimLeft(rest, "-'\"\\\\"+wordBytes))], "-'\"\\\\")
+	if l.ends == nil {
+		l.ends = map[string]int{}
+		at := 0
+		for line := range strings.Lines(l.s) {
+			if t := strings.TrimSpace(line); t != "" && len(t) < 64 {
+				l.ends[t] = at // the last one counts
+			}
+			at += len(line)
+		}
+	}
+	return l.ends[word] <= l.i
+}
+
+const wordBytes = "_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+func (l *lexer) bracketed() bool {
+	t := &l.scan
+	if nl := strings.LastIndexByte(l.s[t.at:l.i], '\n'); nl >= 0 || t.at == 0 {
+		*t = sumScan{at: t.at + nl + 1, sum: -1}
+	}
+	for ; t.at < l.i; t.at++ {
+		switch c := l.s[t.at]; c {
+		case '\\':
+			t.at++
+		case '\'', '"':
+			end := t.at + 1
+			for ; end < l.i && l.s[end] != c; end++ {
+				if (c == '"' || t.at > 0 && l.s[t.at-1] == '$') && l.s[end] == '\\' {
+					end++
+				}
+			}
+			if end < l.i { // else it closes one from the line before
+				t.at = end
+			}
+		case '$':
+			if strings.HasPrefix(l.s[t.at:l.i], "${") {
+				if e, err := closingBrace(l.s[t.at+1 : l.i]); err == nil {
+					t.at += 1 + e
+				}
+			}
+		case '(':
+			if t.sum < 0 && t.at+1 < len(l.s) && l.s[t.at+1] == '(' {
+				t.sum = t.paren
+			}
+			t.paren++
+		case ')':
+			if t.paren--; t.sum >= 0 && t.paren <= t.sum+1 {
+				t.sum = -1
+			}
+		case '[':
+			if t.index > 0 {
+				t.index++
+			} else if t.name = l.indexes(t.at); t.name || t.at > 0 && l.s[t.at-1] == '$' {
+				t.index++
+			}
+		case ']':
+			t.index = max(0, t.index-1)
+		case ';', '|', '&':
+			t.index = 0
+		}
+	}
+	return t.sum >= 0 || t.index > 0
+}
+
+var reIndexed = regexp.MustCompile(`(?:^|[;&|({\n]|\b(?:declare|typeset|local|export|readonly|then|do|else)(?:[ \t]+-\w+)*[ \t])[ \t]*(?:\w+\+?=\(|[A-Za-z_]\w*)$`)
+
+// indexes reports whether the [ at i opens the index in a[1]=x or a=([1]=x).
+func (l *lexer) indexes(i int) bool {
+	line, _, _ := strings.Cut(l.s[i:min(len(l.s), i+512)], "\n")
+	if !strings.Contains(line, "]=") && !strings.Contains(line, "]+=") {
+		return false
+	}
+	return reIndexed.MatchString(l.s[max(0, i-64):i])
+}
+
+// skipIndex reads on past the rest of a[1<<2]=3 in front of a command.
+func (l *lexer) skipIndex() {
+	if len(l.cur.Args) != 1 || l.scan.index == 0 {
+		return
+	}
+	name, _, ok := strings.Cut(l.cur.Args[0].Text, "[")
+	if !ok || !isName(name) {
+		return
+	}
+	depth := l.scan.index
+	for i := l.i; i < len(l.s) && !strings.ContainsRune(";&|\n", rune(l.s[i])); i++ {
+		switch l.s[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		}
+		if depth == 0 {
+			rest := strings.TrimPrefix(l.s[i+1:], "+")
+			if !strings.HasPrefix(rest, "=") {
+				return
+			}
+			if _, err := l.inner(l.s[l.i:i]); err != nil {
+				return
+			}
+			l.i = len(l.s) - len(rest) + 1
+			l.p.sure[name] = false
+			l.cur.Args = nil
+			if l.i < len(l.s) && !strings.ContainsRune(" \t\r\n;&|()", rune(l.s[l.i])) {
+				if _, _, err := l.word(); err != nil {
+					l.p.unread(l.s[l.i:])
+				}
+			}
+			return
+		}
+	}
 }
 
 func (l *lexer) redir(op string) error {
@@ -376,15 +713,21 @@ func (l *lexer) argument() error {
 	if err != nil {
 		return err
 	}
+	if raw, ok := strings.CutSuffix(l.s[start:l.i], "="); ok && l.i < len(l.s) && l.s[l.i] == '(' && isName(strings.TrimSuffix(raw, "+")) {
+		l.array(strings.TrimSuffix(raw, "+"))
+	}
 	if raw := l.s[start:l.i]; l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && len(raw) > 2 && raw[0] == '{' && raw[len(raw)-1] == '}' && isName(raw[1:len(raw)-1]) {
 		return nil // {fd}>file
 	}
 	if len(l.cur.Args) == 0 && len(extra) == 0 {
 		if name, val, ok := assignment(l.s[start:l.i], w.Text); ok {
-			l.cur.Assign = append(l.cur.Assign, name+"="+val)
-			if len(val) <= maxValue {
-				l.p.vars[name] = val
+			if _, raw, _ := strings.Cut(l.s[start:l.i], "="); val == "" {
+				l.p.from(name, w, raw)
+			} else if w.used != "" && w.used != name {
+				l.p.sure[name] = false // y=/e$x, and x may change
 			}
+			l.cur.Assign = append(l.cur.Assign, name+"="+val)
+			l.p.set(name, val)
 			return nil
 		}
 	}
@@ -394,6 +737,49 @@ func (l *lexer) argument() error {
 		return ErrTooComplex
 	}
 	return nil
+}
+
+// array notes the values in the (...) at l.i, which the variable gets.
+func (l *lexer) array(name string) {
+	end, err := closing(l.s, l.i)
+	if err != nil || end-l.i > maxValue {
+		l.p.sure[name] = false
+		return
+	}
+	in := &lexer{p: l.p, s: l.s[l.i+1 : end], depth: l.depth, dir: l.dir}
+	before := len(l.p.out)
+	for in.i < len(in.s) {
+		if strings.IndexByte(" \t\r\n", in.s[in.i]) >= 0 {
+			in.i++
+			continue
+		}
+		if in.s[in.i] == '(' { // *(N) in zsh
+			e, err := closing(in.s, in.i)
+			if err != nil {
+				l.p.sure[name] = false
+				return
+			}
+			in.i = e + 1
+			continue
+		}
+		w, more, err := in.word()
+		if err != nil {
+			l.p.sure[name] = false
+			break
+		}
+		for _, w := range append(more, w) {
+			v := w.Text
+			if strings.HasPrefix(v, "[") { // [1]=x
+				_, v, _ = strings.Cut(v, "=")
+			}
+			if v == "" {
+				l.p.from(name, w, in.s)
+				continue
+			}
+			l.p.may(name, v)
+		}
+	}
+	l.p.out = l.p.out[:before] // the commands in it are read again
 }
 
 // assignment splits NAME=value; raw is the source text, so that a quoted
@@ -433,8 +819,20 @@ func (l *lexer) word() (Word, []Word, error) {
 	var b strings.Builder
 	var w Word
 	var words []Word
+	empty := len(l.empty)
 	flush := func() {
 		w.Text = b.String()
+		for _, n := range l.empty[min(empty, len(l.empty)):] {
+			if w.used == "" {
+				w.used = n
+			} else if w.used != n {
+				w.used = "+" // more than one
+				break
+			}
+		}
+		if w.Text == "" {
+			w.vars = w.used
+		}
 		words = append(words, w)
 		w = Word{}
 		b.Reset()
@@ -539,6 +937,12 @@ loop:
 	}
 	if b.Len() > 0 || w.Quoted || len(words) == 0 {
 		flush()
+	}
+	if raw := l.s[begin:l.i]; raw == `""` || raw == "''" {
+		words[0].bare = true
+	}
+	if strings.IndexByte(l.s[begin:l.i], '\n') >= 0 {
+		l.scan = sumScan{at: l.i, sum: -1} // the line began inside this word
 	}
 	return words[0], words[1:], nil
 }
@@ -716,7 +1120,20 @@ func (l *lexer) expansion() (string, error) {
 				return d, nil
 			}
 		}
-		if !known {
+		if m := strings.TrimPrefix(op, ":"); known && v == "" && len(m) > 1 && strings.IndexByte("-=+", m[0]) >= 0 {
+			// The value where this stands may be the one after the sign.
+			if d := strings.Trim(m[1:], `"'`); d == "$HOME" || d == "${HOME}" {
+				l.p.may(name, "~")
+			} else if rePlain.MatchString(d) {
+				l.p.may(name, d)
+			} else {
+				l.empty = append(l.empty, "+")
+			}
+		}
+		if known && op != "" && !strings.HasPrefix(op, ":?") && !reIndex.MatchString(op) && !reDefaults.MatchString(op) && op != "[@]" && op != "[*]" {
+			l.empty = append(l.empty, "+") // ${x%/*} is some other value
+		}
+		if !known || v == "" && strings.HasPrefix(op, ":?") { // the shell stops there
 			return "${" + body + "}", nil
 		}
 		return v, nil
@@ -783,6 +1200,9 @@ func closingBrace(s string) (int, error) {
 
 func (l *lexer) lookup(name string) (string, bool) {
 	if v, ok := l.p.vars[name]; ok {
+		if v == "" {
+			l.empty = append(l.empty, name)
+		}
 		return v, true
 	}
 	switch name {
@@ -1096,12 +1516,17 @@ func (l *lexer) end(piped bool) error {
 	}
 	for i := len(l.p.out) - 1; i >= 0 && l.stage > 0 && c.Input == ""; i-- {
 		if p := &l.p.out[i]; p.Pipe == l.pipe && p.Stage == l.stage-1 {
-			c.Input = output(p)
+			if !p.ignores || c.Name() != "xargs" && (len(all) == 0 || base(all[0].Text) != "xargs") {
+				c.Input = output(p)
+			}
 			break
 		}
 	}
 	l.p.out = append(l.p.out, c)
 	at := len(l.p.out) - 1
+	if n := len(c.Args); n > 0 && (c.Args[0].Text == "find" || c.Args[0].Text == "/usr/bin/find") && !l.p.find && !c.Has("-exec", "-execdir", "-ok", "-okdir", "-files0-from") {
+		l.p.out[at].ignores = true // its input
+	}
 	for i := range l.docs {
 		if l.docs[i].cmd < 0 {
 			l.docs[i].cmd = at
@@ -1110,8 +1535,11 @@ func (l *lexer) end(piped bool) error {
 	switch c.Name() {
 	case "export", "declare", "local", "readonly", "typeset":
 		for _, a := range c.Args[1:] {
-			if n, v, ok := strings.Cut(a.Text, "="); ok && isName(n) && len(v) <= maxValue {
-				l.p.vars[n] = v
+			if n, v, ok := strings.Cut(a.Text, "="); ok && isName(n) {
+				l.p.set(n, v)
+				if v == "" && a.used != "" {
+					l.p.from(n, a, "$")
+				}
 			}
 		}
 	case "cd", "pushd", "chdir":
@@ -1122,11 +1550,33 @@ func (l *lexer) end(piped bool) error {
 				break
 			}
 		}
+		if len(l.p.dirs) <= maxGiven && !slices.Contains(l.p.dirs, l.dir) {
+			l.p.dirs = append(l.p.dirs, l.dir)
+		}
 	}
-	if c.Name() == "read" && c.Input != "" && len(c.Input) <= maxValue {
+	if c.Name() == "read" {
 		for _, a := range c.Args[1:] {
-			if isName(a.Text) { // every line, for a loop
-				l.p.vars[a.Text] = strings.TrimSuffix(c.Input, "\n")
+			if c.Input != "" && isName(a.Text) { // every line, for a loop
+				l.p.set(a.Text, strings.TrimSuffix(c.Input, "\n"))
+			} else if v, ok := l.p.vars[a.Text]; ok && v == "" {
+				delete(l.p.vars, a.Text) // no longer empty
+			}
+		}
+	}
+	for _, w := range all { // env x=/ sh
+		if n, v, ok := strings.Cut(w.Text, "="); ok && isName(n) {
+			if v != "" {
+				l.p.may(n, v)
+			}
+			if w.used != "" && w.used != n {
+				l.p.sure[n] = false
+			}
+		}
+	}
+	for i, w := range all { // for x in a b
+		if w.Text == "in" && i > 1 && (all[i-2].Text == "for" || all[i-2].Text == "select") {
+			for _, v := range all[i+1:] {
+				l.p.may(all[i-1].Text, v.Text)
 			}
 		}
 	}

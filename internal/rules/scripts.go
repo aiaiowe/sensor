@@ -85,6 +85,7 @@ type scriptWalk struct {
 	st    *engineState
 	r     *Result
 	seen  map[string]bool
+	read  map[string]readBefore // by path
 	queue []scriptRef
 	total int
 	// missed is a file that the command runs and that a limit left unread.
@@ -100,7 +101,7 @@ func (e *Engine) checkScripts(st *engineState, r *Result, cmds []shell.Command, 
 	if len(refs) == 0 {
 		return
 	}
-	w := &scriptWalk{e: e, st: st, r: r, seen: map[string]bool{}, until: time.Now().Add(scriptTime)}
+	w := &scriptWalk{e: e, st: st, r: r, seen: map[string]bool{}, read: map[string]readBefore{}, until: time.Now().Add(scriptTime)}
 	w.add(refs, 1)
 	// The files that the command names come first, so that a script cannot
 	// use up the limits before the next one is read.
@@ -124,7 +125,11 @@ func (e *Engine) checkScripts(st *engineState, r *Result, cmds []shell.Command, 
 // add queues the files that a command or a script at the level above runs.
 func (w *scriptWalk) add(refs []scriptRef, depth int) {
 	for _, s := range refs {
-		key := fmt.Sprint(s.text != nil) + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, " ")
+		text := ""
+		if s.text != nil {
+			text = "text " + sha256Hex([]byte(*s.text))
+		}
+		key := text + "\x00" + s.cwd + "\x00" + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, " ")
 		if s.path == "" && s.text == nil || w.seen[key] {
 			continue
 		}
@@ -139,8 +144,17 @@ func (w *scriptWalk) judge(s scriptRef) {
 	info := Script{Path: s.path, State: scriptJudged}
 	if s.text != nil {
 		text = []byte(*s.text)
+	} else if b, ok := w.read[s.path]; ok && s.lang != "" {
+		// Again, from another folder or in another language. It counts once
+		// towards the limits.
+		w.pieces(s, b.text, b.at)
+		return
 	} else {
-		text, info.State = readScript(s.path, w.e.SkipScript, time.Until(w.until))
+		text, info.State = readScript(s.path, s.lang != "", w.e.SkipScript, time.Until(w.until))
+	}
+	whole := text
+	if s.lang == "python" && len(text) > 16 && string(text[2:4]) == "\r\n" && bytes.IndexByte(text[4:16], 0) >= 0 {
+		text, info.State = nil, scriptBinary // a .pyc file
 	}
 	if info.State == scriptMissing {
 		return // the shell will say so
@@ -152,16 +166,31 @@ func (w *scriptWalk) judge(s scriptRef) {
 	at := len(w.r.Scripts)
 	w.r.Scripts = append(w.r.Scripts, info)
 	w.total += len(text)
+	if s.text == nil && s.lang != "" {
+		w.read[s.path] = readBefore{whole, at}
+	}
+	w.pieces(s, text, at)
+}
+
+// readBefore is a file that was read, and its place in Result.Scripts.
+type readBefore struct {
+	text []byte
+	at   int
+}
+
+// pieces judges the text of a script, which is Result.Scripts[at].
+func (w *scriptWalk) pieces(s scriptRef, text []byte, at int) {
 	if len(text) == 0 {
 		return
 	}
-	src := string(text)
+	cut := len(text) > maxScriptBytes
 	for _, lang := range languages(s, text) {
-		for _, p := range pieces(lang, src, s.args, info.State == scriptCut) {
+		src := string(text)
+		for _, p := range pieces(lang, src, s.args, cut) {
 			if time.Now().After(w.until) {
 				break
 			}
-			w.piece(s, p, src, info.State == scriptCut)
+			w.piece(s, p, src, cut, at)
 		}
 	}
 	if time.Now().After(w.until) {
@@ -178,7 +207,7 @@ type piece struct {
 	at         int // where it starts in the file
 }
 
-func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool) {
+func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int) {
 	hit := func(id string, at int, t Trigger) {
 		most, ok := scriptActions[id]
 		if !ok {
@@ -210,7 +239,11 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool) {
 	}
 	var cmds []shell.Command
 	if p.lang == "sh" {
-		cmds, _ = shell.ParseScript(knowsItsFolder(p.text, s.path))
+		var full bool
+		// The shell skips a zero byte.
+		if cmds, full = shell.ParseScript(knowsItsFolder(strings.ReplaceAll(p.text, "\x00", ""), s.path)); full {
+			w.r.Scripts[index].State = scriptCut
+		}
 	} else {
 		for _, m := range codeMatches(p.text) {
 			hit(m.id, m.at, Trigger{KindCommand, m.text})
@@ -291,7 +324,7 @@ func knowsItsFolder(text, p string) string {
 
 func cutText(s string) string {
 	// Hide secrets first, or half of one could be left.
-	s, more, _ := strings.Cut(strings.TrimSpace(RedactSecrets(s, "(secret)")), "\n")
+	s, more, _ := strings.Cut(strings.TrimSpace(hidePasswords(s)), "\n")
 	if r := []rune(s); len(r) > 60 {
 		return string(r[:60]) + "..."
 	}
@@ -313,7 +346,11 @@ func (e *Engine) scriptHit(st *engineState, r *Result, id string, most Action) {
 	if _, ok := st.overrides[id]; !ok {
 		h.Action = min(h.Action, most)
 	}
-	h.Advice = scriptAdvice
+	if h.Action == ActionAsk {
+		h.Advice = scriptAdvice
+	} else { // nothing to say no to
+		h.Advice = scriptDenied + " " + Advice[id]
+	}
 }
 
 type scriptFound struct {
@@ -369,6 +406,7 @@ func judgeScript(cmds []shell.Command, cwd string, protected *regexp.Regexp, unt
 				if !j.countsInScript(id, t) {
 					continue
 				}
+				t.Text = hideIn(t.Text, byPipe[c.Pipe])
 				out = append(out, scriptFound{id, c.At, t})
 			}
 		}
@@ -441,6 +479,18 @@ func (j *judge) readsCredential() string {
 		return ""
 	}
 	ws := texts(operands(c))
+	if k := signInKey(c); k > 0 {
+		ws = nil
+		for i, w := range c.Args {
+			// The folder of the keys, or the home folder, under any name.
+			if t := w.Text; i > 0 && i != k && (strings.Contains(t, ".ssh") || t == "~" || strings.Trim(t, "/.") == "~" || strings.HasPrefix(t, "~/.") && strings.ContainsAny(t, "*?[{")) || strings.Contains(c.Dir, ".ssh") {
+				return t
+			}
+			if i > 0 && i != k && !strings.HasPrefix(w.Text, "-") {
+				ws = append(ws, w.Text)
+			}
+		}
+	}
 	for _, a := range c.Args[1:] {
 		if isDownload(c) && strings.Contains(a.Text, "@") {
 			ws = append(ws, a.Text)
@@ -462,7 +512,48 @@ func (j *judge) readsCredential() string {
 	return ""
 }
 
+// reSSHLogin is ssh with nothing but options.
+var reSSHLogin = regexp.MustCompile(`^ssh(?:\s+-\w+(?:\s+[\w@%+=:,./~$"'{}][\w@%+=:,./~$"'{}-]*)?)+\s*$`)
+
+var reKeyOption = regexp.MustCompile(`\s-i\s*\S+`)
+
+// signInKey returns the place of the argument that tells scp or rsync which
+// key to sign in with: that key stays in the program.
+func signInKey(c *shell.Command) int {
+	for i := 1; i < len(c.Args)-1; i++ {
+		t := c.Args[i].Text
+		if len(t) < 2 || t[0] != '-' || t == "--" {
+			return 0
+		}
+		switch c.Name() {
+		case "scp":
+			if v := strings.IndexAny(t, "cDFiJloPSX"); v == len(t)-1 {
+				if t[v] == 'i' {
+					return i + 1
+				}
+				i++ // the value of another option
+			}
+		case "rsync":
+			// The whole ssh command. As a file name it would be no key.
+			if (t == "--rsh" || t[1] != '-' && strings.HasSuffix(t, "e")) && reSSHLogin.MatchString(c.Args[i+1].Text) &&
+				!reStrongSecret.MatchString(reKeyOption.ReplaceAllString(c.Args[i+1].Text, "")) {
+				return i + 1
+			}
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
 var contentTools = []string{"cat", "bat", "head", "tail", "less", "more", "base64", "gbase64", "xxd", "od", "hexdump", "strings", "cp", "scp", "rsync", "tar", "zip", "gzip", "curl", "wget", "nc", "ncat", "netcat", "socat", "openssl", "pbcopy", "tee", "dd", "sed", "awk"}
+
+// The public half of a key, named straight in the call that reads it. Text
+// that changes the name, such as [:-4], does not match.
+var (
+	reReadsPublic = regexp.MustCompile("\\b(?:open|readFileSync|readFile|File\\.read)\\s*\\(\\s*(?:os\\.path\\.expanduser\\(\\s*)?(?:[\\w.]+(?:\\(\\))?\\s*\\+\\s*)?['\"`][^'\"`]*$")
+	rePublicKey   = regexp.MustCompile("^\\.pub['\"`]\\s*\\)*\\s*(?:$|[,:]|\\.read|as\\b)")
+)
 
 type codeMatch struct {
 	id, text string
@@ -550,8 +641,15 @@ func codeMatches(s string) (out []codeMatch) {
 		}
 	}
 	for _, at := range linesWith(s, secretWords...) {
-		if l := lineFrom(s, at); reStrongSecret.MatchString(l) && reFileOpen.MatchString(l) {
-			add(SecretPathAccess, at, l)
+		l := lineFrom(s, at)
+		if !reFileOpen.MatchString(l) {
+			continue
+		}
+		for _, m := range reStrongSecret.FindAllStringIndex(l, -1) {
+			if !rePublicKey.MatchString(l[m[1]:]) || !reReadsPublic.MatchString(l[:m[1]]) {
+				add(SecretPathAccess, at, l)
+				break
+			}
 		}
 	}
 	return out
@@ -650,9 +748,11 @@ func scriptsRun(cmds []shell.Command, cwd string) (out []scriptRef) {
 				stdinFiles(cmds, i, func(p string) { add(p, lang) })
 			}
 		case name == "make" || name == "gmake":
-			file, goals := makeArgs(c, &dir)
-			if file != "" {
-				add(file, "make", goals...)
+			files, goals := makeArgs(c, &dir)
+			for _, f := range files {
+				add(f, "make", goals...)
+			}
+			if len(files) > 0 {
 				break
 			}
 			for _, f := range []string{"GNUmakefile", "makefile", "Makefile"} {
@@ -900,15 +1000,15 @@ func pieces(lang, src string, args []string, cut bool) []piece {
 	case "make":
 		return makeRecipes(src, args)
 	case "npm":
-		var p struct {
-			Scripts map[string]string `json:"scripts"`
-		}
-		if json.Unmarshal([]byte(src), &p) != nil {
+		// npm takes the key as it is written, and skips a value that is no text.
+		var p, scripts map[string]json.RawMessage
+		if json.Unmarshal([]byte(strings.TrimPrefix(src, "\ufeff")), &p) != nil || json.Unmarshal(p["scripts"], &scripts) != nil {
 			return nil
 		}
 		var out []piece
 		for _, a := range args {
-			if t := p.Scripts[a]; t != "" {
+			t := ""
+			if json.Unmarshal(scripts[a], &t); t != "" {
 				out = append(out, piece{"sh", t, max(0, strings.Index(src, `"`+a+`"`))})
 			}
 		}

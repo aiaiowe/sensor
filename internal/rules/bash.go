@@ -401,8 +401,8 @@ func normal(p, dir, cwd string) (string, bool) {
 	}
 	p = strings.ToLower(strings.ReplaceAll(p, `\`, "/"))
 	for _, h := range []string{"$env:userprofile", "%userprofile%", "$home"} {
-		if r, ok := strings.CutPrefix(p, h); ok {
-			p = "~" + r
+		if r, ok := strings.CutPrefix(p, h); ok && (h[0] == '%' || r == "" || !isWordByte(r[0])) {
+			p = "~" + r // but not $HOMEBREW_CACHE
 		}
 	}
 	if u, rest, _ := strings.Cut(p, "/"); strings.HasPrefix(u, "~") && len(u) > 1 {
@@ -422,7 +422,29 @@ func normal(p, dir, cwd string) (string, bool) {
 	return p, true
 }
 
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
 var reDrive = regexp.MustCompile(`^[A-Za-z]:`)
+
+// protected is protectedPath for a word of the command.
+func (j *judge) protected(w shell.Word) bool {
+	if w.Unset && slices.Contains([]string{"rm", "mv", "chmod", "chown", "chgrp"}, j.c.Name()) {
+		// They do nothing with an empty name: rm -rf "$x" in a clean-up
+		// trap, before x is set.
+		return slices.ContainsFunc(w.May, func(v string) bool {
+			parts := []string{v}
+			if !strings.HasPrefix(v, "$(") || !strings.HasSuffix(v, ")") { // known only at run time
+				parts = append(parts, strings.Fields(v)...)
+			}
+			return slices.ContainsFunc(parts, func(v string) bool {
+				return strings.TrimSpace(v) != "" && protectedPath(shell.Word{Text: v, Glob: strings.ContainsAny(v, "*?[")}, j.c.Dir, j.cwd)
+			})
+		})
+	}
+	return protectedPath(w, j.c.Dir, j.cwd)
+}
 
 // protectedPath reports whether deleting p, with everything under it, would
 // destroy a home folder, a system directory or the project itself.
@@ -482,14 +504,14 @@ func protectedPath(w shell.Word, dir, cwd string) bool {
 }
 
 func (j *judge) protects(ws []shell.Word) bool {
-	return slices.ContainsFunc(ws, func(w shell.Word) bool { return protectedPath(w, j.c.Dir, j.cwd) })
+	return slices.ContainsFunc(ws, func(w shell.Word) bool { return j.protected(w) })
 }
 
 // rmText shows an rm; a long one is cut down to the target that matters.
 func (j *judge) rmText(rm *shell.Command) string {
 	ops := operands(rm)
 	t := rm.Text()
-	if i := slices.IndexFunc(ops, func(w shell.Word) bool { return protectedPath(w, j.c.Dir, j.cwd) }); i >= 0 && len(ops) > 1 && len(t) > 60 {
+	if i := slices.IndexFunc(ops, func(w shell.Word) bool { return j.protected(w) }); i >= 0 && len(ops) > 1 && len(t) > 60 {
 		t = "rm -r ... " + ops[i].Text
 	}
 	if j.c.Dir != "" {
@@ -644,6 +666,7 @@ func (j *judge) disk() {
 		hit = true
 	case name == "dd":
 		hit = hasPrefix(c, "of=/dev/") && !c.Has("of=/dev/null", "of=/dev/stdout", "of=/dev/stderr")
+	case name == "diskutil" && len(c.Args) > 2 && strings.EqualFold(c.Args[1].Text, "secureErase") && strings.EqualFold(c.Args[2].Text, "freespace"): // leaves every file in place
 	case name == "diskutil":
 		for _, a := range c.Args[1:] {
 			switch strings.ToLower(a.Text) {

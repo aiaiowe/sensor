@@ -11,9 +11,9 @@ import (
 	"github.com/aiaiowe/sensor/internal/shell"
 )
 
-// makeArgs returns the makefile make is told to read, "" for the usual one,
+// makeArgs returns the makefiles make is told to read, none for the usual one,
 // and the targets. -C changes dir.
-func makeArgs(c *shell.Command, dir *string) (file string, goals []string) {
+func makeArgs(c *shell.Command, dir *string) (files, goals []string) {
 	for i := 1; i < len(c.Args); i++ {
 		t := c.Args[i].Text
 		next := ""
@@ -29,12 +29,24 @@ func makeArgs(c *shell.Command, dir *string) (file string, goals []string) {
 		case strings.HasPrefix(t, "--directory="):
 			*dir = shell.Join(*dir, t[len("--directory="):])
 		case t == "-f" || t == "--file" || t == "--makefile":
-			file = next
+			files = append(files, next)
 			i++
 		case strings.HasPrefix(t, "-f"):
-			file = t[2:]
-		case strings.HasPrefix(t, "--file="):
-			file = t[len("--file="):]
+			files = append(files, t[2:])
+		case strings.HasPrefix(t, "--file="), strings.HasPrefix(t, "--makefile="):
+			_, f, _ := strings.Cut(t, "=")
+			files = append(files, f)
+		case t == "-j" || t == "-l" || t == "--jobs" || t == "--load-average" || t == "--max-load": // the number may be left out
+			if reNumber.MatchString(next) {
+				i++
+			}
+		case reMakeFlags.MatchString(t): // -sf x.mk, -kC dir
+			if strings.HasSuffix(t, "f") {
+				files = append(files, next)
+			} else {
+				*dir = shell.Join(*dir, next)
+			}
+			i++
 		case t == "-I" || t == "-o" || t == "-W":
 			i++
 		case strings.HasPrefix(t, "-") || strings.Contains(t, "=") || t == shell.XArgs:
@@ -42,13 +54,15 @@ func makeArgs(c *shell.Command, dir *string) (file string, goals []string) {
 			goals = append(goals, t)
 		}
 	}
-	return file, goals
+	return files, goals
 }
 
 const maxMakeTargets = 256
 
 var (
-	reMakeSet   = regexp.MustCompile(`^(?:export\s+|override\s+)*([\w.-]+)\s*(?::{0,3}|\?|\+|!)=\s*(.*)$`)
+	reNumber    = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+	reMakeFlags = regexp.MustCompile(`^-[bBdeikmnpqrRsStvw]+[fC]$`)
+	reMakeSet   = regexp.MustCompile(`^(?:export\s+|override\s+)*([\w.-]+)\s*(:{0,3}|\?|\+|!)=\s*(.*)$`)
 	reMakeVar   = regexp.MustCompile(`\$[({]([\w.-]+)[)}]`)
 	reMakeShell = regexp.MustCompile(`\$[({]shell\s+`)
 )
@@ -81,7 +95,7 @@ func makeRecipes(src string, goals []string) (out []piece) {
 		if t == "" || t[0] == '#' {
 			continue
 		}
-		if m := reMakeShell.FindStringIndex(t); m != nil {
+		for _, m := range reMakeShell.FindAllStringIndex(t, 32) {
 			body := t[m[1]:]
 			if n := closeParen(body); n >= 0 {
 				body = body[:n]
@@ -89,7 +103,15 @@ func makeRecipes(src string, goals []string) (out []piece) {
 			out = append(out, piece{"sh", body, start})
 		}
 		if m := reMakeSet.FindStringSubmatch(t); m != nil {
-			vars[m[1]] = m[2]
+			switch m[2] {
+			case "+":
+				vars[m[1]] = strings.TrimSpace(vars[m[1]] + " " + m[3])
+			case "!":
+				out = append(out, piece{"sh", m[3], start})
+				vars[m[1]] = "$$(" + m[3] + ")"
+			default:
+				vars[m[1]] = m[3]
+			}
 			continue
 		}
 		targets, needs, ok := strings.Cut(t, ":")

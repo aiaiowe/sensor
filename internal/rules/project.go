@@ -187,7 +187,7 @@ func (s *ProjectScan) find(cwds []string) []ProjectSettings {
 		}
 		for _, d := range up {
 			// A git worktree uses settings.local.json of the main checkout.
-			b, state := readFile(filepath.Join(d, ".git"), s.Skip)
+			b, state := readFile(filepath.Join(d, ".git"), false, s.Skip)
 			if state != scriptJudged {
 				continue
 			}
@@ -207,7 +207,7 @@ func (s *ProjectScan) file(f string, inside []string) ([]ProjectItem, string) {
 	if s.Skip != nil && s.Skip(f) {
 		return nil, ""
 	}
-	b, state := readFile(f, s.Skip)
+	b, state := readFile(f, false, s.Skip)
 	unread := func(why string) ([]ProjectItem, string) {
 		return []ProjectItem{{File: f, Value: why, Unread: true}}, state + sha256Hex(b)
 	}

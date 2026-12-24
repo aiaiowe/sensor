@@ -39,7 +39,8 @@ var scriptReads = make(chan struct{}, 8)
 
 // readScript returns the start of the file at p and what became of it. It
 // gives up after limit: a file system may hang, and the decision may not.
-func readScript(p string, skip func(string) bool, limit time.Duration) ([]byte, string) {
+// named says that an interpreter was told to run the file.
+func readScript(p string, named bool, skip func(string) bool, limit time.Duration) ([]byte, string) {
 	type result struct {
 		b     []byte
 		state string
@@ -52,7 +53,7 @@ func readScript(p string, skip func(string) bool, limit time.Duration) ([]byte, 
 	done := make(chan result, 1)
 	go func() {
 		defer func() { <-scriptReads }()
-		b, state := readFile(p, skip)
+		b, state := readFile(p, named, skip)
 		done <- result{b, state}
 	}()
 	t := time.NewTimer(limit)
@@ -65,7 +66,7 @@ func readScript(p string, skip func(string) bool, limit time.Duration) ([]byte, 
 	}
 }
 
-func readFile(p string, skip func(string) bool) ([]byte, string) {
+func readFile(p string, named bool, skip func(string) bool) ([]byte, string) {
 	real, err := filepath.EvalSymlinks(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, scriptMissing
@@ -92,7 +93,7 @@ func readFile(p string, skip func(string) bool) ([]byte, string) {
 	if err != nil {
 		return nil, scriptUnreadable
 	}
-	if bytes.IndexByte(b[:min(len(b), 8<<10)], 0) >= 0 && !bytes.HasPrefix(b, []byte("#!")) {
+	if isProgram(b, named) {
 		return nil, scriptBinary
 	}
 	if len(b) > maxScriptBytes {
@@ -109,6 +110,14 @@ func readFile(p string, skip func(string) bool) ([]byte, string) {
 		return append(b, tail...), scriptCut
 	}
 	return b, scriptJudged
+}
+
+// isProgram reports a file that no script reader takes. A zero byte is not
+// enough: sh, node and perl run the lines after one. For a file run by its
+// own name, bash looks for one in the first line.
+func isProgram(b []byte, named bool) bool {
+	l, _, _ := bytes.Cut(b, []byte("\n"))
+	return !named && !bytes.HasPrefix(b, []byte("#!")) && bytes.IndexByte(l, 0) >= 0
 }
 
 func fileExists(p string) bool {

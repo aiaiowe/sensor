@@ -62,7 +62,7 @@ An agent can write `x.py`, then run `python3 x.py`, which looks harmless. So whe
 | `npm test`, `npm run x`, `npm install`, and the same in `yarn`, `pnpm` and `bun` | those entries of the project's own `package.json`, and of a workspace named with `-w` or `--filter` if its folder has the same name |
 | a file the same command wrote, copied or renamed | the new content, where the command shows it |
 
-Scripts that these scripts run are read too, three levels deep, at most 16 files and about 1 MiB for one command. Of a file over 256 KiB, the sensor reads the first 256 KiB and the last 64 KiB. The files that the command itself names come first. If a limit leaves one of those unread, the command asks (`aiw.bash.obfuscated_exec`), so harmless scripts in front cannot hide the last one.
+Scripts that these scripts run are read too, three levels deep, at most 16 files and about 1 MiB for one command. Of a file over 256 KiB, the sensor reads the first 256 KiB and the last 64 KiB. The files that the command itself names come first. If a limit leaves one of those unread, the command asks (`aiw.bash.obfuscated_exec`), so harmless scripts in front cannot hide the last one. A shell script is read up to its 8,192nd command; a longer one is marked `judged_part` in local evidence.
 
 **Fewer rules apply than to a command**, because an honest script holds many things that would be odd in a command.
 
@@ -79,8 +79,9 @@ Your own shell start-up files, such as `~/.zshrc`, may put a saved login into a 
 
 **False alarms.** We read 17,799 scripts from about 120 public projects (Kubernetes, Django, Ansible, Terraform and others) as if a command ran each one, and tuned the rules on them, so expect a little more on code we have not seen. 65 of them drew an answer, nearly all of them for something the script really does, such as piping a download to a shell. Of the shell scripts and makefiles that is about 1 in 65; of the Python files, 1 in 13,000. One script was denied, in four copies: it empties `/var/log` while building a container image. Reading and judging took under 1 ms for half of them and under 12 ms for 99 in 100.
 
-* **Nothing from a script leaves the computer.** Local evidence keeps the path, the size and the SHA-256 of each file, so you can check later which version was judged. A rule that matched is sent as its rule ID, as it is for a command.
-* **Files it cannot judge do not stop the command.** A program (not text) or a file the sensor may not open is noted as such in local evidence, and the command is judged on its own.
+* **We never receive anything from a script.** Local evidence keeps the path of each file, and the size and SHA-256 of what was read of it, so you can check later which version was judged. A rule that matched is sent to our server as its rule ID, as it is for a command.
+* **The agent sees the line that was stopped.** The message quotes it, with variables filled in, and with passwords and keys in the common forms replaced by `(secret)`. That is a list of forms, not a guarantee, so keep passwords out of scripts. The agent may not have opened the script before, and what it sees goes to the company that runs the model, like the rest of the conversation.
+* **Files it cannot judge do not stop the command.** A compiled program or a file the sensor may not open is noted as such in local evidence, and the command is judged on its own.
 * **Folders that macOS guards.** The background sensor does not open scripts in Desktop, Documents, Downloads, iCloud Drive or other cloud drives, in the folders where macOS keeps other apps' data, or on external disks, because macOS would interrupt you with a question about it. They are noted as `skipped`. `hook-eval` reads them, as it runs inside the session.
 * **To turn it off,** set `"scripts_off": true` under `rules` in `sensor.json`. It has no effect while an organisation policy is in force.
 
@@ -92,7 +93,7 @@ A tripwire, not a sandbox. These get through, and `TestAuditKnownMisses` records
 
 1. **Much of what a script can do.** The sensor reads scripts, as above, but not modules that a Python or Node script imports, text put together while it runs, the install scripts of packages that `npm install` fetches, files a makefile includes, git hooks, every workspace at once (`npm --workspaces`), files named in `BASH_ENV` or `NODE_OPTIONS`, Python zip files, `just`, `rake` and other task runners, a script found through `PATH`, PowerShell files, compiled programs, the middle of a very long file, or scripts past the limits that another script runs.
 2. **A file that changes after the check.** The sensor reads the file just before the command starts. Something else that is running can swap it in between. The hash in local evidence shows what was judged.
-3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, a variable set in an earlier call, the arguments of a shell function (`f() { rm -rf "$1"; }; f ~`), `curl "$URL"`, or a list of hosts in a file (`curl -K hosts.conf`).
+3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, a variable set in an earlier call, the arguments of a shell function (`f() { rm -rf "$1"; }; f ~`), `curl "$URL"`, a folder that code puts together (`["rm", "-rf", x + "/"]`), or a list of hosts in a file (`curl -K hosts.conf`).
 4. **Other languages, beyond common one-liners.** There are many ways to delete a file in Python.
 5. **Work done by an approved MCP server** or by a program already running.
 6. **Some routes and carriers**: `ping`, the far end of `ssh -L`, a makefile given as text, `print -z`, `PS4`, and hosts that other languages build from pieces in less obvious ways.

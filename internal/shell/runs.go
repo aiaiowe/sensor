@@ -531,13 +531,38 @@ func listCommand(m []string) string {
 	if s := unquote(m); s != "" {
 		ws = append(ws, Word{Text: s})
 	}
-	for _, l := range reLiteral.FindAllStringSubmatch(m[6], 64) {
-		ws = append(ws, Word{Text: unquote(l), Quoted: true})
+	for _, item := range listItems(unquote(m), m[6]) {
+		ws = append(ws, Word{Text: item, Quoted: true})
 	}
 	if len(ws) > 1 && base(ws[0].Text) == base(ws[1].Text) {
 		ws = ws[1:] // execvp("sh", ["sh", ...])
 	}
 	return quoted(ws)
+}
+
+// rePlus is a name joined to the string after it: dir + "/".
+var rePlus = regexp.MustCompile(`[A-Za-z_$][\w$.]*(?:\([^()'"` + "`" + `]*\))?[ \t]*\+[ \t]*$`)
+
+var reSep = regexp.MustCompile(`\bsep\b`)
+
+// pathTools take a folder that code often puts together.
+var pathTools = []string{"rm", "mv", "cp", "rsync", "chmod", "chown", "mkdir"}
+
+// listItems returns the strings in a list in code. In ["rm", "-rf", dir + "/"]
+// the last one is $_/, which is known only at run time, and not the root.
+func listItems(tool, s string) (out []string) {
+	from := 0
+	for _, m := range reLiteral.FindAllStringSubmatchIndex(s, 64) {
+		item := unquote(reLiteral.FindStringSubmatch(s[m[0]:m[1]]))
+		if n := len(out); n == 0 && tool == "" {
+			tool = item
+		} else if strings.HasPrefix(item, "/") && slices.Contains(pathTools, base(tool)) && rePlus.MatchString(s[from:m[0]]) && !reSep.MatchString(s[from:m[0]]) {
+			item = "$_" + item
+		}
+		from = m[1]
+		out = append(out, item)
+	}
+	return out
 }
 
 // wrappers run the command that follows them. The value lists the flags
