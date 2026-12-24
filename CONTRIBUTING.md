@@ -7,4 +7,6 @@ Thanks for looking. Two rules before you open a pull request.
 
 Other expectations: Go standard library only (a new dependency needs a threat-model entry), `make test deps-check license-check` passes, `gofmt` clean, and every new Go or shell file starts with the two SPDX lines the others carry. If an AI system helped write the change, say so in the pull request.
 
+How we review our own changes, and when an agent has to stop and ask, is in [docs/reviewing.md](docs/reviewing.md) and [AGENTS.md](AGENTS.md).
+
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
