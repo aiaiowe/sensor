@@ -41,6 +41,7 @@ type Input struct {
 	ToolName       string          `json:"tool_name,omitempty"`
 	ToolInput      json.RawMessage `json:"tool_input,omitempty"`
 	ToolUseID      string          `json:"tool_use_id,omitempty"`
+	MCPServer      *MCPServer      `json:"mcp_server,omitempty"`
 	Prompt         string          `json:"prompt,omitempty"`
 }
 

@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/notice"
 )
 
@@ -37,7 +38,8 @@ const (
 	MatchFailClosed = "Bash|WebFetch|WebSearch"
 	MatchMCP        = "^mcp__.*"
 	MatchFailOpen   = "Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit"
-	// MatchNetwork are the tools whose hosts the sensor reads.
+	// MatchNetwork and hook.MatchBrowser are the tools whose hosts the sensor
+	// reads.
 	MatchNetwork = "Bash|PowerShell|Monitor|WebFetch"
 	// MatchOther catches every other tool (Task, Agent, Skill, future
 	// tools). Unknown tools fail closed: a new tool should not be an
@@ -167,6 +169,10 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 	default:
 		return nil, fmt.Errorf("policy: cert store must be bundled or system, got %q", o.CertStore)
 	}
+	hosts := func(path string) []matcherGroup {
+		h := []httpHook{mk(path, "continue")}
+		return []matcherGroup{{Matcher: MatchNetwork, Hooks: h}, {Matcher: hook.MatchBrowser, Hooks: h}}
+	}
 	doc := map[string]any{
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
 		"allowManagedHooksOnly":  true,
@@ -182,9 +188,9 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 			// How the sensor learns that a person said Yes to a new host
 			// (docs/known-hosts.md). Never a gate: if one fails, the host
 			// is simply asked about again.
-			"PermissionRequest":  {{Matcher: MatchNetwork, Hooks: []httpHook{mk("/v0/hook/permission-request", "continue")}}},
-			"PostToolUse":        {{Matcher: MatchNetwork, Hooks: []httpHook{mk("/v0/hook/post-tool-use", "continue")}}},
-			"PostToolUseFailure": {{Matcher: MatchNetwork, Hooks: []httpHook{mk("/v0/hook/post-tool-use", "continue")}}},
+			"PermissionRequest":  hosts("/v0/hook/permission-request"),
+			"PostToolUse":        hosts("/v0/hook/post-tool-use"),
+			"PostToolUseFailure": hosts("/v0/hook/post-tool-use"),
 			"UserPromptSubmit": {
 				{Hooks: []httpHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
 			},

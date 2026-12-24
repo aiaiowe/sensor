@@ -440,6 +440,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		}
 		e.checkProject(st, in, &r)
 	case hook.EventPreToolUse:
+		e.sessions.seen(in.SessionID, in.CWD)
 		e.evalTool(st, in, &r)
 		if in == raw { // Cowork runs commands in a machine of its own
 			e.checkProject(st, in, &r)
@@ -541,19 +542,11 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 
 // checkMCP judges the server of an MCP tool call.
 func (e *Engine) checkMCP(st *engineState, in *hook.Input, r *Result) {
+	e.checkMCPInput(st, in, r)
 	if st.pol != nil && st.pol.MCPActive() {
 		e.checkPolicyMCP(st, in, r)
 	} else {
 		e.checkLocalMCP(st, in, r)
-	}
-}
-
-// checkLocalMCP is the sensor's own MCP rule: deny servers not on the
-// local approved list.
-func (e *Engine) checkLocalMCP(st *engineState, in *hook.Input, r *Result) {
-	if !st.mcpApproved(mcpServer(in.ToolName)) {
-		e.hit(st, r, MCPUnapproved)
-		r.found(MCPUnapproved, Trigger{KindServer, mcpServer(in.ToolName)})
 	}
 }
 
@@ -704,15 +697,6 @@ func (st *engineState) hostAllowed(h string) bool {
 func isLoopback(h string) bool {
 	ip := net.ParseIP(h)
 	return h == "localhost" || ip != nil && ip.IsLoopback()
-}
-
-func (st *engineState) mcpApproved(server string) bool {
-	for _, s := range st.cfg.MCPApproved {
-		if s == server {
-			return true
-		}
-	}
-	return false
 }
 
 // mcpServer extracts the server segment of mcp__<server>__<tool>.

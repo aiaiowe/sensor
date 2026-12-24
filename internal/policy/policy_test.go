@@ -6,7 +6,11 @@ package policy
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
+	"slices"
 	"testing"
+
+	"github.com/aiaiowe/sensor/internal/hook"
 )
 
 func TestFailurePolicySplit(t *testing.T) {
@@ -120,8 +124,38 @@ func TestTerminalHintHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(b, []byte(`"X-Aiaiowe-Term": "$CLAUDE_CODE_ENTRYPOINT;$TERM;$NO_COLOR"`)) || bytes.Count(b, []byte(`"NO_COLOR"`)) != 9 {
+	if !bytes.Contains(b, []byte(`"X-Aiaiowe-Term": "$CLAUDE_CODE_ENTRYPOINT;$TERM;$NO_COLOR"`)) || bytes.Count(b, []byte(`"NO_COLOR"`)) != 12 {
 		t.Errorf("terminal header not wired in every hook:\n%s", b)
+	}
+}
+
+// A Yes to a site is remembered only if Claude Code reports the dialog and the
+// call that ran, for every browser whose addresses the sensor judges.
+func TestBrowserAnswersAreHeard(t *testing.T) {
+	re := regexp.MustCompile(hook.MatchBrowser)
+	for _, s := range hook.BrowserServers {
+		if !re.MatchString("mcp__"+s+"__navigate") || !re.MatchString("mcp__remote-devices__"+s+"__navigate") {
+			t.Errorf("%s is not matched", s)
+		}
+	}
+	if !re.MatchString("mcp__ide__executeCode") || !re.MatchString("mcp__remote-devices__device_bash") {
+		t.Error("the tools that take commands are not matched")
+	}
+	if re.MatchString("mcp__github__x") || re.MatchString("mcp__x_Claude_Browser__y") {
+		t.Error("matches other servers")
+	}
+	b, err := ManagedSettings(Options{Listen: "127.0.0.1:47811", TokenEnv: "T"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Hooks map[string][]matcherGroup }
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"PermissionRequest", "PostToolUse", "PostToolUseFailure"} {
+		if !slices.ContainsFunc(doc.Hooks[event], func(g matcherGroup) bool { return g.Matcher == hook.MatchBrowser }) {
+			t.Errorf("%s does not cover the browsers", event)
+		}
 	}
 }
 

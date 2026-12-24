@@ -116,7 +116,7 @@ func (e *Engine) Policy() *orgpolicy.Compiled { return e.st.Load().pol }
 
 func (e *Engine) checkPolicyMCP(st *engineState, in *hook.Input, r *Result) {
 	var srv *orgpolicy.Server
-	if s, ok := e.MCP.Resolve(mcpServer(in.ToolName), in.CWD); ok {
+	if s, ok := e.MCP.Resolve(mcpLabel(in), in.CWD); ok {
 		srv = &orgpolicy.Server{URL: s.URL, Command: s.Command}
 	}
 	d := st.pol.MCPServer(srv)
@@ -131,7 +131,7 @@ func (e *Engine) checkPolicyMCP(st *engineState, in *hook.Input, r *Result) {
 		id = PolicyMCP
 	}
 	e.hitAction(r, id, d.Action)
-	r.found(id, Trigger{KindServer, mcpServer(in.ToolName)})
+	r.found(id, Trigger{KindServer, mcpLabel(in)})
 }
 
 func (e *Engine) checkPolicyPackages(st *engineState, in *hook.Input, r *Result, str func(string) string) {

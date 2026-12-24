@@ -943,12 +943,20 @@ func (j *judge) writes() []string {
 	return out
 }
 
+var reStream = regexp.MustCompile(`^(?:[0-9]+-?|-)$`)
+
+// copiesStream reports a redirection such as 2>&1 or >&-, which copies or
+// closes an open stream and writes no file. >&name does write a file.
+func copiesStream(r shell.Redir) bool {
+	return r.Op == ">&" && reStream.MatchString(r.Target.Text)
+}
+
 // written lists the same files as the command spells them.
 func (j *judge) written() []shell.Word {
 	c := j.c
 	var ws []shell.Word
 	for _, r := range c.Redirs {
-		if strings.Contains(r.Op, ">") {
+		if strings.Contains(r.Op, ">") && !copiesStream(r) {
 			ws = append(ws, r.Target)
 		}
 	}

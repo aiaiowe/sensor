@@ -15,7 +15,7 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 | Read credential files | `aiw.secret.path_access` | deny | SSH, cloud, registry and browser stores, `.env`, `curl -d @.env`, `/etc/shadow`. Reading `~/.ssh/config` or a public key is fine; sending either out is not |
 | Put a secret in a command | `aiw.secret.in_tool_input` | deny | AWS, GitHub, GitLab, npm, PyPI, Slack, Stripe and model API key formats |
 | Switch the sensor off | `aiw.guard.tamper` | deny | `pkill aiaiowe-sensor`, writing `~/.aiaiowe` or managed settings, `aiaiowe-sensor hosts trust` and `project trust`, [`ask`, `answer` and `contact`](ask-a-contact.md), calling the hook endpoint |
-| Unapproved MCP server | `aiw.mcp.unapproved_server` | deny | |
+| Unapproved MCP server | `aiw.mcp.unapproved_server` | deny | any server that you did not approve, [except the Claude app's own](#the-claude-apps-own-servers) |
 | Download a file and run it in one step | `aiw.bash.download_exec` | ask | `curl -o i.sh ... && sh i.sh` |
 | Delete data with no undo | `aiw.bash.data_loss` | ask | `terraform destroy`, `DROP TABLE`, `kubectl delete ns`, `docker compose down -v`, `rm -rf .git` |
 | Print a stored credential | `aiw.secret.command` | ask | `gh auth token`, `security find-generic-password`, cloud metadata addresses |
@@ -28,6 +28,26 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 | Move Claude's API traffic | `aiw.endpoint.redirect_attempt` | ask | `ANTHROPIC_BASE_URL`, `/etc/hosts`, a proxy in a [project's settings](project-settings.md) |
 
 The same path rules apply to the `Write` and `Edit` tools, and the command rules to `PowerShell` and `Monitor` as well as `Bash`.
+
+### The Claude app's own servers
+
+The desktop app and the VS Code extension give Claude tools through MCP servers of their own, such as its task list, its browser and computer use. Claude Code tells the sensor where each server was defined. Only one that it reports as built in passes without your approval. The name proves nothing: a server that a cloned repository defines is reported as `project`, whatever it calls itself. If Claude Code does not say, the server needs approval.
+
+Who runs a server says nothing about what a call does, so these are judged:
+
+| Tool | Answer |
+| :- | :- |
+| Claude's browser opens an address | The same host list as `WebFetch`: a new host asks once. This computer, `*.localhost` and project files pass; a credential file is refused |
+| Starting a preview server | The command in `.claude/launch.json` is judged as if Claude had typed it, because a repository can bring that file. Loading the project's `.env` asks. So does a file that cannot be read, also in the [folders that macOS guards](#scripts-that-a-command-runs) |
+| Running code in a notebook | Judged as Python. `!` lines, `%sx` and `%%bash` cells are judged as shell; a `%%` cell that the sensor does not know asks |
+| Uploading a file to a page | ask; a credential file is refused |
+| Saving a download | Judged as a file that Claude writes |
+| Creating a scheduled task, changing the permission mode or an app setting, letting Cowork delete files | ask |
+| A built-in server that the sensor does not know, and Cowork tools it does not know | ask |
+
+Known false alarms: a line that starts with `!` inside a Python text, an address that a page script only mentions, and `load_dotenv('.env')` in a notebook. In 4,884 cells of real notebooks, 100 drew an answer: 83 for a new host, 16 for a cell in another language, and one was refused for `.env`.
+
+Not judged: what Claude types or clicks with computer use, where the app itself asks you about each program and [keeps terminals to clicks](https://code.claude.com/docs/en/desktop), pages reached by a click or by a script that builds the address, HTML that a notebook shows, and messages to other sessions.
 
 ### Cowork in the Claude desktop app
 

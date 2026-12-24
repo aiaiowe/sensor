@@ -22,7 +22,7 @@ var Advice = map[string]string{
 	SecretInToolInput:     "Take the secret out of the command and replace it at its source: it is already in the transcript.",
 	SecretInPrompt:        "The secret is now in the transcript. Replace it at its source, and refer to it by name next time.",
 	SecretCommand:         "Say no unless you asked for this. Run it yourself if you need the value.",
-	MCPUnapproved:         "If you trust this server, add its name to mcp_approved in the sensor config.",
+	MCPUnapproved:         "If you trust this server, add its name, as shown here, to mcp_approved in the sensor config.",
 	IntelDest:             "Say no unless you are sure: this host is on a list of known-bad destinations.",
 	IntelPackage:          "Check the name for a typo. This package or extension is on a list of malicious ones.",
 	EndpointRedirect:      "Say no unless you run this gateway: whoever runs it could read every prompt.",

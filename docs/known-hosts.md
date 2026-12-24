@@ -45,7 +45,7 @@ No hook reports a dialog's answer, so the sensor puts three events together:
 2. `PermissionRequest`, same session, tool and input: Claude Code is about to show the dialog.
 3. `PostToolUse` or `PostToolUseFailure` with the same `tool_use_id`: the call ran, so the answer was Yes.
 
-Tested with Claude Code 2.1.355: in the default, `auto`, `dontAsk` and `bypassPermissions` modes a hook's `ask` always showed the dialog, and `claude -p` refused the call without one. Sessions started by an SDK program are never learned from, because its code may answer the dialog. If an event is lost, the host is asked about again.
+Tested with Claude Code 2.1.355: in the default, `auto`, `dontAsk` and `bypassPermissions` modes a hook's `ask` always showed the dialog, and `claude -p` refused the call without one. Sessions started by an SDK program are never learned from, because its code may answer the dialog. If an event is lost, the host is asked about again. Sites that Claude opens in its own browser are remembered in the same way, with the managed settings of the release that added this.
 
 ## Where it is kept
 
