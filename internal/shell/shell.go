@@ -64,6 +64,8 @@ type Word struct {
 type Redir struct {
 	Op     string // ">", ">>", "<", "<>", ">|", "&>", ">&", "<&"
 	Target Word
+	// Typed says that the target is spelled out and holds no variable.
+	Typed bool
 }
 
 // Command is one simple command.
@@ -677,11 +679,12 @@ func (l *lexer) skipIndex() {
 }
 
 func (l *lexer) redir(op string) error {
+	at := l.i
 	w, _, err := l.nextWord()
 	if err != nil {
 		return err
 	}
-	l.cur.Redirs = append(l.cur.Redirs, Redir{Op: op, Target: w})
+	l.cur.Redirs = append(l.cur.Redirs, Redir{Op: op, Target: w, Typed: !strings.ContainsAny(l.s[at:l.i], "$`")})
 	return nil
 }
 

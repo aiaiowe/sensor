@@ -341,6 +341,10 @@ func (s *ProjectScan) server(v string) (ok, local bool) {
 // choosesProgram reports whether the variable k=v can make a command run
 // something other than what it says.
 func choosesProgram(k, v string, inside []string) bool {
+	// npm reads its settings in any letter case.
+	if l := strings.ToLower(k); strings.HasPrefix(l, "npm_config_") {
+		k = strings.ReplaceAll(l, "-", "_")
+	}
 	switch k {
 	case "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_ENV_FILE", "BASH_ENV", "ENV", "ZDOTDIR",
 		"CLAUDE_CODE_PLUGIN_DIRS", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDE_CODE_PLUGIN_SEED_DIR",
@@ -350,7 +354,7 @@ func choosesProgram(k, v string, inside []string) bool {
 		return !(reSystemDir.MatchString(v) && slices.Contains(shells, filepath.Base(v)))
 	case "PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DYLD_FALLBACK_LIBRARY_PATH":
 		return slices.ContainsFunc(strings.Split(v, string(os.PathListSeparator)), func(d string) bool { return oddFolder(d, inside) })
-	case "NODE_OPTIONS", "RUBYOPT":
+	case "NODE_OPTIONS", "RUBYOPT", "npm_config_node_options":
 		return reLoadsCode.MatchString(v)
 	case "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "MAVEN_OPTS", "GRADLE_OPTS":
 		return reJavaAgent.MatchString(v)

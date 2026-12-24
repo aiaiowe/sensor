@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aiaiowe/sensor/internal/hook"
 )
@@ -82,7 +84,7 @@ func (e *Engine) checkMCPInput(st *engineState, in *hook.Input, r *Result) {
 			e.unread(st, r, full, appToolReason, "Say no unless you know what it does.")
 			return
 		}
-		e.checkNotebook(st, in, code, r)
+		e.checkNotebook(st, in, code, nil, false, r)
 	case full == "remote-devices__device_bash":
 		m, _ := v.(map[string]any)
 		command, _ := m["command"].(string)
@@ -136,23 +138,106 @@ const maxCellLines = 4096
 // reShellLine is a line of a notebook cell that a shell runs: !x, y = !x,
 // %sx x. reMagic is another command to the notebook itself.
 var (
-	reShellLine = regexp.MustCompile(`(?m)^(?:.*?=)?[ \t]*(?:!!?|%(?:sx|system)[ \t])(.*)$`)
-	reMagic     = regexp.MustCompile(`(?m)^(?:.*?=)?[ \t]*%([A-Za-z_]\w*)[ \t]*(.*)$`)
-	reBareMagic = regexp.MustCompile(`^(?:sx|system|run|alias|time|timeit)[ \t]+[^=\s(.,]`)
+	reMagic = regexp.MustCompile(`^([A-Za-z_]\w*)[ \t]*(.*)$`)
+	// A cell of one line needs no % in front of a command: "rm -rf x" runs.
+	reBareShell = regexp.MustCompile(`^(sx|system|` + shellAliases + `)\b[ \t]*([^\s=,.\[].*)$`)
+	reBareMagic = regexp.MustCompile(`^(` + loudMagics + `|` + shellAliases + `)[ \t]+([^\s=,].*)$`)
+	// ;f a b calls f("a b"), and ,f a b calls f("a", "b").
+	reQuoted = regexp.MustCompile(`(?m)^[ \t]*([;,/])([^\s;,/]\S*)[ \t]+(.+)$`)
 	// Any use of the notebook's own shell object, except for a harmless magic.
 	reNotebook  = regexp.MustCompile(`\b(?:get_ipython|InteractiveShell|run_cell\w*|run_code|run_(?:line|cell)_magic)\b(?:\(\)\.run_line_magic\W*(\w*))?`)
 	rePrompt    = regexp.MustCompile(`(?m)^[ \t]*(?:(?:>>>|\.\.\.+:?|In \[\d+\]:)[ \t]?)+`)
 	reContinued = regexp.MustCompile(`\\\r?\n`)
-	quietMagics = []string{"autoreload", "cd", "colors", "config", "load_ext", "ls", "lsmagic", "matplotlib", "precision", "pwd", "pylab", "reload_ext", "who", "whos", "xmode"}
+	quietMagics = []string{"autoreload", "cd", "colors", "config", "load_ext", "lsmagic", "matplotlib", "precision", "pwd", "pylab", "reload_ext", "who", "whos", "xmode"}
 	// timeMagics run the rest of the line, or of the cell, as a cell.
 	timeMagics = []string{"time", "timeit", "prun", "memit", "debug", "ipytest"}
 )
 
+const (
+	// shellAliases are commands of the notebook that a shell runs.
+	shellAliases = "cat|cp|ldir|lf|lk|ll|ls|lx|man|mkdir|mv|rm|rmdir"
+	// loudMagics run or write something.
+	loudMagics = "alias|alias_magic|autocall|conda|debug|ed|edit|env|hist|history|load|loadpy|logstart|macro|mamba|memit|micromamba|notebook|page|pastebin|pip|popd|prun|pushd|pycat|recall|rehashx|rep|rerun|run|save|sc|set_env|time|timeit|uv"
+)
+
+var (
+	// notebookLines are the line ends that a notebook knows.
+	notebookLines = strings.NewReplacer("\v", "\n", "\f", "\n", "\x1c", "\n", "\x1d", "\n", "\x1e", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+	oddSpaces     = func(r rune) rune {
+		if unicode.IsSpace(r) && r != '\n' {
+			return ' '
+		}
+		return r
+	}
+	reFarMove = regexp.MustCompile(`^["']?[~/]|\.\.|[${]`)
+	reMoves   = regexp.MustCompile(`(?m)(?:^|[\s=])%(?:cd|pushd)\b[ \t]*(?:-q\b[ \t]*)?(.*)$`)
+	// reRunFile is the only form of %run whose file is read.
+	reRunFile = regexp.MustCompile(`^(?:-[nietpdG]+[ \t]+)*(?:"[^"{}$]+\.py"|'[^'{}$]+\.py'|[\w~./][^\s"'{}$;]*\.py)(?:[ \t;]|$)`)
+	// A variable of the same name as a command, in a sum or a comparison.
+	reComputes = regexp.MustCompile(`^(?:[-+*/%<>&|@]|[=!<>]=|\*\*|//|is|in|and|or|not|if)(?:[ \t]|$)`)
+	reRuns     = regexp.MustCompile(`^(?:run|alias|alias_magic|sc|ed|edit|pip|conda|mamba|micromamba|uv)$`)
+)
+
+// maxMoves bounds how many %cd lines of one cell are followed.
+const maxMoves = 16
+
+// maxCallBytes bounds the text of all calls in one cell.
+const maxCallBytes = 256 << 10
+
+// maxMovedLines bounds how many lines are judged in a second folder too.
+const maxMovedLines = 64
+
+// notebookCall is a place in a cell where a command to a shell (!x) or to the
+// notebook (%x) may start.
+type notebookCall struct {
+	at     int // where its line starts
+	shell  bool
+	quoted bool // a quote is open before it, so it looks like text
+	text   string
+}
+
+// notebookCalls lists every such place: at the start of a line, and after each
+// = in it. Which of them the notebook takes depends on the Python around them,
+// so all count. The second result is false when the cell holds too many.
+func notebookCalls(code string) (out []notebookCall, all bool) {
+	at := 0
+	for line := range strings.SplitSeq(code, "\n") {
+		for i := 0; i <= len(line); {
+			rest := strings.TrimLeft(line[i:], " \t")
+			if rest != "" && (rest[0] == '!' || rest[0] == '%') {
+				if len(out) == maxCellLines {
+					return out, false
+				}
+				before := line[:len(line)-len(rest)]
+				out = append(out, notebookCall{at, rest[0] == '!', strings.Count(before, "'")%2+strings.Count(before, `"`)%2 > 0, strings.TrimPrefix(rest[1:], "!")})
+			}
+			next := strings.IndexByte(line[i:], '=')
+			if next < 0 {
+				break
+			}
+			i += next + 1
+		}
+		at += len(line) + 1
+	}
+	return out, true
+}
+
+var reLoudMagic = regexp.MustCompile(`^(?:` + loudMagics + `)$`)
+
+var reShellAlias = regexp.MustCompile(`^(?:` + shellAliases + `)$`)
+
 // checkNotebook judges a notebook cell: Python, with lines for a shell, and
-// cells that a first line (%%name) hands to something else.
-func (e *Engine) checkNotebook(st *engineState, in *hook.Input, code string, r *Result) {
+// cells that a first line (%%name) hands to something else. inner says that code
+// is the end of a line whose every call the caller goes through itself: doing
+// that again at each level would double the work with every %time in the line.
+func (e *Engine) checkNotebook(st *engineState, in *hook.Input, code string, dirs []string, inner bool, r *Result) {
 	// Notebooks read these line ends, and drop a prompt that was pasted along.
 	code = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(code)
+	if split := notebookLines.Replace(code); split != code && !inner {
+		// Rare characters that end a line for the notebook, not for a shell.
+		e.unread(st, r, "", magicReason, "Read the cell before you say yes.")
+		e.checkNotebook(st, in, split, dirs, false, r)
+	}
 	code = strings.TrimSpace(reContinued.ReplaceAllString(rePrompt.ReplaceAllString(code, ""), " "))
 	for strings.HasPrefix(code, "%%") {
 		line, rest, _ := strings.Cut(code, "\n")
@@ -160,7 +245,7 @@ func (e *Engine) checkNotebook(st *engineState, in *hook.Input, code string, r *
 		args = strings.TrimSpace(args)
 		if name == "capture" || slices.Contains(timeMagics, name) {
 			if name != "capture" { // the line may hold a statement
-				e.checkTimed(st, in, args, r)
+				e.checkTimed(st, in, args, dirs, false, r)
 			}
 			code = strings.TrimSpace(rest)
 			continue
@@ -209,54 +294,166 @@ func (e *Engine) checkNotebook(st *engineState, in *hook.Input, code string, r *
 			unread(m[0])
 		}
 	}
-	if reBareMagic.MatchString(code) {
-		unread(code)
+	if m := reBareShell.FindStringSubmatch(strings.Map(oddSpaces, code)); m != nil {
+		code = "%" + m[1] + " " + m[2]
+	} else if code == "rehashx" { // makes every program a command of the notebook
+		code = "%rehashx"
+	} else if m := reBareMagic.FindStringSubmatch(code); m != nil && (reRuns.MatchString(m[1]) || !reComputes.MatchString(m[2])) {
+		code = "%" + m[1] + " " + m[2]
 	}
-	lines := reShellLine.FindAllStringSubmatch(code, maxCellLines+1)
-	if len(lines) > maxCellLines {
-		unread(lines[maxCellLines][0])
-	}
-	for _, m := range lines[:min(len(lines), maxCellLines)] {
-		e.asCommand(st, in, in.CWD, m[1], r)
-	}
-	lines = reMagic.FindAllStringSubmatch(code, maxCellLines+1)
-	if len(lines) > maxCellLines {
-		unread(lines[maxCellLines][0])
-	}
-	for _, m := range lines[:min(len(lines), maxCellLines)] {
-		switch name, args := m[1], m[2]; {
-		case name == "sx", name == "system", slices.Contains(quietMagics, name): // sx is judged above
-		case slices.Contains(timeMagics, name):
-			e.checkTimed(st, in, args, r)
-		case name == "pip", name == "conda", name == "mamba", name == "uv":
-			e.asCommand(st, in, in.CWD, name+" "+args, r)
-		case name == "run":
-			e.asCommand(st, in, in.CWD, "python3 "+afterFlags(args), r)
-		default:
-			unread(m[0])
+	python := code
+	if quoted := reQuoted.FindAllStringSubmatch(code, maxCellLines+1); len(quoted) > maxCellLines {
+		unread(quoted[maxCellLines][0])
+	} else {
+		for _, m := range quoted {
+			args := strconv.Quote(m[3])
+			switch m[1] {
+			case ",":
+				args = strings.Join(quoteAll(strings.Fields(m[3])), ", ")
+			case "/":
+				args = m[3]
+			}
+			python += "\n" + m[2] + "(" + args + ")"
 		}
 	}
-	e.asCommand(st, in, in.CWD, "python3 -c "+shellQuote(code), r)
+	// %cd also moves the lines below it, unless it fails or is only text. So
+	// each line is judged in both places.
+	moves := reMoves.FindAllStringSubmatchIndex(code, maxMoves+1)
+	if len(moves) > maxMoves {
+		unread(code[moves[maxMoves][0]:moves[maxMoves][1]])
+	}
+	moved := func(at int) []string {
+		to := slices.Clone(dirs)
+		for _, m := range moves {
+			if m[0] < at {
+				to = append(to, strings.TrimSpace(code[m[2]:m[3]]))
+			}
+		}
+		return to
+	}
+	twice := 0
+	run := func(at int, command string) {
+		e.asCommand(st, in, in.CWD, command, r)
+		if len(dirs) == 0 && (len(moves) == 0 || at <= moves[0][0]) {
+			return
+		}
+		if twice++; twice > maxMovedLines {
+			if twice == maxMovedLines+1 {
+				unread(command)
+			}
+			return
+		}
+		cd := ""
+		for _, d := range moved(at) {
+			cd += "cd " + folderWord(d) + " && "
+		}
+		e.asCommand(st, in, in.CWD, cd+command, r)
+	}
+	calls, all := notebookCalls(code)
+	if inner { // only a call at the start is new
+		calls, all = calls[:min(len(calls), 1)], true
+		if !strings.HasPrefix(code, "%") && !strings.HasPrefix(code, "!") {
+			calls = nil
+		}
+	}
+	if !all {
+		unread("")
+	}
+	size := 0
+	for _, c := range calls {
+		// Each call runs to the end of its line, so a line with many of them is
+		// read many times over.
+		if size += len(c.text); size > maxCallBytes {
+			unread("")
+			break
+		}
+		if c.shell {
+			run(c.at, c.text)
+			continue
+		}
+		m := reMagic.FindStringSubmatch(c.text)
+		if m == nil {
+			continue
+		}
+		whole := "%" + c.text
+		switch name, args := m[1], m[2]; {
+		case name == "sx", name == "system":
+			run(c.at, args)
+		case slices.Contains(quietMagics, name):
+		case slices.Contains(timeMagics, name):
+			e.checkTimed(st, in, args, moved(c.at), true, r)
+		case name == "pip", name == "conda", name == "mamba", name == "micromamba", name == "uv":
+			run(c.at, name+" "+args)
+		case reShellAlias.MatchString(name):
+			if strings.HasPrefix(name, "l") {
+				name = "ls"
+			}
+			run(c.at, name+" "+args)
+			// The notebook fills in $name and {name} from Python, and a bare
+			// file name says little in a folder outside the project.
+			if strings.ContainsAny(args, "${") || slices.ContainsFunc(moved(c.at), func(d string) bool { return d == "" || reFarMove.MatchString(d) }) {
+				if name != "ls" && name != "mkdir" || strings.ContainsAny(args, ";&|<>`(") {
+					unread(whole)
+				}
+			}
+		case name == "run":
+			if !reRunFile.MatchString(args) {
+				unread(whole)
+			}
+			run(c.at, "python3 "+afterFlags(args))
+		case c.quoted && !reLoudMagic.MatchString(name): // "n=%d" % n
+		default:
+			unread(whole)
+		}
+	}
+	e.asCommand(st, in, in.CWD, "python3 -c "+shellQuote(python), r)
+}
+
+// folderWord writes the folder of a %cd line as one word for a shell.
+func folderWord(d string) string {
+	if len(d) > 1 && (d[0] == '\'' || d[0] == '"') && d[len(d)-1] == d[0] {
+		d = d[1 : len(d)-1]
+	}
+	switch {
+	case d == "" || d == "~":
+		return "~"
+	case strings.HasPrefix(d, "~/"):
+		return "~/" + shellQuote(d[2:])
+	}
+	return shellQuote(d)
+}
+
+func quoteAll(words []string) (out []string) {
+	for _, w := range words {
+		out = append(out, strconv.Quote(w))
+	}
+	return out
 }
 
 // checkTimed judges what stands after %time and the like. Options that it does
 // not know may hide where the statement begins, so they ask.
-func (e *Engine) checkTimed(st *engineState, in *hook.Input, args string, r *Result) {
+func (e *Engine) checkTimed(st *engineState, in *hook.Input, args string, dirs []string, inner bool, r *Result) {
 	args = afterFlags(args)
+	for m := reTimed.FindString(args); m != ""; m = reTimed.FindString(args) { // %time %time x
+		args = afterFlags(args[len(m):])
+	}
 	if strings.HasPrefix(args, "-") {
 		e.unread(st, r, args, magicReason, "Read the cell before you say yes.")
 		if i := strings.IndexAny(args, "!%"); i >= 0 {
 			args = args[i:]
 		}
 	}
-	e.checkNotebook(st, in, args, r)
+	e.checkNotebook(st, in, args, dirs, inner, r)
 }
 
 // afterFlags drops the options in front of a notebook command's text, such as
 // -n1 or -n 1.
 func afterFlags(s string) string {
-	return strings.TrimSpace(reFlags.ReplaceAllString(strings.TrimSpace(s), ""))
+	s = strings.TrimSpace(s)
+	return strings.TrimSpace(s[len(reFlags.FindString(s)):])
 }
+
+var reTimed = regexp.MustCompile(`^%?(?:time|timeit|prun|memit|debug|ipytest)[ \t]+`)
 
 var reFlags = regexp.MustCompile(`^(?:-(?:[nrpl][ \t]*\d+|[qoctia]+)(?:[ \t]+|$))+`)
 
@@ -528,6 +725,7 @@ func (e *Engine) checkPreview(st *engineState, in *hook.Input, v any, r *Result)
 			}
 		}
 	}
+	hosts := slices.Clone(r.DestHosts)
 	for _, dir := range dirs {
 		p := filepath.Join(dir, ".claude", "launch.json")
 		b, state := readScript(p, true, e.SkipScript, time.Until(until))
@@ -538,6 +736,11 @@ func (e *Engine) checkPreview(st *engineState, in *hook.Input, v any, r *Result)
 			e.unread(st, r, p, previewSkipped, previewAdvice)
 		default:
 			found = true
+			info := Script{Path: p, State: state, Bytes: len(b)}
+			if len(b) > 0 {
+				info.SHA256 = sha256Hex(b)
+			}
+			r.Scripts = append(r.Scripts, info)
 			cs, ok := readLaunch(b, dir)
 			if state != scriptJudged || !ok {
 				e.unread(st, r, p, previewReason, previewAdvice)
@@ -554,6 +757,8 @@ func (e *Engine) checkPreview(st *engineState, in *hook.Input, v any, r *Result)
 			e.checkLaunch(st, in, c, r)
 		}
 	}
+	// As with scripts, no host that only the file names leaves the machine.
+	r.DestHosts = hosts
 }
 
 func (e *Engine) checkLaunch(st *engineState, in *hook.Input, c launchConfig, r *Result) {
@@ -566,12 +771,12 @@ func (e *Engine) checkLaunch(st *engineState, in *hook.Input, c launchConfig, r 
 	for _, k := range slices.Sorted(maps.Keys(c.env)) {
 		s := fill.Replace(c.env[k])
 		if choosesProgram(k, s, []string{c.root}) {
-			e.unread(st, r, k+"="+s, previewEnvReason, previewAdvice)
+			e.unread(st, r, hidePasswords(k+"="+s), previewEnvReason, previewAdvice)
 		}
 		if reVarName.MatchString(k) {
 			env += k + "=" + shellQuote(s) + " " // the reader then knows its value
 		} else {
-			e.unread(st, r, k+"="+s, previewEnvReason, previewAdvice)
+			e.unread(st, r, hidePasswords(k+"="+s), previewEnvReason, previewAdvice)
 		}
 	}
 	var runs [][]string
@@ -615,6 +820,12 @@ func (e *Engine) launch(st *engineState, in *hook.Input, cwd, command string, r 
 		other := func(t Trigger) bool { return !reEnvFile.MatchString(t.Text) }
 		if !slices.ContainsFunc(h.Found, other) && secretPath(reEnvWord.ReplaceAllString(command, "x")) == "" {
 			h.Action, h.Reason, h.Advice = min(h.Action, ActionAsk), "The preview server reads a file that often holds passwords or keys.", previewSecret
+		}
+	}
+	// The agent may never have opened the file.
+	for i := range o.Hits {
+		for k := range o.Hits[i].Found {
+			o.Hits[i].Found[k].Text = hidePasswords(o.Hits[i].Found[k].Text)
 		}
 	}
 	r.add(o)

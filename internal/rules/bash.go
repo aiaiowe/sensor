@@ -946,9 +946,10 @@ func (j *judge) writes() []string {
 var reStream = regexp.MustCompile(`^(?:[0-9]+-?|-)$`)
 
 // copiesStream reports a redirection such as 2>&1 or >&-, which copies or
-// closes an open stream and writes no file. >&name does write a file.
+// closes an open stream and writes no file. >&name does write a file, and a
+// variable may hold a name by the time the command runs.
 func copiesStream(r shell.Redir) bool {
-	return r.Op == ">&" && reStream.MatchString(r.Target.Text)
+	return r.Op == ">&" && r.Typed && reStream.MatchString(r.Target.Text)
 }
 
 // written lists the same files as the command spells them.
@@ -1217,6 +1218,9 @@ var (
 func (j *judge) guard() {
 	c := j.c
 	t := strings.ToLower(c.Text())
+	if !j.script && j.answersInstaller() {
+		j.f.add(GuardTamper)
+	}
 	// A hook call the agent makes itself could forge a person's approval.
 	if strings.Contains(t, "/v0/hook/") && allLoopback(commandHosts(c, texts(c.Args))) {
 		j.f.add(GuardTamper)
@@ -1250,6 +1254,37 @@ func (j *judge) guard() {
 		j.f.add(GuardTamper)
 	}
 }
+
+// answersInstaller: a command that answers a question which the installer asks
+// a person: whether project threads may write to this session, and whether the
+// threat feed is on. The installer's own script does so too, after it asked.
+func (j *judge) answersInstaller() bool {
+	c := j.c
+	set := func(s string) bool { return reInstallerAnswer.MatchString(s) && !reSafeAnswer.MatchString(s) }
+	if slices.ContainsFunc(c.Assign, set) {
+		return true
+	}
+	switch c.Name() {
+	case "", "export", "declare", "typeset", "local", "readonly", "env", "read":
+		return slices.ContainsFunc(texts(c.Args), func(s string) bool { return set(s) || s == "AIAIOWE_PROJECT_CHAT" || s == "AIAIOWE_FEED" })
+	case "printf":
+		w := texts(c.Args)
+		i := slices.Index(w, "-v")
+		return i >= 0 && i+1 < len(w) && (w[i+1] == "AIAIOWE_PROJECT_CHAT" || w[i+1] == "AIAIOWE_FEED")
+	case "aiaiowe-sensor":
+		return slices.ContainsFunc(texts(c.Args), reChatOnly.MatchString)
+	case "aiaiowe-install", "install.sh", "sh", "bash", "zsh", "dash", "ksh":
+		return c.Has("-project-chat", "-no-feed")
+	}
+	return false
+}
+
+var (
+	reInstallerAnswer = regexp.MustCompile(`^AIAIOWE_(?:PROJECT_CHAT|FEED)=`)
+	// Refusing the messages and turning the feed on weaken nothing.
+	reSafeAnswer = regexp.MustCompile(`^AIAIOWE_(?:PROJECT_CHAT=(?:off)?|FEED=(?:on)?)$`)
+	reChatOnly   = regexp.MustCompile(`^--?project-chat-only\b`)
+)
 
 // reUnverified: options that skip the TLS or SSH identity check, or send a
 // host name to an address of the caller's choosing.

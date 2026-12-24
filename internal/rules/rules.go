@@ -14,6 +14,7 @@
 package rules
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"net"
@@ -741,7 +742,44 @@ func secretPath(s string) string {
 	if strings.Contains(s, ".env.") {
 		s = reEnvTemplate.ReplaceAllString(s, "")
 	}
-	return reSecretPath.FindString(s)
+	// As written first: tidying can join what only looks like one path.
+	if p := reSecretPath.FindString(s); p != "" {
+		return p
+	}
+	if t := tidyPath(s); t != s {
+		return reSecretPath.FindString(t)
+	}
+	return ""
+}
+
+// tidyPath takes //, /./ and /name/../ out of the paths in s, as a program does
+// that opens them.
+func tidyPath(s string) string {
+	if !strings.Contains(s, "//") && !strings.Contains(s, "/./") && !strings.Contains(s, "/../") {
+		return s
+	}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		for {
+			if strings.HasPrefix(s[i:], "/./") {
+				i += 2
+			} else if strings.HasPrefix(s[i:], "//") && (i == 0 || s[i-1] != ':') {
+				i++
+			} else {
+				break
+			}
+		}
+		if strings.HasPrefix(s[i:], "/../") {
+			at := bytes.LastIndexByte(out, '/')
+			if name := out[at+1:]; at >= 0 && len(name) > 0 && string(name) != ".." && !bytes.ContainsAny(name, " \t\n'\"") {
+				out = out[:at]
+				i += 2 // the / after .. comes next
+				continue
+			}
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
 }
 
 // checkSecretPath reports whether s refers to a credential file, and picks
@@ -758,6 +796,9 @@ func (e *Engine) checkSecretPath(st *engineState, r *Result, s string) bool {
 		}
 	}
 	s = reEnvTemplate.ReplaceAllString(s, "")
+	if !reSecretPath.MatchString(s) {
+		s = tidyPath(s)
+	}
 	r.found(SecretPathAccess, Trigger{KindFile, wordAt(s, reSecretPath.FindStringIndex(s))})
 	return true
 }
