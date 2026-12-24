@@ -72,6 +72,45 @@ jobs:
         run: go test -race -count=1 ./...
       - name: reproducible build check
         run: make repro-check VERSION=0.0.0-ci REPRO_TMP=${{ runner.temp }}/repro
+  # The rules against real start-up files and ./configure scripts, in a home
+  # folder that is not empty: a clean machine hides what a real one shows.
+  startup-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: scripts/startup-files.sh
+  # Which decisions a pull request changes. A change can be right, so this job
+  # shows the list on the run's page and fails only if it cannot compare.
+  rules-compare:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: compare decisions with the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          go build -o "$RUNNER_TEMP/rulescompare" ./cmd/rulescompare
+          rc=0
+          "$RUNNER_TEMP/rulescompare" -base "$BASE" > "$RUNNER_TEMP/out.txt" || rc=$?
+          cat "$RUNNER_TEMP/out.txt"
+          { echo '````'; cat "$RUNNER_TEMP/out.txt"; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
+          test "$rc" -le 1
   # Whole history, every branch the checkout sees. .gitleaks.toml allow-lists
   # only fixed fake test values. The binary is pinned by SHA-256.
   secret-scan:
