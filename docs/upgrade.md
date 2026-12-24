@@ -60,6 +60,17 @@ right.
 It also turns on one download, the signed [threat feed](intel.md), unless you
 pass `-no-feed`.
 
+In a terminal it asks one more question, once: may threads of a Claude project
+send you messages? They do that through a tool server called `hearthbot`, and
+the sensor refuses tool servers that it does not know. The usual answer is no.
+A yes adds `dynamic:hearthbot` to `mcp_approved` in `~/.aiaiowe/sensor.json`:
+all tools of the server that was added when Claude started, not of one that a
+project's files define. What a thread writes goes to your project at claude.ai.
+An organisation policy that sets `mcp.default` decides instead. With `-yes`, or with nobody there to answer, it stays refused. To change
+it later, use `-project-chat` or `-no-project-chat`. A sensor from before this
+question refuses `dynamic:hearthbot`, so after a rollback to one, project
+threads cannot send you messages until you upgrade again.
+
 Each install, upgrade, rollback, failed upgrade and removal adds an entry to
 the record: when, who, each file that was added, changed or removed, why it is
 there, and where a backup is. An agent running as you can read it but not

@@ -122,7 +122,7 @@ func TestSetupDiffs(t *testing.T) {
 	dir := filepath.Join(home, ".aiaiowe")
 	cfg, settings := filepath.Join(dir, "sensor.json"), filepath.Join(home, ".claude", "settings.json")
 	diffs := func(code, feed string) string {
-		return strings.Join(setupDiffs("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, code, "https://m.example", feed), "\n")
+		return strings.Join(setupDiffs("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, code, "https://m.example", feed, ""), "\n")
 	}
 	if got := diffs("", "on"); !strings.Contains(got, "settings are missing") {
 		t.Fatal(got)

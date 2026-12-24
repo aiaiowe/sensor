@@ -27,7 +27,8 @@ import (
 // what is already there.
 //
 //  1. init the state directory, unless sensor.json exists
-//     then turn the community feed on or off, if install.sh says so
+//     then turn the community feed and project chat on or off, if install.sh
+//     says so
 //  2. put the hook token in ~/.claude/settings.json (user-settings)
 //  3. enrol with the metrics server, if -code is given
 //  4. install and start a per-user service (launchd agent or systemd --user)
@@ -41,6 +42,8 @@ func cmdSetup(args []string) error {
 	sensorPath := fs.String("sensor-path", "", "installed sensor binary (default: this binary)")
 	noService := fs.Bool("no-service", false, "do not install a launchd/systemd service")
 	checkOnly := fs.Bool("check", false, "change nothing; print what setup would put right, one item per line")
+	chat := fs.Bool("project-chat-state", false, "change nothing; print app, name or no")
+	chatOnly := fs.Bool("project-chat-only", false, "change only what "+chatEnv+" says")
 	fs.Parse(args)
 	if os.Geteuid() == 0 {
 		return errors.New("setup: run as the developer, not root (install.sh does the root steps)")
@@ -56,8 +59,21 @@ func cmdSetup(args []string) error {
 		}
 	}
 	cfg := filepath.Join(*dir, "sensor.json")
+	if *chatOnly {
+		return setChat(cfg, os.Getenv(chatEnv))
+	}
+	if *chat {
+		state := "no"
+		if c, err := config.Load(cfg); err == nil && chatState(c) != "" {
+			state = chatState(c)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		fmt.Println(state)
+		return nil
+	}
 	if *checkOnly {
-		for _, l := range setupDiffs(runtime.GOOS, home, bin, cfg, *code, *url, os.Getenv(feedEnv)) {
+		for _, l := range setupDiffs(runtime.GOOS, home, bin, cfg, *code, *url, os.Getenv(feedEnv), os.Getenv(chatEnv)) {
 			fmt.Println(l)
 		}
 		return nil
@@ -75,6 +91,9 @@ func cmdSetup(args []string) error {
 	// In the environment, not a flag: -rollback runs an older setup, which
 	// would refuse a flag it does not know.
 	if err := setFeed(cfg, os.Getenv(feedEnv)); err != nil {
+		return err
+	}
+	if err := setChat(cfg, os.Getenv(chatEnv)); err != nil {
 		return err
 	}
 	if err := setPins(cfg, filepath.Join(home, ".claude", "settings.json")); err != nil {
@@ -143,7 +162,7 @@ func setFeed(cfgPath, mode string) error {
 
 // setupDiffs lists, in words for the person at the keyboard, what setup would
 // change. Nothing listed means that a second setup would change nothing.
-func setupDiffs(goos, home, bin, cfg, code, url, feed string) []string {
+func setupDiffs(goos, home, bin, cfg, code, url, feed, chat string) []string {
 	c, err := config.Load(cfg)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{"the sensor's settings are missing: " + shellPath(cfg)}
@@ -156,6 +175,14 @@ func setupDiffs(goos, home, bin, cfg, code, url, feed string) []string {
 		out = append(out, "download a signed list of known-bad hosts every 15 minutes, from "+communityFeed)
 	case feed == "off" && c.Intel.URL+c.Intel.LiveURL != "":
 		out = append(out, "stop downloading the list of known-bad hosts")
+	}
+	switch was := chatState(c); {
+	case chat == "on" && was == "":
+		out = append(out, "allow project chat, as "+chatServer)
+	case chat == "on" && was == "name":
+		out = append(out, "allow project chat only as "+chatServer+", no longer any tool server named "+chatName)
+	case chat == "off" && was != "":
+		out = append(out, "stop allowing project chat")
 	}
 	if code != "" && c.Upload.URL == "" {
 		out = append(out, "send usage figures to "+url+", never your prompts or code")

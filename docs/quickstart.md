@@ -29,7 +29,8 @@ into a shell is one of the things the sensor blocks.
 Before it changes anything, the installer says what it will do, what you will
 notice in Claude Code, and how to undo it. Then it asks: `y` goes ahead, `n`
 changes nothing, `w` lists every file with the reason and asks again. `-yes`
-skips the question. What it did is written down in `/var/log/aiaiowe-changes.log`, which only root can
+skips the question. A second question, whose usual answer is no, is whether
+threads of a Claude project may send you messages ([more](upgrade.md)). What it did is written down in `/var/log/aiaiowe-changes.log`, which only root can
 change. The installer:
 
 1. downloads the binaries for your OS and CPU, `SHA256SUMS` and

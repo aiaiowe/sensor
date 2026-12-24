@@ -51,6 +51,9 @@
 #   -managed           undo an earlier -no-managed
 #   -no-feed           do not download the list of known-bad hosts and packages
 #   -feed              undo an earlier -no-feed
+#   -project-chat      let threads of a Claude project send you messages, which
+#                      go to your project at claude.ai
+#   -no-project-chat   do not, and do not ask about it again
 #   -repair            put every file back, even if nothing looks wrong
 #   -replace-managed   replace AIAIOWE managed settings that were edited by hand
 #   -yes               do not ask before making the changes
@@ -59,7 +62,7 @@ set -eu
 
 REPO_URL=https://github.com/aiaiowe/sensor
 code='' url=https://metrics.aiaiowe.uk version='' from='' managed='' dry=0
-rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed='' repair=0
+rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed='' chat='' repair=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -code) code=${2:?-code needs a value}; shift 2 ;;
@@ -73,6 +76,8 @@ while [ $# -gt 0 ]; do
     -managed) managed=1; shift ;;
     -no-feed) feed=off; shift ;;
     -feed) feed=on; shift ;;
+    -project-chat) chat=on; shift ;;
+    -no-project-chat) chat=off; shift ;;
     -repair) repair=1; shift ;;
     -replace-managed) replace=1; shift ;;
     -yes) yes=1; shift ;;
@@ -85,6 +90,7 @@ die() { echo "install.sh: $*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || die "run as yourself, not root; it asks for sudo when it needs it"
 [ -z "$from" ] || [ -z "$version" ] || die "-from and -version cannot be used together"
 [ "$rollback" -eq 0 ] || [ "$dry" -eq 0 ] || die "-rollback and -dry-run cannot be used together"
+[ "$rollback" -eq 0 ] || [ -z "$chat" ] || die "-rollback cannot change project chat; run this again without it"
 for t in ssh-keygen uname; do command -v "$t" >/dev/null || die "$t not found"; done
 
 os=$(uname -s) arch=$(uname -m)
@@ -246,6 +252,47 @@ feed_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"url": *"\([^"]*\)"
 live_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"live_url": *"\([^"]*\)".*/\1/p' "$cfg"; }
 was_feed=$(feed_url) was_live=$(live_url)
 
+# Threads of a Claude project write to you through a tool server that is added
+# when Claude starts. chat_state PROGRAM: how it is allowed now: app (only the
+# one added at the start), name (any server of that name), no, or none if that version
+# cannot tell them apart.
+chat_state() {
+  chat_is=$("$1" setup -project-chat-state 2>/dev/null) || chat_is=''
+  case "$chat_is" in app|name|no) echo "$chat_is" ;; *) echo none ;; esac
+}
+ask_chat=0 chat_plan=''
+if [ "$rollback" -eq 1 ]; then
+  was_chat=$(chat_state "$bin")
+  if [ "$was_chat" = none ] && [ "$(chat_state "$prev/aiaiowe-sensor")" = app ]; then
+    was_chat=refused chat_plan='allowed again, as your settings say'
+  fi
+  if [ "$was_chat" = app ] && [ "$(chat_state "$prev/aiaiowe-sensor")" = none ]; then
+    chat_plan="refused, because $ver cannot tell the server added when Claude
+     started from another. A later upgrade allows it again"
+  fi
+else
+  chmod 0755 "$tmp/$sensor_file"
+  was_chat=$(chat_state "$tmp/$sensor_file")
+  # An older version refuses what the settings allow, because it cannot check it.
+  if [ "$was_chat" = app ] && [ -n "$old_ver" ] && [ "$(chat_state "$bin")" = none ]; then was_chat=refused; fi
+  case "$was_chat:$chat" in
+    none:) ;;
+    none:*)
+      if [ -f "$cfg" ] && ! "$tmp/$sensor_file" managed-settings -config "$cfg" >/dev/null 2>&1; then die "sensor $ver cannot read $cfg; nothing changed"; fi
+      die "$ver does not have the question about project chat" ;;
+    refused:|refused:on) chat_plan='allowed again, as your settings say' ;;
+    app:|app:on) chat_plan='allowed, as now' ;;
+    name:) chat_plan="allowed, as now, for any tool server called hearthbot. To allow
+     only the one added when Claude starts: $me -project-chat" ;;
+    name:on) chat_plan='only the server added when Claude starts; others of that name are now refused' ;;
+    *:on) chat_plan='NEW: allowed, because you chose -project-chat' ;;
+    *:off) chat_plan='not allowed, because you chose -no-project-chat' ;;
+    *) if [ -e "$lib/no-project-chat" ]; then chat_plan="not allowed, as now. To allow it: $me -project-chat"
+       elif [ -t 0 ] && [ -t 1 ] && [ "$yes" -eq 0 ]; then ask_chat=1 chat_plan='you are asked about it before anything changes'
+       else chat_plan="not allowed. To allow it: $me -project-chat"; fi ;;
+  esac
+fi
+
 # ---- say what will change, and why, before changing it ----
 
 new_or() { if [ -e "$1" ]; then printf %s "$2"; else printf 'new file'; fi; }
@@ -385,6 +432,23 @@ EOF
        file, so that a project cannot put its own program under every command.
        A full path you use now is kept, in ~/.aiaiowe/sensor.json
    Claude Code reads this file only from this place, so we cannot move it.
+EOF
+  if [ -n "$chat_plan" ]; then cat <<EOF
+
+8. Project chat: lets threads of a Claude project send you messages
+     $chat_plan
+   Why: such a thread writes to you through a tool server called hearthbot,
+   and the sensor refuses tool servers that it does not know.
+   If you allow it, what such a thread writes goes to your project at
+   claude.ai. All tools of the server that was added when Claude started are
+   let through, as dynamic:hearthbot, but not a server of that name that a
+   project's own files bring along.
+   A yes is kept under "mcp_approved" in $(shown "$cfg"),
+   a no in $(shown "$lib/no-project-chat")
+   To change it later: $me -project-chat, or -no-project-chat
+EOF
+  fi
+  cat <<EOF
 
 While the sensor restarts, $restart_costs.
 EOF
@@ -398,6 +462,33 @@ What you will notice in Claude Code:
   -  your own hooks, plugin hooks and status line stop working, and so does /goal
   -  if the sensor is not running, shell, web and MCP calls are refused
 EOF
+}
+
+# ask_about_chat: the only question whose usual answer is no, because a yes
+# lets something through.
+ask_about_chat() {
+  cat <<EOF
+
+One question. A thread of a Claude project writes to you through a tool called
+hearthbot. The sensor refuses tools that it does not know, so unless you allow
+this one, such a thread on this machine cannot send you a message, not even to
+say that it is stuck. What it writes goes to your project at claude.ai.
+
+A yes allows all tools of the server that was added when Claude started, not of
+one with the same name in a project's own files. If you do not use projects,
+say no. Your answer is kept. To change it later:
+  $me -project-chat, or -no-project-chat
+
+EOF
+  while :; do
+    printf 'Allow project chat? [y]es, or [N]o: '
+    read -r answer || answer=n
+    case "$answer" in
+      [Yy]|[Yy][Ee][Ss]) chat=on; break ;;
+      ''|[Nn]|[Nn][Oo]) chat=off; break ;;
+    esac
+  done
+  echo
 }
 
 # short_first: the list for a machine without the sensor.
@@ -434,6 +525,9 @@ EOF
      never your prompts or code
 EOF
   fi
+  item=6
+  [ -z "$code" ] || item=7
+  if [ -n "$chat_plan" ]; then echo "  $item  project chat: $chat_plan"; fi
   if [ "$managed_new" = yes ]; then what_you_notice; fi
 }
 
@@ -471,6 +565,7 @@ EOF
   fi
   if [ "$want_helper" -eq 1 ] && [ "$had_helper" -eq 0 ]; then echo "  -  NEW: $(shown "$helper") gives Claude Code its settings"; fi
   if [ -n "$code" ]; then echo "  -  -code: usage figures go to $url, never your prompts or code"; fi
+  if [ -n "$chat_plan" ]; then echo "  -  project chat: $chat_plan"; fi
   if [ "$managed_new" = yes ]; then what_you_notice; fi
 }
 
@@ -484,6 +579,7 @@ short_repair() {
     echo "$ver is installed already, and nothing looks wrong. This will put every file back."
   fi
   echo "The sensor restarts: $restart_costs."
+  if [ -n "$chat_plan" ]; then echo "Project chat: $chat_plan"; fi
   if [ "$managed_new" = yes ]; then what_you_notice; fi
 }
 
@@ -514,7 +610,8 @@ diffs() {
   esac
   if [ "$feed" = off ] && [ ! -e "$lib/no-feed" ]; then echo "remember -no-feed"; fi
   if [ "$feed" = on ] && [ -e "$lib/no-feed" ]; then echo "forget -no-feed"; fi
-  if ! AIAIOWE_FEED=$feed "$tmp/$sensor_file" setup -check -sensor-path "$bin" -code "$code" -url "$url" 2>/dev/null; then
+  if [ "$chat" = off ] && [ ! -e "$lib/no-project-chat" ]; then echo "remember -no-project-chat"; fi
+  if ! AIAIOWE_FEED=$feed AIAIOWE_PROJECT_CHAT=$chat "$tmp/$sensor_file" setup -check -sensor-path "$bin" -code "$code" -url "$url" 2>/dev/null; then
     echo "the sensor's own check of its setup did not run"
   fi
 }
@@ -573,6 +670,7 @@ else
       *) echo "Nothing was changed."; exit 1 ;;
     esac
   done
+  if [ "$ask_chat" -eq 1 ]; then ask_about_chat; fi
 fi
 
 # ---- the record ----
@@ -605,6 +703,19 @@ note_feed() {
   if [ "$now_feed" = "$was_feed" ]; then return 0; fi
   if [ -n "$now_feed" ]; then note "the sensor now downloads the threat feed from $now_feed; to stop it: $me -no-feed"
   else note "the sensor no longer downloads the threat feed; to start it again: $me -feed"; fi
+}
+
+note_chat() {
+  now_chat=$(chat_state "$bin")
+  case "$was_chat:$now_chat" in
+    no:no) if [ "$chat" = off ]; then note "you said no to messages from threads of a Claude project; to allow them: $me -project-chat"; fi ;;
+    app:app|name:name|none:*|refused:none) ;;
+    *:none) note "threads of a Claude project can no longer send you messages: $ver cannot tell the server added when Claude started from another" ;;
+    refused:app) note "threads of a Claude project may send you messages again (dynamic:hearthbot), as your settings say; to stop it: $me -no-project-chat" ;;
+    name:app) note "threads of a Claude project may still send you messages, but only through dynamic:hearthbot; other tool servers called hearthbot are now refused" ;;
+    *:app) note "threads of a Claude project may now send you messages (dynamic:hearthbot); to stop it: $me -no-project-chat" ;;
+    *:no) note "threads of a Claude project may no longer send you messages; to allow it: $me -project-chat" ;;
+  esac
 }
 
 # write_record HEADLINE: what this run did, for the person who owns the machine.
@@ -680,7 +791,8 @@ start_sensor() {
   # A rollback leaves the feed as it is, unless it is to be off.
   AIAIOWE_FEED=$feed
   if [ "$rollback" -eq 1 ] && [ "$feed" = on ]; then AIAIOWE_FEED=''; fi
-  export AIAIOWE_FEED
+  AIAIOWE_PROJECT_CHAT=$chat
+  export AIAIOWE_FEED AIAIOWE_PROJECT_CHAT
   # What setup prints is for debugging: show it only if it fails.
   set -- setup -sensor-path "$bin"
   if [ -n "$code" ]; then set -- "$@" -code "$code" -url "$url"; fi
@@ -703,6 +815,12 @@ recover() {
   set +e
   echo "install.sh: sensor $ver did not start." >&2
   note_feed
+  # Nothing about project chat stays from an upgrade that failed.
+  if [ -n "$old_ver" ] && [ -n "$chat" ]; then
+    case "$was_chat" in name) undo_chat=name ;; app|refused) undo_chat=on ;; *) undo_chat=off ;; esac
+    AIAIOWE_PROJECT_CHAT=$undo_chat "$tmp/$sensor_file" setup -project-chat-only >/dev/null 2>&1 || note "project chat could not be set back; see mcp_approved in $(shown "$cfg")"
+  fi
+  unset AIAIOWE_PROJECT_CHAT
   if [ -n "$old_ver" ]; then
     echo "Putting $old_ver back" >&2
     put "$undo/aiaiowe-sensor" "$bin"
@@ -853,6 +971,21 @@ fi
 
 if [ "$feed" = off ]; then sudo touch "$lib/no-feed"; else sudo rm -f "${lib:?}/no-feed"; fi
 note_feed
+case "$chat" in
+  on) sudo rm -f "${lib:?}/no-project-chat" ;;
+  off) sudo touch "$lib/no-project-chat" ;;
+esac
+note_chat
+case "$was_chat:$now_chat" in
+  app:none) step chat "project threads can no longer send you messages: $ver cannot check that server" ;;
+  refused:none) ;;
+  refused:app) step chat "project threads may send you messages again, as your settings say" ;;
+  name:app) step chat "project threads may send you messages; other servers of that name no longer pass" ;;
+  no:no) if [ -n "$chat" ] || [ ! -e "$lib/no-project-chat" ]; then step chat "project threads cannot send you messages; to allow it: $me -project-chat"; fi ;;
+  app:app|name:name|none:*) ;;
+  *:app) step chat "project threads may send you messages" ;;
+  *:no) step chat "project threads can no longer send you messages" ;;
+esac
 if [ "$managed" -eq 0 ]; then note "Claude Code's settings were left alone: -no-managed"; fi
 if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then note "to undo this: $me -rollback"; fi
 write_record "$did"

@@ -81,7 +81,7 @@ while True:
     except OSError: break
     if not b: break
     sys.stdout.buffer.write(b); seen += b
-    if seen.endswith(b"with the reason): "):
+    if seen.endswith((b"with the reason): ", b"or [N]o: ")):
         seen = b""; os.write(fd, next(keys, "n").encode() + b"\n")
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' "$keys" "$w/install.sh" "$@" >"$w/out" 2>&1
 }
@@ -124,6 +124,7 @@ cat "$w/old.json" > "$HOME/.aiaiowe/sensor.json"
 "$bin" endpoints -config "$HOME/.aiaiowe/sensor.json" >"$w/out" 2>&1 || fail "the test config does not load"
 if typed wn -from "$w/9.0.1"; then fail "went ahead after no"; fi
 printed "from 0.2.0 to 9.0.1:" "the program is replaced; 0.2.0 is kept" "NEW: it downloads" "the sensor restarts: for a second or two, Claude Code refuses commands" "Go ahead, and restart the sensor now?" "1. The sensor program" "Nothing was changed."
+if grep -qF "Allow project chat?" "$w/out"; then fail "asked about project chat after a no"; fi
 answers 0.2.0; cmp -s "$record" "$w/record" || fail "a no wrote to the record"
 ok "in a terminal: a short list, every file after w, and no means no"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
@@ -169,6 +170,41 @@ inst -from "$w/9.0.2" -feed || fail "-feed"
 grep -qF "$feed" "$HOME/.aiaiowe/sensor.json" || fail "-feed did not turn it on"
 "$bin" check -recent 0 | grep -q "^WIRED " || fail "check does not see the hook behind the policy helper"
 /usr/local/bin/aiaiowe-policy-helper | grep -q managedSettings || fail "helper"
+conf=$HOME/.aiaiowe/sensor.json gone=/usr/local/libexec/aiaiowe/no-project-chat
+allowed() { grep -qF "\"$1\"" "$conf"; }
+[ -e "$gone" ] || fail "the no from the first terminal run was not kept"
+sudo rm -f "$gone"
+# Nobody there to ask: not allowed, and the way to allow it is shown.
+inst -repair -from "$w/9.0.2" || fail "repair"
+printed "8. Project chat:" "not allowed. To allow it:" "project threads cannot send you messages; to allow it:"
+if allowed dynamic:hearthbot || [ -e "$gone" ]; then fail "project chat was decided with nobody there"; fi
+typed yon -repair -from "$w/9.0.2" || fail "no to project chat"
+[ "$(grep -cF "Allow project chat?" "$w/out")" = 2 ] || fail "an unclear answer was taken for one"
+recorded "you said no to messages"
+printed "Allow project chat?" "What it writes goes to your project at claude.ai."
+if allowed dynamic:hearthbot || [ ! -e "$gone" ]; then fail "a no was not kept"; fi
+typed y -repair -from "$w/9.0.2" || fail "repair after a no"
+if grep -qF "Allow project chat?" "$w/out"; then fail "asked again after a no"; fi
+if grep -qF "project threads cannot" "$w/out"; then fail "a no is brought up again"; fi
+inst -from "$w/9.0.2" -project-chat || fail "-project-chat"
+if ! allowed dynamic:hearthbot || [ -e "$gone" ]; then fail "-project-chat did not allow it"; fi
+recorded "may now send you messages (dynamic:hearthbot)"
+inst -from "$w/9.0.2" -no-project-chat || fail "-no-project-chat"
+if allowed dynamic:hearthbot; then fail "-no-project-chat did not take it back"; fi
+recorded "may no longer send you messages"
+sudo rm -f "$gone"
+typed yy -repair -from "$w/9.0.2" || fail "yes to project chat"
+allowed dynamic:hearthbot || fail "a yes was not kept"
+printed "project threads may send you messages"
+sed 's/"dynamic:hearthbot"/"hearthbot"/' "$conf" > "$w/named.json"; cat "$w/named.json" > "$conf"
+typed y -repair -from "$w/9.0.2" || fail "allowed by name"
+printed "for any tool server called hearthbot"
+allowed hearthbot || fail "an approval by name was changed unasked"
+inst -from "$w/9.0.2" -project-chat || fail "-project-chat over a name"
+allowed dynamic:hearthbot || fail "the name was not replaced"
+if allowed hearthbot; then fail "the bare name is still approved"; fi
+ok "project chat: asked once, no by default, changed with a flag, written down"
+
 if inst -from "$w/9.0.1"; then fail "downgrade accepted"; fi
 answers 9.0.2
 ok "upgrade to 9.0.2 with the policy helper; silent downgrade refused"
@@ -192,7 +228,10 @@ case "\$1" in
 esac
 BROKEN
 release 9.0.3
-if inst -from "$w/9.0.3"; then fail "broken release reported success"; fi
+sed 's/"dynamic:hearthbot"/"hearthbot"/' "$conf" > "$w/named.json"; cat "$w/named.json" > "$conf"
+if inst -from "$w/9.0.3" -project-chat; then fail "broken release reported success"; fi
+allowed hearthbot || fail "a failed upgrade lost an approval by name"
+if allowed dynamic:hearthbot; then fail "a failed upgrade left project chat changed"; fi
 answers 9.0.2; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 9.0.1 ] || fail "previous version lost"
 recorded "tried to change the sensor from 9.0.2 to 9.0.3; it did not start, so 9.0.2 was put back"
@@ -274,9 +313,10 @@ ok "uninstall leaves nothing behind"
 sh "$top/release/install.sh" -version v0.8.1 >"$w/out" 2>&1 || fail "install v0.8.1"
 answers 0.8.1; cp "$managed" "$w/managed.081"
 if grep -q CLAUDE_CODE_SHELL_PREFIX "$managed"; then fail "0.8.1 has the pins already"; fi
+if grep -qF "Project chat" "$w/out"; then fail "offered project chat for a version that cannot check it"; fi
 unset CLAUDECODE # inside Claude Code, setup does not trust the environment
 BASH_ENV=$w/mine.sh; export BASH_ENV
-typed y -from "$w/9.0.1" || fail "upgrade from 0.8.1"
+typed yy -from "$w/9.0.1" || fail "upgrade from 0.8.1"
 unset BASH_ENV
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"
@@ -284,9 +324,14 @@ grep -qF '"CLAUDE_CODE_SHELL_PREFIX": ""' "$managed" || fail "no pins"
 recorded "kept your BASH_ENV=$w/mine.sh"
 inst -from "$w/9.0.1" || fail "again"
 printed "Nothing was changed."
+allowed dynamic:hearthbot || fail "a yes on the first upgrade was not kept"
 inst -rollback || fail "rollback to 0.8.1"
+printed "0.8.1 cannot tell the server added when Claude"
+recorded "can no longer send you messages: 0.8.1"
 answers 0.8.1; cmp -s "$managed" "$w/managed.081" || fail "0.8.1's Claude Code settings did not come back"
 inst -rollback || fail "forward to 9.0.1"
+printed "allowed again, as your settings say" "may send you messages again"
+recorded "may send you messages again (dynamic:hearthbot)"
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the pins did not come back"
 sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
 ok "from 0.8.1, back to it with its own settings, and forward"
