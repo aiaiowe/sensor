@@ -9,4 +9,5 @@ description = "fake credentials used as test fixtures"
 regexes = [
   '''AKIAABCDEFGHIJKLMNOP''',
   '''0123456789abcdef0123456789abcdef''',
+  '''^deploy:Hunter2$''',
 ]
