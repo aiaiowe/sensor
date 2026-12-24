@@ -269,4 +269,25 @@ for f in "$bin" /usr/local/bin/aiaiowe-policy-helper /usr/local/libexec/aiaiowe 
   [ ! -e "$f" ] || fail "uninstall left $f"
 done
 ok "uninstall leaves nothing behind"
+
+# From the last release that did not fix the shell variables, and back again.
+sh "$top/release/install.sh" -version v0.8.1 >"$w/out" 2>&1 || fail "install v0.8.1"
+answers 0.8.1; cp "$managed" "$w/managed.081"
+if grep -q CLAUDE_CODE_SHELL_PREFIX "$managed"; then fail "0.8.1 has the pins already"; fi
+unset CLAUDECODE # inside Claude Code, setup does not trust the environment
+BASH_ENV=$w/mine.sh; export BASH_ENV
+typed y -from "$w/9.0.1" || fail "upgrade from 0.8.1"
+unset BASH_ENV
+printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
+answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"
+grep -qF '"CLAUDE_CODE_SHELL_PREFIX": ""' "$managed" || fail "no pins"
+recorded "kept your BASH_ENV=$w/mine.sh"
+inst -from "$w/9.0.1" || fail "again"
+printed "Nothing was changed."
+inst -rollback || fail "rollback to 0.8.1"
+answers 0.8.1; cmp -s "$managed" "$w/managed.081" || fail "0.8.1's Claude Code settings did not come back"
+inst -rollback || fail "forward to 9.0.1"
+answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the pins did not come back"
+sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
+ok "from 0.8.1, back to it with its own settings, and forward"
 echo "all passed"

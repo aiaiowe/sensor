@@ -9,6 +9,8 @@
 //	                                      test command and list recent blocks
 //	aiaiowe-sensor hosts [list | trust HOST... | forget HOST... | forget -all]
 //	                                      hosts you have approved
+//	aiaiowe-sensor project [list | check [DIR] | trust [DIR] | forget [DIR]]
+//	                                      project settings you have accepted
 //	aiaiowe-sensor init -dir DIR          create config, keys and token
 //	aiaiowe-sensor serve -config FILE     run the hook endpoint
 //	aiaiowe-sensor managed-settings -config FILE
@@ -51,6 +53,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/intel"
+	"github.com/aiaiowe/sensor/internal/knownprojects"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
@@ -88,6 +91,8 @@ func main() {
 		err = cmdCheck(os.Args[2:])
 	case "hook-eval":
 		err = cmdHookEval(os.Args[2:])
+	case "project":
+		err = cmdProject(os.Args[2:])
 	case "hosts":
 		err = cmdHosts(os.Args[2:])
 	case "contact":
@@ -126,7 +131,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hosts|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hosts|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -205,7 +210,7 @@ func managedSettingsJSON(cfgPath, sensorPath, helper string) ([]byte, error) {
 		return nil, err
 	}
 	return policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Helper: helper})
+		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Pinned: c.PinnedEnv, Helper: helper})
 }
 
 func cmdVerify(args []string) error {
@@ -323,9 +328,15 @@ func cmdServe(args []string) error {
 		log.Warn("approved hosts unreadable; asking about every unlisted host", "err", err)
 	}
 	eng.Known = known
+	eng.Projects, err = knownprojects.Open(c.KnownProjects)
+	if err != nil {
+		log.Warn("accepted project settings unreadable; asking again", "err", err)
+	}
+	home, _ := os.UserHomeDir()
+	eng.ProjectScan = *projectScan(c, home)
 	if runtime.GOOS == "darwin" {
-		home, _ := os.UserHomeDir()
 		eng.SkipScript = macGuarded(home)
+		eng.ProjectScan.Skip = eng.SkipScript
 	}
 	x, err := features.NewExtractor(c.TenantID, c.SensorID, semver(version), key)
 	if err != nil {

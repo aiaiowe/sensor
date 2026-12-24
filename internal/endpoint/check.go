@@ -424,6 +424,10 @@ func (c *Checker) checkBaseURLs() []Finding {
 	return fs
 }
 
+// Approved reports whether host may receive Claude's API traffic: one of
+// Anthropic's, or a gateway named in the config.
+func (c *Checker) Approved(host string) bool { return c.approved(canon(host)) }
+
 func (c *Checker) approved(host string) bool {
 	if _, ok := c.M.Host(host); ok {
 		return true

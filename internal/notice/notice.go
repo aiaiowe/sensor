@@ -182,6 +182,11 @@ func Remembered(hosts []string, s Style) string {
 	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(hosts[0], 253)
 }
 
+// RememberedProject confirms that a project's settings were accepted.
+func RememberedProject(dir string, s Style) string {
+	return s.Good("REMEMBERED") + " AIAIOWE will not ask about the settings of " + Exact(rules.KindFile, dir) + " again unless they change. See or undo: aiaiowe-sensor project"
+}
+
 // shown are the hits that led to the decision.
 func shown(res rules.Result) []rules.Hit {
 	var out []rules.Hit

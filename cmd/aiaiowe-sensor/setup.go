@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/config"
+	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/server"
 )
 
@@ -74,6 +75,9 @@ func cmdSetup(args []string) error {
 	// In the environment, not a flag: -rollback runs an older setup, which
 	// would refuse a flag it does not know.
 	if err := setFeed(cfg, os.Getenv(feedEnv)); err != nil {
+		return err
+	}
+	if err := setPins(cfg, filepath.Join(home, ".claude", "settings.json")); err != nil {
 		return err
 	}
 	if err := cmdUserSettings([]string{"-config", cfg}); err != nil {
@@ -157,6 +161,15 @@ func setupDiffs(goos, home, bin, cfg, code, url, feed string) []string {
 		out = append(out, "send usage figures to "+url+", never your prompts or code")
 	}
 	settings := filepath.Join(home, ".claude", "settings.json")
+	if c.PinnedEnv == nil {
+		l := "stop projects from putting a program of their own under every command"
+		for _, k := range policy.PinnedVars {
+			if v := ownPins(settings, os.Getenv)[k]; v != "" {
+				l += "; your own " + k + "=" + v + " stays"
+			}
+		}
+		out = append(out, l)
+	}
 	if token, err := loadToken(c.TokenEnv, filepath.Join(filepath.Dir(cfg), "token")); err != nil || token != userSetting(settings, c.TokenEnv) {
 		out = append(out, "the sensor's token is missing or different in "+shellPath(settings))
 	}

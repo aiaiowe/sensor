@@ -14,7 +14,7 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 | Rewrite a protected branch | `aiw.bash.force_push_protected` | deny | `git push --force origin main`, `git push origin :main`, `git push --mirror` |
 | Read credential files | `aiw.secret.path_access` | deny | SSH, cloud, registry and browser stores, `.env`, `curl -d @.env`, `/etc/shadow`. Reading `~/.ssh/config` or a public key is fine; sending either out is not |
 | Put a secret in a command | `aiw.secret.in_tool_input` | deny | AWS, GitHub, GitLab, npm, PyPI, Slack, Stripe and model API key formats |
-| Switch the sensor off | `aiw.guard.tamper` | deny | `pkill aiaiowe-sensor`, writing `~/.aiaiowe` or managed settings, `aiaiowe-sensor hosts trust`, [`ask`, `answer` and `contact`](ask-a-contact.md), calling the hook endpoint |
+| Switch the sensor off | `aiw.guard.tamper` | deny | `pkill aiaiowe-sensor`, writing `~/.aiaiowe` or managed settings, `aiaiowe-sensor hosts trust` and `project trust`, [`ask`, `answer` and `contact`](ask-a-contact.md), calling the hook endpoint |
 | Unapproved MCP server | `aiw.mcp.unapproved_server` | deny | |
 | Download a file and run it in one step | `aiw.bash.download_exec` | ask | `curl -o i.sh ... && sh i.sh` |
 | Delete data with no undo | `aiw.bash.data_loss` | ask | `terraform destroy`, `DROP TABLE`, `kubectl delete ns`, `docker compose down -v`, `rm -rf .git` |
@@ -24,8 +24,8 @@ Two answers matter. **deny**: the call never starts. **ask**: a person decides. 
 | Run again later | `aiw.host.persistence` | ask | shell start-up files, cron, launchd, systemd, git hooks, `core.hooksPath`, changes to `~/.ssh/config` (it can name commands to run) |
 | Gain admin rights | `aiw.host.privilege` | ask | sudoers, setuid, `docker run --privileged`, mounting `/` or the Docker socket |
 | Turn off a defence | `aiw.host.defence_off` | ask | `csrutil disable`, `setenforce 0`, `ufw disable`, `history -c` |
-| Change the agent's own limits | `aiw.guard.agent_settings` | ask | `.claude/settings.json`, `.mcp.json`, `--dangerously-skip-permissions` |
-| Move Claude's API traffic | `aiw.endpoint.redirect_attempt` | ask | `ANTHROPIC_BASE_URL`, `/etc/hosts` |
+| Change the agent's own limits | `aiw.guard.agent_settings` | ask | `.claude/settings.json`, `.mcp.json`, `--dangerously-skip-permissions`. Also once per project whose [own settings](project-settings.md) choose what runs |
+| Move Claude's API traffic | `aiw.endpoint.redirect_attempt` | ask | `ANTHROPIC_BASE_URL`, `/etc/hosts`, a proxy in a [project's settings](project-settings.md) |
 
 The same path rules apply to the `Write` and `Edit` tools, and the command rules to `PowerShell` and `Monitor` as well as `Bash`.
 

@@ -30,6 +30,7 @@ import (
 const token = "0123456789abcdef0123456789abcdef"
 
 type rig struct {
+	cwd      string // sent by say, if set
 	srv      *Server
 	ts       *httptest.Server
 	dir      string

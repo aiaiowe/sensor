@@ -1206,10 +1206,11 @@ func (j *judge) guard() {
 	case "aiaiowe-uninstall", "uninstall.sh":
 		hit = true
 	case "aiaiowe-sensor":
-		// Only a person approves a host. hosts and hosts list just read.
+		// Only a person approves a host, or a project's settings. list and
+		// check just read.
 		// Only a person asks a contact for help, and only a person reads what
 		// a contact wrote: it is someone else's text, and could steer an agent.
-		hit = c.Has("hosts") && c.Has("trust", "forget") || c.Has(helpCommands...)
+		hit = c.Has("hosts", "project") && c.Has("trust", "forget") || c.Has(helpCommands...)
 	case "script", "expect", "unbuffer", "tmux", "screen", "socat", "osascript":
 		// These can stand in for the person's terminal.
 		hit = reHelpCommand.MatchString(t)

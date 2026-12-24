@@ -148,6 +148,12 @@ func TestSetupDiffs(t *testing.T) {
 	if err := cmdUserSettings([]string{"-config", cfg, "-settings", settings}); err != nil {
 		t.Fatal(err)
 	}
+	if got := diffs("", "on"); !strings.Contains(got, "stop projects from putting") {
+		t.Errorf("the pins are not announced: %q", got)
+	}
+	if err := setPins(cfg, settings); err != nil {
+		t.Fatal(err)
+	}
 	unit, body, err := renderService("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, dir)
 	if err != nil {
 		t.Fatal(err)

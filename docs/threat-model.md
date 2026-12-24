@@ -156,6 +156,16 @@ Design: [known-hosts.md](known-hosts.md).
 | T81 | AD1 writes a script with one call and runs it with the next, so the command looks harmless (E) | When a command runs a script, makefile target or `package.json` entry, the file is read and judged at that moment, whoever wrote it (`internal/rules/scripts.go`, `TestScriptIsFound`, `TestScriptRules`); local evidence keeps its SHA-256 | Mitigated for plain scripts. **Accepted:** text built at run time, imported modules, package install scripts, and a file swapped between the check and the run ([detection.md](detection.md)) |
 | T82 | A file named by the agent is used against the sensor: a pipe, a dead network drive or a huge or hostile file to stall it, or a secret in it to be repeated (D, I) | Only regular files are opened, with limits on size, count, depth and time (`TestScriptStates`, `TestScriptHostileInputIsFast`); the sensor runs as the same user as the agent, so it can read nothing more; secrets are hidden in messages; no content, name or host from a script reaches the uploaded data (`TestNoContentLeaks`) | Mitigated. A file over a limit is judged in part and marked so in local evidence |
 
+### Settings that a project brings along
+
+Design: [project-settings.md](project-settings.md).
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T83 | A cloned project's `.claude/settings.json` puts its own program under an approved command (E) | Managed settings fix `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL` and `BASH_ENV`. For `PATH`, `SHELL` and others the sensor reads the project's settings before each shell command and web fetch, and asks until a person accepts exactly those values (`TestProjectEnv`, `TestProjectAskedOnce`, `TestPinnedVars`) | Mitigated for commands. **Accepted:** `apiKeyHelper` and shell start-up files can run before the first hook, and folders that macOS guards are not read |
+| T84 | A cloned project sends the conversation to another server (I) | The same reading. A prompt is held back when a base URL names a server that is not Anthropic's, local or an approved gateway, or when a proxy comes with weakened certificate checks (`TestProjectPromptHeld`) | Mitigated once the sensor sees the prompt. **Accepted:** requests that Claude Code makes at start-up, before any prompt, go to that server |
+| T85 | The check locks a person out, or is worn down by questions (D) | It asks at most, never denies, whatever the rule is set to; a broken file or a damaged list asks once and says why (`TestProjectUnreadable`, `TestDamaged`); `project trust` works without a dialog and is denied to the agent (`TestAgentCannotTrustProject`); one Yes lasts until those values change | Mitigated |
+
 ### Ask a contact
 
 Design: [ask-a-contact.md](ask-a-contact.md). A person sends one report about one blocked call to someone they chose, as a sealed file. No server of ours is involved.

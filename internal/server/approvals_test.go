@@ -39,6 +39,9 @@ func (r *rig) say(t *testing.T, path, event, entry, session, id, cmd string) str
 	if event != "PermissionRequest" {
 		m["tool_use_id"] = id
 	}
+	if r.cwd != "" {
+		m["cwd"] = r.cwd
+	}
 	b, _ := json.Marshal(m)
 	req, _ := http.NewRequest("POST", r.ts.URL+path, bytes.NewReader(b))
 	req.Header.Set("Authorization", "Bearer "+token)

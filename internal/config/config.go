@@ -67,6 +67,14 @@ type Config struct {
 	Policy Policy `json:"policy"`
 	// KnownHosts remembers hosts a person approved (docs/known-hosts.md).
 	KnownHosts KnownHosts `json:"known_hosts"`
+	// KnownProjects is the file with the project settings a person accepted
+	// (docs/project-settings.md). Default "known_projects.json" beside this
+	// config. To turn the check off, see rules.project_settings_off.
+	KnownProjects string `json:"known_projects,omitempty"`
+	// PinnedEnv are the values that the managed settings give to
+	// policy.PinnedVars, so that a project cannot. Empty or absent means the
+	// variable is unset in Claude Code. setup fills it in once.
+	PinnedEnv map[string]string `json:"pinned_env,omitempty"`
 }
 
 // KnownHosts configures the approved-host memory. On by default.
@@ -163,8 +171,11 @@ func (c *Config) resolvePaths(dir string) {
 	if c.KnownHosts.File == "" {
 		c.KnownHosts.File = "known_hosts.json"
 	}
+	if c.KnownProjects == "" {
+		c.KnownProjects = "known_projects.json"
+	}
 	for _, p := range []*string{&c.HMACKeyFile, &c.EvidenceLog, &c.HeartbeatFile, &c.EgressSpool,
-		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir, &c.KnownHosts.File} {
+		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir, &c.KnownHosts.File, &c.KnownProjects} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(abs, *p)
 		}

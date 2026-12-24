@@ -27,6 +27,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/knownhosts"
+	"github.com/aiaiowe/sensor/internal/knownprojects"
 	"github.com/aiaiowe/sensor/internal/mcpcfg"
 	"github.com/aiaiowe/sensor/internal/orgpolicy"
 )
@@ -195,6 +196,9 @@ type Config struct {
 	// ScriptsOff stops the sensor reading the script files that a command
 	// runs. An organisation policy turns it on again.
 	ScriptsOff bool `json:"scripts_off,omitempty"`
+	// ProjectSettingsOff stops the sensor reading a project's own Claude Code
+	// settings. An organisation policy turns it on again.
+	ProjectSettingsOff bool `json:"project_settings_off,omitempty"`
 }
 
 // Hit is one rule match.
@@ -212,6 +216,8 @@ type Hit struct {
 	// Found is what set the rule off, most telling first. Shown to the
 	// person and the agent; never written to evidence or sent anywhere.
 	Found []Trigger `json:"-"`
+	// project: about the project's settings, not about this call.
+	project bool
 }
 
 // Next is what the person should do about this hit.
@@ -234,6 +240,13 @@ type Result struct {
 	// Unverified: the command turns off TLS or SSH identity checks, so
 	// earlier approvals were not used.
 	Unverified bool
+	// Projects are settings of the project that nobody has accepted yet.
+	Projects []ProjectSettings
+	// RememberProjects: a Yes accepts Projects and nothing else.
+	RememberProjects bool
+	// Hold: the project would send this prompt to a server that nobody has
+	// approved.
+	Hold bool
 	// Remember: a Yes to this ask answers exactly one question, whether
 	// NewHosts may be contacted, so it can be kept.
 	Remember bool
@@ -267,6 +280,12 @@ type Engine struct {
 	// SkipScript names files that must not be opened, or is nil. Set before
 	// use.
 	SkipScript func(path string) bool
+	// Projects holds the project settings a person has accepted. nil leaves
+	// project settings alone: hook-eval keeps no state, so a question there
+	// could never be settled. Set before use, like ProjectScan.
+	Projects    *knownprojects.Store
+	ProjectScan ProjectScan
+	sessions    sessions
 }
 
 // engineState is everything a policy change swaps at once.
@@ -419,8 +438,12 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		if e.spoof.Load() {
 			e.hit(st, &r, EndpointSpoofActive)
 		}
+		e.checkProject(st, in, &r)
 	case hook.EventPreToolUse:
 		e.evalTool(st, in, &r)
+		if in == raw { // Cowork runs commands in a machine of its own
+			e.checkProject(st, in, &r)
+		}
 		if in != raw {
 			readable := in.Readable()
 			if !readable {
@@ -449,6 +472,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	// Nothing shows yet that a person, and not a program, answers Cowork's
 	// questions, so a Yes there counts once.
 	r.Remember = in == raw && e.canRemember(&r)
+	r.RememberProjects = e.rememberProjects(&r, in.HookEventName == hook.EventPreToolUse)
 	return r
 }
 

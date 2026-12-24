@@ -15,7 +15,9 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/knownhosts"
+	"github.com/aiaiowe/sensor/internal/knownprojects"
 	"github.com/aiaiowe/sensor/internal/notice"
+	"github.com/aiaiowe/sensor/internal/rules"
 )
 
 const (
@@ -27,20 +29,24 @@ const (
 
 // approval is the evidence of one remembered Yes.
 type approval struct {
-	Hosts      []string `json:"hosts"`
-	SessionID  string   `json:"session_id"`
-	ToolUseID  string   `json:"tool_use_id"`
-	AgentID    string   `json:"agent_id,omitempty"`
-	Mode       string   `json:"permission_mode,omitempty"`
-	Entrypoint string   `json:"entrypoint"`
+	Hosts []string `json:"hosts,omitempty"`
+	// Projects are the settings accepted (kind "project_approval").
+	Projects   []rules.ProjectSettings `json:"projects,omitempty"`
+	SessionID  string                  `json:"session_id"`
+	ToolUseID  string                  `json:"tool_use_id"`
+	AgentID    string                  `json:"agent_id,omitempty"`
+	Mode       string                  `json:"permission_mode,omitempty"`
+	Entrypoint string                  `json:"entrypoint"`
 }
 
-// ask is one open first-contact question.
+// ask is one open question whose Yes is worth keeping: about hosts, or about
+// a project's settings.
 type ask struct {
 	id      string // tool_use_id
 	session string
 	call    [32]byte
 	hosts   []string
+	proj    []rules.ProjectSettings
 	at      time.Time
 	shown   bool // Claude Code put a permission dialog up for it
 }
@@ -64,7 +70,7 @@ func callID(in *hook.Input) [32]byte {
 	return sha256.Sum256(b.Bytes())
 }
 
-func (a *asks) add(in *hook.Input, hosts []string, now time.Time) {
+func (a *asks) add(in *hook.Input, hosts []string, proj []rules.ProjectSettings, now time.Time) {
 	if in.ToolUseID == "" || in.SessionID == "" {
 		return
 	}
@@ -76,7 +82,7 @@ func (a *asks) add(in *hook.Input, hosts []string, now time.Time) {
 	if len(a.open) >= maxAsks {
 		a.open = a.open[1:]
 	}
-	a.open = append(a.open, &ask{id: in.ToolUseID, session: in.SessionID, call: callID(in), hosts: slices.Clone(hosts), at: now})
+	a.open = append(a.open, &ask{id: in.ToolUseID, session: in.SessionID, call: callID(in), hosts: slices.Clone(hosts), proj: proj, at: now})
 }
 
 // seen records that a dialog appeared for this call.
@@ -94,9 +100,9 @@ func (a *asks) seen(in *hook.Input) {
 	}
 }
 
-// ran closes the question for a call that ran, and returns the hosts it
-// approved: none unless a dialog had appeared for the same call.
-func (a *asks) ran(in *hook.Input, now time.Time) []string {
+// ran closes the question for a call that ran, and returns it if the answer
+// was a person's: nil unless a dialog had appeared for the same call.
+func (a *asks) ran(in *hook.Input, now time.Time) *ask {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	i := slices.IndexFunc(a.open, func(q *ask) bool { return q.id == in.ToolUseID && q.session == in.SessionID })
@@ -108,7 +114,7 @@ func (a *asks) ran(in *hook.Input, now time.Time) []string {
 	if !q.shown || q.call != callID(in) || now.Sub(q.at) > askTTL {
 		return nil
 	}
-	return q.hosts
+	return q
 }
 
 // personAt reports whether Claude Code was started somewhere a person
@@ -143,34 +149,60 @@ func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 		var out any = struct{}{}
 		if in.HookEventName == hook.EventPermissionRequest {
 			s.asks.seen(&in)
-		} else if hosts := s.approve(&in, r.Header.Get(notice.Header)); len(hosts) > 0 {
-			out = hook.NoticeOutput{SystemMessage: notice.Remembered(hosts, notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))})}
+		} else {
+			style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
+			hosts, dirs := s.approve(&in, r.Header.Get(notice.Header))
+			if len(hosts) > 0 {
+				out = hook.NoticeOutput{SystemMessage: notice.Remembered(hosts, style)}
+			} else if len(dirs) > 0 {
+				out = hook.NoticeOutput{SystemMessage: notice.RememberedProject(dirs[0], style)}
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(out)
 	}
 }
 
-// approve keeps the hosts a person has just said Yes to. The evidence
-// record comes first: an approval that cannot be logged is not kept.
-func (s *Server) approve(in *hook.Input, term string) []string {
+// approve keeps the hosts or project settings that a person has just said Yes
+// to. The evidence record comes first: an approval that cannot be logged is
+// not kept.
+func (s *Server) approve(in *hook.Input, term string) (hosts, dirs []string) {
 	now := s.Now()
-	hosts := s.asks.ran(in, now)
+	q := s.asks.ran(in, now)
 	entry, person := personAt(term)
-	if len(hosts) == 0 || s.Known == nil || !person {
-		return nil
+	if q == nil || !person || len(q.hosts) > 0 && s.Known == nil || len(q.proj) > 0 && s.Engine.Projects == nil {
+		return nil, nil
 	}
-	if _, err := s.Evidence.Append(evidenceBody{Kind: "host_approval", Decision: "none", Actor: s.actor, Approval: &approval{
-		Hosts: hosts, SessionID: in.SessionID, ToolUseID: in.ToolUseID, AgentID: in.AgentID, Mode: in.PermissionMode, Entrypoint: notice.Printable(entry, 40),
+	kind := "host_approval"
+	if len(q.proj) > 0 {
+		kind = "project_approval"
+	}
+	if _, err := s.Evidence.Append(evidenceBody{Kind: kind, Decision: "none", Actor: s.actor, Approval: &approval{
+		Hosts: q.hosts, Projects: q.proj, SessionID: in.SessionID, ToolUseID: in.ToolUseID, AgentID: in.AgentID, Mode: in.PermissionMode, Entrypoint: notice.Printable(entry, 40),
 	}}, now); err != nil {
 		s.evidenceErrs.Add(1)
-		s.Log.Error("evidence append failed; host not remembered", "err", err)
-		return nil
+		s.Log.Error("evidence append failed; approval not remembered", "err", err)
+		return nil, nil
 	}
-	added, err := s.Known.Add(knownhosts.SourcePrompt, hosts...)
+	if len(q.proj) > 0 {
+		var es []knownprojects.Entry
+		for _, p := range q.proj {
+			es = append(es, p.Entry())
+		}
+		added, err := s.Engine.Projects.Add(knownprojects.SourcePrompt, es...)
+		if err != nil {
+			s.Log.Error("accepted project settings not saved", "err", err)
+			return nil, nil
+		}
+		for _, e := range added {
+			dirs = append(dirs, e.Dir)
+		}
+		return nil, dirs
+	}
+	added, err := s.Known.Add(knownhosts.SourcePrompt, q.hosts...)
 	if err != nil {
 		s.Log.Error("approved host not saved", "err", err)
-		return nil
+		return nil, nil
 	}
-	return added
+	return added, nil
 }

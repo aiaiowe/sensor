@@ -115,7 +115,7 @@ func policyHelperOutput(cfgPath, sensorPath string, now time.Time) ([]byte, erro
 		c = config.Default()
 	}
 	o := policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore}
+		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Pinned: c.PinnedEnv}
 	if warn == nil {
 		if v, err := loadVerifiedPolicy(c, now); err != nil {
 			warn = fmt.Errorf("no verified organisation policy (%w); hooks only", err)

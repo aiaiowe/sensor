@@ -124,3 +124,27 @@ func TestTerminalHintHeader(t *testing.T) {
 		t.Errorf("terminal header not wired in every hook:\n%s", b)
 	}
 }
+
+// A project must not choose the shell of every command, whatever else is on.
+func TestPinnedVars(t *testing.T) {
+	for _, o := range []Options{
+		{},
+		{Usage: true, SensorPath: DefaultSensorPath, CertStore: "bundled"},
+		{Pinned: map[string]string{"BASH_ENV": "/home/u/.env.sh", "PATH": "/x"}},
+	} {
+		o.Listen, o.TokenEnv = "127.0.0.1:47811", "T"
+		doc, err := ManagedSettingsDoc(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := doc["env"].(map[string]string)
+		for _, k := range PinnedVars {
+			if v, ok := env[k]; !ok || v != o.Pinned[k] {
+				t.Errorf("%s = %q, %v", k, v, ok)
+			}
+		}
+		if _, ok := env["PATH"]; ok {
+			t.Error("PATH is the person's own")
+		}
+	}
+}

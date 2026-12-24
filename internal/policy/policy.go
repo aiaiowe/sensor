@@ -21,6 +21,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -47,6 +48,13 @@ const (
 // RunHeader carries the launcher's run ID on every hook call.
 const RunHeader = "X-Aiaiowe-Run"
 
+// PinnedVars choose a program that runs with, or instead of, every Bash
+// command. A project's settings could set them, and managed settings win over
+// a project's, so they are always given a value here. PATH, SHELL and the
+// server addresses are not pinned: many people and companies set those. The
+// sensor asks about them instead (docs/project-settings.md).
+var PinnedVars = []string{"CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_SHELL", "BASH_ENV"}
+
 // Options for generation.
 type Options struct {
 	Listen         string // host:port, loopback
@@ -67,6 +75,9 @@ type Options struct {
 	// that serves as otelHeadersHelper.
 	Usage      bool
 	SensorPath string
+	// Pinned are the values for PinnedVars. A missing one is pinned empty,
+	// which Claude Code and bash treat as unset.
+	Pinned map[string]string
 	// Org holds keys compiled from the organisation policy (OrgSettings).
 	// They are added to the document; a key that would replace one this
 	// package sets is refused.
@@ -179,6 +190,11 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 			},
 		},
 	}
+	env := map[string]string{}
+	for _, k := range PinnedVars {
+		env[k] = o.Pinned[k]
+	}
+	doc["env"] = env
 	if o.Usage {
 		if o.SensorPath == "" {
 			o.SensorPath = DefaultSensorPath
@@ -189,18 +205,13 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 		if !reEnvName.MatchString(o.TokenEnv) {
 			return nil, fmt.Errorf("policy: token env name %q must match %s", o.TokenEnv, reEnvName)
 		}
-		doc["env"] = telemetryEnv(base)
+		maps.Copy(env, telemetryEnv(base))
 		// The helper prints the bearer token from $TokenEnv, so the
 		// token never sits in this world-readable file.
 		doc["otelHeadersHelper"] = o.SensorPath + " otel-headers -env " + o.TokenEnv
 	}
 	if o.CertStore != "" {
-		env, _ := doc["env"].(map[string]string)
-		if env == nil {
-			env = map[string]string{}
-		}
 		env["CLAUDE_CODE_CERT_STORE"] = o.CertStore
-		doc["env"] = env
 	}
 	for k, v := range o.Org {
 		if _, taken := doc[k]; taken {

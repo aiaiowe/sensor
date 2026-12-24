@@ -75,7 +75,11 @@ type evidenceBody struct {
 	KnownHosts []string `json:"known_hosts,omitempty"`
 	// Scripts are the files the command ran, by path and hash.
 	Scripts []rules.Script `json:"scripts,omitempty"`
-	// Approval is a person's Yes to new hosts (kind "host_approval").
+	// Projects are project settings that the person has not accepted, by
+	// name and hash.
+	Projects []rules.ProjectSettings `json:"project_settings,omitempty"`
+	// Approval is a person's Yes to new hosts (kind "host_approval") or to a
+	// project's settings (kind "project_approval").
 	Approval  *approval `json:"approval,omitempty"`
 	LatencyUS int64     `json:"latency_us"`
 	Actor     string    `json:"actor,omitempty"`
@@ -183,7 +187,7 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 				http.Error(w, "unauthorized: Claude Code sent no sensor token. Run `aiaiowe-sensor user-settings -config ~/.aiaiowe/sensor.json`, then restart Claude Code", http.StatusUnauthorized)
 				return
 			}
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			http.Error(w, "unauthorized: Claude Code sent a token that is not this sensor's. Run `aiaiowe-sensor user-settings -config ~/.aiaiowe/sensor.json`, then restart Claude Code", http.StatusUnauthorized)
 			return
 		}
 		next(w, r)
@@ -212,7 +216,9 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
 				if res.Remember {
-					s.asks.add(&in, res.NewHosts, s.Now())
+					s.asks.add(&in, res.NewHosts, nil, s.Now())
+				} else if res.RememberProjects {
+					s.asks.add(&in, nil, res.Projects, s.Now())
 				}
 				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
@@ -225,8 +231,10 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			}
 		case hook.EventUserPromptSubmit:
 			// The spoof alarm blocks prompts whatever the prompt-blocking
-			// opt-in says: the admin opted in with endpoint.on_spoof.
-			if s.PromptBlocking && len(res.Hits) > 0 || res.Denies(rules.EndpointSpoofActive) {
+			// opt-in says: the admin opted in with endpoint.on_spoof. So does
+			// a project that would send the prompt to a server nobody has
+			// approved: once it has left, no later question brings it back.
+			if s.PromptBlocking && len(res.Hits) > 0 || res.Denies(rules.EndpointSpoofActive) || res.Hold {
 				decision = "block"
 				out = hook.BlockOutput{Decision: "block", Reason: notice.Person(&in, res, decision, style)}
 			} else if len(res.Hits) > 0 {
@@ -262,7 +270,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, LatencyUS: latency.Microseconds(), Actor: s.actor,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {

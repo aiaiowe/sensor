@@ -273,6 +273,11 @@ elif [ -f "$cfg" ]; then
   elif [ "$new" = "$current" ]; then managed_change=no; managed_plan='no change'
   elif [ -n "$current" ]; then managed_plan='updated; the old file is kept beside it'; fi
 fi
+# Claude Code settings from before the sensor fixed some shell variables.
+new_pins=0
+if [ "$managed_change" != no ] && [ "$rollback" -eq 0 ] && [ -n "$current" ]; then
+  case "$current" in *CLAUDE_CODE_SHELL_PREFIX*) ;; *) new_pins=1 ;; esac
+fi
 managed_new=no
 if [ "$state" = none ] && [ "$no_managed" -eq 0 ]; then managed_new=yes; fi
 
@@ -376,6 +381,9 @@ EOF
      - ignores hooks and a status line from your own settings, projects and
        plugins, so that nothing can stand in for the checks. /goal needs such
        hooks, so it stops working too
+     - takes CLAUDE_CODE_SHELL_PREFIX, CLAUDE_CODE_SHELL and BASH_ENV from this
+       file, so that a project cannot put its own program under every command.
+       A full path you use now is kept, in ~/.aiaiowe/sensor.json
    Claude Code reads this file only from this place, so we cannot move it.
 
 While the sensor restarts, $restart_costs.
@@ -395,8 +403,9 @@ EOF
 # short_first: the list for a machine without the sensor.
 short_first() {
   cat <<EOF
-It checks each command Claude Code wants to run, and the scripts those commands
-run, and stops the dangerous ones.
+It checks each command Claude Code wants to run, the scripts those commands run,
+and the Claude Code settings that a project brings along. It stops the dangerous
+ones and asks you about the doubtful ones.
 
 This will:
   1  put the sensor in /usr/local, owned by root, so an agent cannot change it
@@ -445,6 +454,12 @@ EOF
     *) echo "  -  Claude Code's settings: updated, and the old file is kept:"
        echo "     $(shown "$managed_path")" ;;
   esac; fi
+  if [ "$new_pins" -eq 1 ]; then cat <<EOF
+  -  NEW: a project's own settings can no longer choose the shell for every
+     command, and the sensor asks you once about others that choose what runs
+     or where your conversation goes. A shell setting of your own is kept
+EOF
+  fi
   if [ "$feed" = off ]; then echo "  -  downloads: none, because you chose -no-feed"
   elif [ -n "$was_live" ]; then echo "  -  downloads: as now, the live feed, with the community feed as fallback"
   elif [ -n "$was_feed" ]; then echo "  -  downloads: as now, the list of known-bad hosts"
@@ -670,6 +685,11 @@ start_sensor() {
   set -- setup -sensor-path "$bin"
   if [ -n "$code" ]; then set -- "$@" -code "$code" -url "$url"; fi
   "$bin" "$@" > "$tmp/setup" 2>&1 || { cat "$tmp/setup" >&2; return 1; }
+  sed -n 's/^kept your \(.*\) for Claude Code; .*/\1/p' "$tmp/setup" > "$tmp/pins"
+  while read -r pin; do
+    step kept "your $pin"
+    note "kept your $pin for Claude Code; to change it: pinned_env in $(shown "$cfg"), then run this again"
+  done < "$tmp/pins"
   if [ -n "$code" ]; then
     if grep -q '^already enrolled' "$tmp/setup"; then step dashboard "already connected, so -code was not used"
     else step dashboard "connected to $url"; fi
