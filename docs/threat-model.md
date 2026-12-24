@@ -1,6 +1,8 @@
 # AIAIOWE sensor threat model v0
 
-Status: draft, Phase 0 deliverable. Scope: the local sensor (hook endpoint, rules engine, evidence log, egress extractor, SIEM export) as built in this repository. The API egress proxy, evidence vault encryption, SaaS and threat network get their own sections before their code is written.
+Status: living document. Scope: the local sensor as built in this repository, the threat feed and policies it accepts, and what the hosted service receives. The API egress proxy, the evidence vault and the threat network are not built; each gets its own section before its code is written. We did not keep that rule for the hosted service: it was running, with us as its only customer, before [its section](#hosted-service) was written.
+
+We build in the open, so this document also lists what we got wrong: see [Found and fixed](#7-found-and-fixed). A gap that we have found but not yet closed may be missing here until its fix is out, so that we don't hand out the way in.
 
 Method: assets, trust boundaries and adversaries first, then STRIDE per component. Each threat has a status: **Mitigated** (in code, with a test), **Planned** (named milestone), **Accepted** (documented residual risk), or **Open** (no answer yet). Security-critical claims here must be checked by an outside reviewer before general availability; the same people designed, wrote and reviewed this code.
 
@@ -31,6 +33,8 @@ Method: assets, trust boundaries and adversaries first, then STRIDE per componen
 * **B4** Sensor to AIAIOWE SaaS: internet. Only the egress contract crosses it.
 * **B6** AIAIOWE policy service to sensor: internet, inbound data only. The organisation policy ([policy.md](policy.md)) is trusted for its signatures and the customer's admin approvals, never for where it came from.
 * **B5** AIAIOWE feed server to sensor: internet, inbound data only. The threat-intel feed ([intel.md](intel.md)) is trusted for its signatures, never for where it came from.
+* **B7** Kernel event source to sensor, same machine: Tetragon's root-owned export file on Linux, `eslogger` on macOS.
+* **B8** A customer admin's browser to the hosted dashboard: internet.
 
 ## 3. Adversaries
 
@@ -64,9 +68,11 @@ Out of scope for v0: local admin or root (can replace the binary and managed set
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
 | T7 | AD1 obfuscates a shell command (variables, base64, `eval`, a script file) to dodge the rules (T, E) | A small shell reader (`internal/shell`) removes quotes and follows simple variables, substitutions, here-documents, `sh -c` and pipes before the rules judge the command; decoding text and running it is refused outright; a line that cannot be read to its end is judged as far as it can be and always asks (`TestUnreadLineAsks`). Script files that a command runs are read as it runs them (T81). Still a tripwire, not a sandbox: compiled programs and values known only at run time are not seen ([detection.md](detection.md)). Pair with Claude Code's sandbox and managed permission deny rules for containment. **Linux:** the kernel layer refuses credential opens, kernel-code loading and port squatting whatever the spelling, and reports connects and settings writes ([ebpf.md](ebpf.md)) | **Partly mitigated on Linux**: refused for the actions the kernel policies cover, and **detected** for shells and connections no hook call accounts for (`aiw.kernel.unaccounted_*`). **Accepted** elsewhere, stated in README. Phase 2: a default-deny egress mode |
-| T8 | Indirect prompt injection arrives in tool output (web page, MCP result) (T) | Not inspected in v0: `PostToolUse` is not hooked yet | **Planned** (Phase 1, after customer-zero data) |
-| T9 | AD7: an approved MCP server turns hostile | Only the server name is checked | **Accepted** for v0; Phase 3 threat network shares indicators |
+| T8 | Indirect prompt injection arrives in tool output (web page, MCP result) (T) | Not inspected. The sensor is told that a shell or web call ran, so that it can remember an approved host, but it does not look at what came back | **Planned** (Phase 1, after customer-zero data) |
+| T9 | AD7: an approved MCP server turns hostile | Without an organisation policy only the server's name is checked; a policy checks its URL or command (T64). What an approved server does is not seen | **Accepted** for v0; Phase 3 threat network shares indicators |
 | T10 | A config typo silently disables a rule (T) | Unknown rule IDs and actions are rejected at load | Mitigated |
+| T86 | A rule stops harmless work, so people switch the sensor off or stop reading its questions (D) | A list of ordinary commands that must draw no response runs in CI beside the attacks (`internal/rules/audit_test.go`); changes to script reading are also measured on public scripts ([detection.md](detection.md)); a refusal shows the whole call and what set it off; most rules can be lowered | Partly mitigated. We chose both lists, and real use keeps finding cases that are not on them: see [Found and fixed](#7-found-and-fixed) |
+| T87 | The agent runs in Anthropic's cloud, where this computer's sensor and settings do not apply (E) | `aiaiowe-sensor hook-eval` can judge one call inside such a session with the same rules, and denies a call it cannot read (`TestHookEvalFailsClosed`, `TestHookEvalDenyMissingCommand`). It has to be set up there; installing the sensor on a computer does not do it | **Open.** Without that, cloud sessions are not checked. With it, the check runs from files that the session itself can write, so an agent that sets out to disable it can overwrite them. It helps against an agent that follows a bad instruction, not against one that attacks the check |
 
 ### Failure policy
 
@@ -106,7 +112,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T44 | Claude Code telemetry carries content (prompts, tool input, error text, email) into the sensor (I) | Managed settings force every `OTEL_LOG_*` content option off; the OTLP decoder reads named numeric fields only; rollups pass the same `Validate()` as hooks; canary test through the real receiver | Mitigated (`TestUsageEndToEnd`, `TestFromUsage`) |
 | T45 | A local process forges telemetry to inflate or hide spend (T) | Same token and loopback guard as hooks; the token comes from `otelHeadersHelper`, never the world-readable settings file; cost is labelled an estimate and reconciled with the invoice where the customer has one | Partly mitigated: a process running as the developer can read the token |
 | T46 | A stolen `upload.key` lets an attacker write records into the tenant (S, T) | Key file `0600`; server binds every key to one sensor and tenant and can revoke it; records still pass the egress contract server-side | Partly mitigated |
-| T47 | An enrolment code is intercepted and used to enrol a rogue sensor (S) | Codes are single-use, short-lived and shown only on the tenant's admin page; enrolment is HTTPS only; every enrolled sensor is listed for the admin | Planned (server side) |
+| T47 | An enrolment code is intercepted and used to enrol a rogue sensor (S) | Codes work once, expire after 7 days, are stored only as a hash and are shown once, to the admin or operator who made them; attempts are rate-limited; every enrolled sensor is listed for the admin, who can revoke it | Partly mitigated: whoever uses an intercepted code first enrols, and the admin has to notice the extra sensor |
 | T48 | Per-minute usage reveals working hours and activity of named developers to the SaaS (I) | Developers are `actor_hmac` pseudonyms; per-developer views off by default; names are resolved only in the customer's browser | Partly mitigated; disclosed |
 
 ### SIEM export (B3)
@@ -128,7 +134,18 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T32 | A stolen online feed key signs a malicious feed (S, E) | Feed and timestamp keys are separate; the root delegation names them and expires; a new delegation with a higher serial drops a stolen key. Indicators can only `record`, `ask` or `deny`: a feed can never allow anything | Partly mitigated. Worst case is denial of service by false `deny` indicators; customers can override `aiw.intel.*` to `ask` or `record` |
 | T33 | A false-positive `deny` indicator blocks developers at every customer at once (D) | Analyst review before `deny`; customer overrides; revocation by a new feed within one refresh (15 minutes) | Partly mitigated; process controls live in the intel pipeline |
 | T34 | Matching leaks what a developer is doing (I) | The feed is downloaded whole and matched in memory. No per-lookup request leaves the machine. Indicator IDs stay in local evidence; egress carries only the two published rule IDs | Mitigated |
-| T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required. The installer announces the download first, and `-no-feed` keeps it off | Accepted. A fetch shows a sensor is running, nothing about its use |
+| T35 | The feed server learns who fetches and when (I) | Every sensor fetches the same files on a jittered schedule; TLS required. The installer announces the download first, and `-no-feed` keeps it off. The paid live feed needs a pass that names the account and lasts 25 hours, so there we can tell which account fetched, and when | Accepted. A fetch shows a sensor is running, nothing about what it matched |
+
+### Hosted service
+
+The dashboard at `metrics.aiaiowe.uk` (B4, B8). It is not open to customers; we are its only one. Its source is private, so unlike the rest of this document you can't check these rows yourself: they describe the code and its tests as we read them. What it receives is public in [schema.md](schema.md).
+
+| ID | Threat | Control | Status |
+| :- | :- | :- | :- |
+| T88 | One customer reads another's figures (I) | Every dashboard query runs as that customer's own read-only database user, limited to its own rows by the database, so a mistake in our query does not open the others. Our tests check this in the database and on the page | Mitigated. The operator's own database user sees every customer's rows |
+| T89 | A sensor sends records for another customer, or slips content into a field (S, I) | Each upload is signed with the sensor's key; the server sets customer and sensor from that key, checks every record against the published schema again, and drops a record with an unknown field | Mitigated. A record that a compromised machine makes up about itself is accepted (T46) |
+| T90 | Somebody signs in as a customer's admin (S) | No passwords. A passkey with fingerprint, face or PIN, or an emailed link that works once. The key that signs in can't approve a policy, and the other way round. Forms sent from other sites are refused | Partly mitigated: whoever can read the admin's mail can use a link, and a stolen session works for up to 12 hours and can add a passkey |
+| T91 | The server is broken into, or we are compelled to hand over what it holds (AD5) (I, D) | Prompts, commands, paths and host names are not there to take: records are checked twice against a schema with no field for them (T18). Email addresses are kept only as a keyed hash, codes and links only as hashes | Accepted: usage figures and rule hits (T20), organisation names, policies and passkey names are readable there, we can make a sign-in link for any account, and the service or its data can be destroyed. Sensors keep working without it |
 
 ### Organisation policy (B6)
 
@@ -137,7 +154,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T61 | AIAIOWE, or an attacker holding the online policy key, pushes a policy to a customer (S, T, E) | A policy needs the online key's signature under a root-signed delegation **and** WebAuthn approvals from a threshold of the customer's admin passkeys, pinned in `state.json` or by `admin_pin` at install. Changing the admin set needs the old and the new set. A policy has no `allow` verb and cannot lower floor, intel or policy rules | Mitigated (`TestVerify*`, `TestAdminRotation`). With trust on first use and no `admin_pin`, the service picks the first admin set: set `admin_pin` at install |
 | T62 | Rollback or freeze: an older valid policy is replayed, or new ones withheld (T, D) | Delegation and policy serials never go down; at most 90 days' lifetime; an expired policy in force is kept and reported stale (`aiw.policy.stale`), never dropped to none | Mitigated for replay (`TestManagerRefresh`); freeze is visible, not prevented |
 | T63 | A local user weakens the organisation's rules in `sensor.json` (T, E) | Once a policy is in force local config may only tighten: overrides apply only if stricter, `egress_allow` comes from the policy, local MCP names are ignored | Mitigated (`TestPolicyOverridesAndFloor`). A same-user process deleting the policy directory is the residual (AD2/AD3) |
-| T64 | An MCP server passes a list check by reusing an approved label (S) | Labels are resolved to URL or command in Claude Code's own order; unresolved means unlisted | Mitigated (`TestPolicyMCPByCommand`) |
+| T64 | An MCP server passes a list check by reusing an approved label (S), or because a policy lists some servers and says nothing about the rest (E) | Labels are resolved to URL or command in Claude Code's own order; unresolved means unlisted. Unlisted servers go to the sensor's own rule, which denies, unless the policy sets a `default` | Mitigated (`TestPolicyMCPByCommandNotLabel`, `TestPolicyMCPNoDefaultKeepsLocalRule`). An admin can still choose a weaker default; the sensor reports each change that lets more through (`aiw.policy.changed`) |
 | T65 | A broken or hostile policy stops Claude Code starting on every machine (D) | The helper always exits 0, re-verifies locally, falls back to hooks-only settings and stays under 1 MiB | Mitigated (`TestPolicyHelper*`) |
 | T66 | Policy content leaks the customer's internal tool and package lists (I) | Lists stay on the endpoint and in the tenant's store; egress carries only four rule IDs | Mitigated for egress; the hosted store holds the lists (customer-controlled data) |
 
@@ -152,7 +169,7 @@ Design: [known-hosts.md](known-hosts.md).
 | T72 | An approved name later belongs to someone else, or is impersonated (S) | Exact names only, no wildcards; internationalised names are never kept; unused for 90 days means asked again; a command that turns off TLS or SSH identity checks gets no benefit from an approval | Partly mitigated: a name that changes hands while in weekly use is left to threat intel (`TestUnusedHostLapses`, `TestApprovalNeedsIdentityChecks`) |
 | T73 | Prompt fatigue: people say Yes without reading, and now it lasts (E) | Far fewer questions, each naming the host; one Yes covers at most five hosts and only when nothing else is being asked; every approval is in the evidence log and can be listed and undone | Accepted residual risk. Organisations that do not accept it set the rule to `deny` |
 | T79 | A command names one host and contacts another (T, E) | Hosts are read as curl, git, ssh and Node read them (`internal/rules/hosts.go`): after the last `@`, through proxies and redirecting flags, in one normal form; an ambiguous host is judged under every reading, an unreadable one is asked about and never remembered | Mitigated for the forms in `TestHostIsRead` and `TestAddressForms`. Tools the sensor does not know, and values known only at run time, remain (T7) |
-| T80 | An agent works through a tool that does Bash's job under another name, as Cowork's `mcp__workspace__bash` does, so no command rule reads it (E) | Cowork's shell and web tools are judged as `Bash` and `WebFetch` (`internal/hook/types.go`); any other new tool still fails closed or needs its MCP server approved | Mitigated for the names Anthropic documents (`TestCoworkShellIsJudgedAsBash`). **Open:** a shell offered by an approved MCP server is not read; cloud sessions do not reach this sensor |
+| T80 | An agent works through a tool that does Bash's job under another name, as Cowork's `mcp__workspace__bash` does, so no command rule reads it (E) | Cowork's shell and web tools are judged as `Bash` and `WebFetch` (`internal/hook/types.go`); any other new tool still fails closed or needs its MCP server approved | Mitigated for the names Anthropic documents (`TestCoworkShellIsJudgedAsBash`). **Open:** a shell offered by an approved MCP server is not read. Cloud sessions: T87 |
 | T81 | AD1 writes a script with one call and runs it with the next, so the command looks harmless (E) | When a command runs a script, makefile target or `package.json` entry, the file is read and judged at that moment, whoever wrote it (`internal/rules/scripts.go`, `TestScriptIsFound`, `TestScriptRules`); local evidence keeps its SHA-256 | Mitigated for plain scripts. **Accepted:** text built at run time, imported modules, package install scripts, and a file swapped between the check and the run ([detection.md](detection.md)) |
 | T82 | A file named by the agent is used against the sensor: a pipe, a dead network drive or a huge or hostile file to stall it, or a secret in it to be repeated (D, I) | Only regular files are opened, with limits on size, count, depth and time (`TestScriptStates`, `TestScriptHostileInputIsFast`); the sensor runs as the same user as the agent, so it can read nothing more; passwords and keys of a known form are hidden in the line that a message quotes (`TestScriptPasswordIsHidden`); no content, name or host from a script reaches the uploaded data (`TestNoContentLeaks`) | Partly mitigated. A file over a limit is judged in part and marked so in local evidence. The quoted line, with variables filled in, goes to the agent, and so to its model provider: a secret of an unknown form is shown |
 
@@ -180,7 +197,7 @@ Design: [ask-a-contact.md](ask-a-contact.md). A person sends one report about on
 
 ### Kernel layer (Linux, Tetragon)
 
-Design and policy list: [ebpf.md](ebpf.md). Adds trust boundary **B6**: Tetragon (root daemon and BPF programs) to the sensor, through a root-owned export file.
+Design and policy list: [ebpf.md](ebpf.md). Trust boundary **B7**: Tetragon (root daemon and BPF programs) to the sensor, through a root-owned export file. On macOS the sensor reads Apple's `eslogger` instead: it reports and refuses nothing, and sees no network connections ([macos.md](macos.md)).
 
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
@@ -232,10 +249,35 @@ Design: [endpoints.md](endpoints.md). Boundary: Claude Code to Anthropic's API o
 | 2 | T7 rule evasion by obfuscation | High against a determined agent; lower on Linux with the kernel layer | Medium (sandbox and permissions are the backstop) |
 | 3 | T8 indirect injection not inspected | High | Medium |
 | 4 | T15 plaintext evidence until vault v0 | Medium | High |
-| 5 | T14 tail truncation within the last hour, or on offline sensors | Low | Medium for audit claims |
+| 5 | T87 agents in Anthropic's cloud are not checked by default | High where cloud sessions are used | Medium to high |
+| 6 | T14 tail truncation within the last hour, or on offline sensors | Low | Medium for audit claims |
 
 ## 6. Review gates
 
 1. No external customer before T3, T14 and T15 move to Mitigated.
 2. Outside pen test and cryptography review before the evidence vault is described as tamper-proof.
 3. This document is updated in the same pull request as any change to a control it lists.
+
+## 7. Found and fixed
+
+Faults in released versions, one version that we stopped, and one fault from before the first release, newest first. We found all of them ourselves, in our own tests or because we use the sensor on our own work. We know of no use of any of them by an attacker. "Fixed" means the cases we know of: the sensor is a tripwire, not a sandbox (T7).
+
+| Fixed in | What was wrong | Kind | Row |
+| :- | :- | :- | :- |
+| v0.9.1 | A script was not read when a command ran it, so an agent could write a harmful script in one call and run it in the next. We had listed this as a known limit since v0.4.0 | Gap | T81 |
+| v0.9.1 | A cloned project's own Claude Code settings could put a program of its choice under an approved command, or send the conversation to another server. We found it while testing the sensor together with an external sandbox | Gap | T83, T84 |
+| v0.9.1 | A `<<` in shell arithmetic, as in `(( x = 1 << 2 ))`, was taken for the start of a here-document, so the lines after it were not checked, in a command as well as in a script | Gap | T7 |
+| Never released | v0.9.0 refused harmless scripts, among them loading nvm 0.42.0 and `config.guess`, which comes with many projects that use `./configure`. Our test on public scripts had missed it, because it ran in a temporary folder, where the delete rule does not apply. We found it before publishing, stopped, and made v0.9.1 instead. The v0.9.0 tag is still in the history | False alarm | T86 |
+| v0.8.1 | The credential rule missed some files that a `jq` program imports | Gap | T7 |
+| v0.8.1 | `hook-eval` passed a shell or web call whose command or address was missing or not text. It now denies it | Gap | T87 |
+| v0.8.1 | A commit message or document that only mentioned a fork bomb was denied, with the wrong reason. It stopped our own agent twice, once while it was repairing this rule | False alarm | T86 |
+| v0.8.0 | A section on MCP servers in an organisation policy replaced the sensor's own rule, so servers that it did not list could pass. Our starter policy had such a section, and so did our own live policy. A section without a `default` now leaves the rule on, the starter has no such section, and sensors report what each new policy changes | Gap | T64 |
+| v0.8.0 | A package named after a backslash and a line break was not checked against the threat feed or the package policy | Gap | T7 |
+| v0.8.0 | `jq` fields called `.key` or `.env` were taken for credential files | False alarm | T86 |
+| v0.7.4 | Commands in Cowork tasks on the computer were not checked once the `workspace` server had been allowed: [GHSA-739r-pcx4-jf7m](https://github.com/aiaiowe/sensor/security/advisories/GHSA-739r-pcx4-jf7m), moderate | Gap | T80 |
+| v0.7.3 | A default install had no address for the threat feed, so it matched nothing | Gap | T29 to T35 |
+| v0.7.2 | More ways to start a program from a command line were not read | Gap | T7 |
+| v0.7.1 | A command that the sensor could not read to its end could pass without a question, and a command could name one host and contact another: [GHSA-vh3j-xhmc-w3vq](https://github.com/aiaiowe/sensor/security/advisories/GHSA-vh3j-xhmc-w3vq), high. A stray semicolon in one of our own alerts led us to it | Gap | T7, T79 |
+| v0.5.0 | Reading `~/.ssh/config`, and editing a script that contained `rm -rf`, were denied. Both stopped our own agent within hours of installing v0.4.0 | False alarm | T86 |
+| v0.4.0 | The rules matched raw text, so quotes or a variable could hide a command: `rm -rf "$HOME"` passed. v0.3.0 had no opinion on nearly four in five of the 248 attacks we wrote down | Gap | T7 |
+| v0.1.0 | Before the first release: a Claude Code session started without the sensor's token had every shell command refused, which invites people to remove the sensor | False alarm | T55 |
