@@ -290,6 +290,11 @@ if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then undo_with="To undo it:   
 elif [ -n "$old_ver" ]; then undo_with="To remove it:   $unme"
 else undo_with="To undo it:     $unme"; fi
 
+# Only a machine that has the sensor feels the restart.
+restart_costs='for a second or two, Claude Code refuses commands'
+question='Go ahead?'
+if [ -n "$old_ver" ]; then question='Go ahead, and restart the sensor now?'; fi
+
 # every_file: the whole list, with the reasons.
 every_file() {
   cat <<EOF
@@ -373,7 +378,7 @@ EOF
        hooks, so it stops working too
    Claude Code reads this file only from this place, so we cannot move it.
 
-While the sensor restarts, for a second or two, Claude Code refuses commands.
+While the sensor restarts, $restart_costs.
 EOF
 }
 
@@ -428,6 +433,7 @@ short_change() {
 
 This will $doing:
   -  the program is replaced; $old_ver is kept
+  -  the sensor restarts: $restart_costs
 EOF
   if [ "$managed_new" = yes ]; then echo "  -  Claude Code is connected to it, in $(shown "$managed_path")"
   else case "$managed_change:$state" in
@@ -461,6 +467,7 @@ short_repair() {
   else
     echo "$ver is installed already, and nothing looks wrong. This will put every file back."
   fi
+  echo "The sensor restarts: $restart_costs."
   if [ "$managed_new" = yes ]; then what_you_notice; fi
 }
 
@@ -542,7 +549,7 @@ else
   if [ "$again" -eq 1 ]; then short_repair; elif [ -z "$old_ver" ]; then short_first; else short_change; fi
   footer
   while [ "$yes" -eq 0 ]; do
-    printf 'Go ahead? [Y]es, [n]o, or [w]hy (every file, with the reason): '
+    printf '%s [Y]es, [n]o, or [w]hy (every file, with the reason): ' "$question"
     read -r answer || answer=n
     case "$answer" in
       ''|[Yy]|[Yy][Ee][Ss]) break ;;
@@ -560,6 +567,9 @@ was_bin=$(sum "$bin") was_run=$(sum "$run") was_helper=$(sum "$helper") was_serv
 was_undo=$(sum "$lib/uninstall.sh") was_note=none
 if [ -n "$brew" ]; then was_note=$(sum "$brew_note"); fi
 was_cfg=$(sum "$cfg") was_user=$(sum "$user_settings") was_managed=$(sum "$managed_path")
+# given: the settings that the policy helper gives, if there is one.
+given() { if [ -e "$helper" ]; then "$helper" 2>/dev/null | cksum; else echo none; fi; }
+was_given=$(given)
 note() { printf '%s\n' "$*" >> "$tmp/notes"; }
 : > "$tmp/notes"
 
@@ -724,7 +734,7 @@ if [ "$want_helper" -eq 1 ]; then put "$stage/aiaiowe-policy-helper" "$helper"; 
 step installed "$(shown "$bin")"
 start_sensor
 swapped=0
-step running "$ver"
+if [ -n "$old_ver" ]; then step restarted "the sensor now runs $ver"; else step running "$ver"; fi
 
 # Healthy. Keep the replaced version for -rollback; a reinstall of the same
 # version keeps the one already saved.
@@ -827,5 +837,10 @@ if [ -n "$old_ver" ] && [ "$old_ver" != "$ver" ]; then note "to undo this: $me -
 write_record "$did"
 
 run_check '/CANARY TEST/,/CANARY TEST PASSED/p'
-if [ "$covered" -eq 1 ]; then echo "Restart any open Claude Code sessions. Then you are covered."
-else echo "Claude Code is NOT covered yet: see above."; fi
+# A session asks the sensor about each call, so it needs no restart of its own
+# after an upgrade. It reads the token and the telemetry settings only when it
+# starts, so it does if one of these files changed.
+if [ "$covered" -eq 0 ]; then echo "Claude Code is NOT covered yet: see above."
+elif [ -n "$old_ver" ] && [ "$was_user" = "$(sum "$user_settings")" ] && [ "$was_managed" = "$(sum "$managed_path")" ] && [ "$was_given" = "$(given)" ]; then
+  echo "You are covered. Open Claude Code sessions can stay open: their settings did not change."
+else echo "Restart any open Claude Code sessions. Then you are covered."; fi

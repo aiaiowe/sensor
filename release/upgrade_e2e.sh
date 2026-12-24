@@ -123,13 +123,13 @@ if grep -q '"intel"' "$w/old.json"; then fail "the test config still has an inte
 cat "$w/old.json" > "$HOME/.aiaiowe/sensor.json"
 "$bin" endpoints -config "$HOME/.aiaiowe/sensor.json" >"$w/out" 2>&1 || fail "the test config does not load"
 if typed wn -from "$w/9.0.1"; then fail "went ahead after no"; fi
-printed "from 0.2.0 to 9.0.1:" "the program is replaced; 0.2.0 is kept" "NEW: it downloads" "Go ahead?" "1. The sensor program" "Nothing was changed."
+printed "from 0.2.0 to 9.0.1:" "the program is replaced; 0.2.0 is kept" "NEW: it downloads" "the sensor restarts: for a second or two, Claude Code refuses commands" "Go ahead, and restart the sensor now?" "1. The sensor program" "Nothing was changed."
 answers 0.2.0; cmp -s "$record" "$w/record" || fail "a no wrote to the record"
 ok "in a terminal: a short list, every file after w, and no means no"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
 answers 9.0.1; [ -f "$managed" ] || fail "managed settings gone"
 [ "$(/usr/local/libexec/aiaiowe/previous/aiaiowe-sensor version)" = 0.2.0 ] || fail "previous version not kept"
-printed "  tested " "  installed " "  running     9.0.1" "  connected " "CANARY TEST  " "BLOCKED  echo rm -rf ~" "CANARY TEST PASSED" "Then you are covered."
+printed "  tested " "  installed " "  restarted   the sensor now runs 9.0.1" "  connected " "CANARY TEST  " "BLOCKED  echo rm -rf ~" "CANARY TEST PASSED" "Then you are covered."
 if grep -qE "^(kept|wrote|set) " "$w/out"; then fail "internal messages shown"; fi
 "$bin" check -recent 0 | grep -q "^WIRED " || fail "not wired"
 recorded "changed the sensor from 0.2.0 to 9.0.1"
@@ -150,7 +150,10 @@ rm "$HOME/.claude/settings.json"
 typed y -from "$w/9.0.1" || fail "put right"
 printed "This will put these right:" "token is missing or different"
 if grep -q "the program is not" "$w/out"; then fail "a false alarm"; fi
+printed "The sensor restarts:" "Restart any open Claude Code sessions. Then you are covered."
 inst -repair -from "$w/9.0.1" || fail "-repair"
+printed "You are covered. Open Claude Code sessions can stay open"
+if grep -q "Restart any open" "$w/out"; then fail "asked for a restart that is not needed"; fi
 recorded "every file was already as it should be"
 ok "the same version again: nothing to do, or only what is wrong; -repair puts every file back"
 ok "upgrade 0.2.0 to 9.0.1; the installer shows a block and writes down what it changed"

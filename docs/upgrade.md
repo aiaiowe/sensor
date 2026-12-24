@@ -83,7 +83,12 @@ check` says where it is.
    different ones, and keeps a backup.
 
 While the sensor restarts, usually for a second or two, Claude Code refuses
-Bash, web and MCP calls. The calls can be retried straight after.
+Bash, web and MCP calls. The calls can be retried straight after. The installer
+says so before it asks you to go ahead.
+
+Open Claude Code sessions can stay open: they ask the new version about their
+next call. Restart them only when the installer says so, which it does if the
+token or Claude Code's managed settings changed.
 
 ## If it goes wrong
 
