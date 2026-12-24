@@ -8,7 +8,8 @@
 //
 // Honest limits, also stated in docs/detection.md: judging a command before
 // it runs is a tripwire, not a sandbox. Package shell sees through quotes and
-// simple variables, but not into script files or values known at run time. Pair the sensor with Claude Code's own
+// simple variables, but not into values known at run time. Script files are read when a command
+// runs them (scripts.go). Pair the sensor with Claude Code's own
 // sandbox and permission rules for containment.
 package rules
 
@@ -191,6 +192,9 @@ type Config struct {
 	MCPApproved     []string          `json:"mcp_approved"`       // MCP server names
 	ProtectedBranch []string          `json:"protected_branches"` // default main, master
 	Overrides       map[string]string `json:"overrides"`          // rule ID -> record|ask|deny
+	// ScriptsOff stops the sensor reading the script files that a command
+	// runs. An organisation policy turns it on again.
+	ScriptsOff bool `json:"scripts_off,omitempty"`
 }
 
 // Hit is one rule match.
@@ -225,6 +229,8 @@ type Result struct {
 	// before. Both are local only, like DestHosts.
 	NewHosts   []string
 	KnownHosts []string
+	// Scripts are the files the command runs. Local only, like DestHosts.
+	Scripts []Script
 	// Unverified: the command turns off TLS or SSH identity checks, so
 	// earlier approvals were not used.
 	Unverified bool
@@ -258,6 +264,9 @@ type Engine struct {
 	// Known holds the hosts a person has approved; nil asks every time.
 	// Set before use.
 	Known *knownhosts.Store
+	// SkipScript names files that must not be opened, or is nil. Set before
+	// use.
+	SkipScript func(path string) bool
 }
 
 // engineState is everything a policy change swaps at once.
@@ -469,6 +478,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
 		e.checkHosts(st, r, facts.hosts)
+		e.checkScripts(st, r, facts.cmds, in.CWD)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
 	case in.ToolName == "WebSearch":

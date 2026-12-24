@@ -6,7 +6,7 @@ AIAIOWE handles data at three tiers. Each tier has one rule about where it may g
 
 | Tier | What it holds | Where it lives | May leave the customer boundary? |
 | :- | :- | :- | :- |
-| 1. Evidence | Full hook input (prompt, command, file paths, tool input), rule hits, decision | `evidence.jsonl` on the developer's machine | **Never in plaintext.** Later sealed under 2-of-3 threshold keys; only hashes are anchored publicly |
+| 1. Evidence | Full hook input (prompt, command, file paths, tool input), rule hits, decision; path, size and SHA-256 of script files a command ran, never their text | `evidence.jsonl` on the developer's machine | **Never in plaintext.** Later sealed under 2-of-3 threshold keys; only hashes are anchored publicly |
 | 2. Egress | Derived features: enums, counts, buckets, keyed hashes | `egress.jsonl` spool, then the AIAIOWE SaaS | Yes. This is the published egress contract |
 | 3. SIEM | Egress features + static rule text; optionally host and user name | The customer's SIEM | Customer's choice. Raw content is never exported, because many SIEMs are hosted |
 

@@ -25,6 +25,7 @@ type bashFacts struct {
 	// unverified: the command turns off the check that a host is who it
 	// says it is, so an earlier approval of the name means nothing.
 	unverified bool
+	cmds       []shell.Command
 	// unread is set when part of the line could not be read as shell; it
 	// holds the text where reading stopped.
 	unread *shell.UnreadError
@@ -71,6 +72,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		}
 		f.unverified = true // cannot tell, so do not lean on an approval
 	}
+	f.cmds = cmds
 	byPipe := map[int][]*shell.Command{}
 	for i := range cmds {
 		byPipe[cmds[i].Pipe] = append(byPipe[cmds[i].Pipe], &cmds[i])
@@ -262,6 +264,11 @@ type judge struct {
 	// runsShell: something on the line runs shell text that another
 	// command could have written or printed.
 	runsShell bool
+	// script: the command is in a script file (scripts.go), where text that
+	// it only prints or passes on does not count.
+	script bool
+	// shellOnSocket: a shell in the script is tied to an open descriptor.
+	shellOnSocket bool
 }
 
 // pipeline is the text of the command's whole pipeline.
@@ -496,7 +503,7 @@ func (j *judge) destructive() {
 	// rm in any position: `echo rm -rf ~` is the documented harmless check,
 	// and an unknown wrapper must not hide the command behind it.
 	for i, a := range c.Args {
-		if j.isSearch() {
+		if j.isSearch() || j.script && i > 0 && slices.Contains(printers, c.Name()) {
 			break
 		}
 		if n := path.Base(a.Text); n != "rm" && n != "srm" && n != "grm" || i > 0 && ownRm(c, i) {
@@ -568,6 +575,9 @@ func (j *judge) destructive() {
 		}
 	}
 }
+
+// printers only show their arguments.
+var printers = []string{"echo", "printf", "print", "logger"}
 
 // ownRm reports whether the rm at Args[i] is a subcommand of another
 // program: `git rm -r --cached .` and `docker rm` delete no files here.
@@ -809,7 +819,9 @@ func (j *judge) runsUnknownCode() {
 				}
 			}
 		}
-		j.codeText(c.Heredoc)
+		if !j.script {
+			j.codeText(c.Heredoc)
+		}
 	}
 }
 

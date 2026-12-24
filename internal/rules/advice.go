@@ -39,10 +39,13 @@ var Advice = map[string]string{
 }
 
 const (
-	bombReason   = "This is a fork bomb: it starts copies of itself until the machine stops. AIAIOWE policy blocks it."
-	bombAdvice   = "To write about one in a file, have the agent use its Edit or Write tool."
-	unreadReason = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
-	unreadAdvice = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."
+	bombReason    = "This is a fork bomb: it starts copies of itself until the machine stops. AIAIOWE policy blocks it."
+	bombAdvice    = "To write about one in a file, have the agent use its Edit or Write tool."
+	scriptAdvice  = "This is in a file that the command runs, not in the command. Open the file at that line, and say no unless you know it and want it to run."
+	scriptsReason = "This command runs more script files than AIAIOWE reads for one call, or they took too long to read, so not all of them were checked."
+	scriptsAdvice = "Say no and have the agent run them in smaller groups, or read the rest yourself."
+	unreadReason  = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
+	unreadAdvice  = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."
 )
 
 // secretAdvice picks the next step that fits the credential file p names.

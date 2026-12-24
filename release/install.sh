@@ -395,7 +395,8 @@ EOF
 # short_first: the list for a machine without the sensor.
 short_first() {
   cat <<EOF
-It checks each command Claude Code wants to run, and stops the dangerous ones.
+It checks each command Claude Code wants to run, and the scripts those commands
+run, and stops the dangerous ones.
 
 This will:
   1  put the sensor in /usr/local, owned by root, so an agent cannot change it

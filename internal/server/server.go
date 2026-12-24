@@ -73,6 +73,8 @@ type evidenceBody struct {
 	DestHosts []string    `json:"dest_hosts,omitempty"`
 	// KnownHosts passed because a person approved them earlier.
 	KnownHosts []string `json:"known_hosts,omitempty"`
+	// Scripts are the files the command ran, by path and hash.
+	Scripts []rules.Script `json:"scripts,omitempty"`
 	// Approval is a person's Yes to new hosts (kind "host_approval").
 	Approval  *approval `json:"approval,omitempty"`
 	LatencyUS int64     `json:"latency_us"`
@@ -260,7 +262,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, LatencyUS: latency.Microseconds(), Actor: s.actor,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {

@@ -1,6 +1,6 @@
 # What the sensor detects
 
-Audit of 2026-12-21, for v0.4.0. Each group below is a list of real commands in [`internal/rules/audit_test.go`](../internal/rules/audit_test.go). CI fails if one stops being caught, or if one of the ordinary commands in the same file draws a response.
+Audit of 2026-12-21, for v0.4.0, with later additions. Each group below is a list of real commands in [`internal/rules/audit_test.go`](../internal/rules/audit_test.go). CI fails if one stops being caught, or if one of the ordinary commands in the same file draws a response.
 
 Two answers matter. **deny**: the call never starts. **ask**: a person decides. Any rule can be changed to `record`, `ask` or `deny` in `rules.overrides`; under an organisation policy the built-in safety rules cannot be lowered.
 
@@ -49,18 +49,55 @@ A Cowork task that runs on the computer reads the same managed settings, but [ru
 
 `internal/rules/hosts.go` reads a host the way the tool will, and judges that. In `user:password@host` the host follows the last `@`. Proxies, `--connect-to`, `--resolve`, ssh jump hosts and `HostName` count as hosts too. Every spelling of an address becomes one form (`0x7f.1` is `127.0.0.1`, IPv6 in full, percent signs decoded), so allow-lists, remembered hosts and the threat feed all compare the same text. Where tools disagree, for example about a backslash, each reading is judged. A host that cannot be worked out is asked about every time: `https://$X.github.com` does not match `*.github.com`, because `$X` may hold a slash. The cases are in `internal/rules/hosts_test.go`.
 
+## Scripts that a command runs
+
+An agent can write `x.py`, then run `python3 x.py`, which looks harmless. So when a command runs a script file, the sensor reads the file and judges what is in it (`internal/rules/scripts.go`). It looks when the file is run, not when it is written. That way a file that came from a download, `git` or a build counts as well, and writing about `rm -rf ~` in a document does not.
+
+| How the file is run | Read |
+| :- | :- |
+| `sh x`, `bash x`, `source x`, `. x`, `sh < x`, `cat x \| sh` | the file, as shell |
+| `./x`, `/path/x` | as its `#!` line says, or as shell without one |
+| `python3 x`, `python3 -m x`, a folder with `__main__.py`, `node x`, `ruby x`, `perl x`, `php x`, `deno run x`, `osascript x` | the file, as code: commands it starts with a fixed text, and a few calls of its own, such as deleting the whole home folder. Files loaded first (`node -r ./p.js`, `ruby -r ./p`, `php -d auto_prepend_file=p`) are read too |
+| `make`, `make target` | the recipes of that target and those it needs, and every `$(shell ...)` |
+| `npm test`, `npm run x`, `npm install`, and the same in `yarn`, `pnpm` and `bun` | those entries of the project's own `package.json`, and of a workspace named with `-w` or `--filter` if its folder has the same name |
+| a file the same command wrote, copied or renamed | the new content, where the command shows it |
+
+Scripts that these scripts run are read too, three levels deep, at most 16 files and about 1 MiB for one command. Of a file over 256 KiB, the sensor reads the first 256 KiB and the last 64 KiB. The files that the command itself names come first. If a limit leaves one of those unread, the command asks (`aiw.bash.obfuscated_exec`), so harmless scripts in front cannot hide the last one.
+
+**Fewer rules apply than to a command**, because an honest script holds many things that would be odd in a command.
+
+| Found in a script | Answer |
+| :- | :- |
+| Deleting a home, system or whole project folder; wiping a disk; a reverse shell; stopping the sensor | deny |
+| A download piped to a shell; hidden text decoded and run; reading a private key or a saved login; force-pushing a protected branch; deleting cloud resources or a database; changing shell start-up files, `crontab` or the agent's own settings | ask |
+| A host, package or extension in the threat feed | as the feed says |
+| Everything else, such as an unknown host, an upload, `docker compose down -v`, `useradd` or `.env` | nothing |
+
+Your own shell start-up files, such as `~/.zshrc`, may put a saved login into a variable (`export T="$(cat ~/.aiaiowe/token)"`) without a question. Printing or sending one from there still asks.
+
+`rules.overrides` applies here too. In a session with nobody present, `hook-eval -unattended` turns every ask into a deny. The message names the file and the line: `rm -rf ~  (x.sh line 4)`.
+
+**False alarms.** We read 17,799 scripts from about 120 public projects (Kubernetes, Django, Ansible, Terraform and others) as if a command ran each one, and tuned the rules on them, so expect a little more on code we have not seen. 65 of them drew an answer, nearly all of them for something the script really does, such as piping a download to a shell. Of the shell scripts and makefiles that is about 1 in 65; of the Python files, 1 in 13,000. One script was denied, in four copies: it empties `/var/log` while building a container image. Reading and judging took under 1 ms for half of them and under 12 ms for 99 in 100.
+
+* **Nothing from a script leaves the computer.** Local evidence keeps the path, the size and the SHA-256 of each file, so you can check later which version was judged. A rule that matched is sent as its rule ID, as it is for a command.
+* **Files it cannot judge do not stop the command.** A program (not text) or a file the sensor may not open is noted as such in local evidence, and the command is judged on its own.
+* **Folders that macOS guards.** The background sensor does not open scripts in Desktop, Documents, Downloads, iCloud Drive or other cloud drives, in the folders where macOS keeps other apps' data, or on external disks, because macOS would interrupt you with a question about it. They are noted as `skipped`. `hook-eval` reads them, as it runs inside the session.
+* **To turn it off,** set `"scripts_off": true` under `rules` in `sensor.json`. It has no effect while an organisation policy is in force.
+
+This catches the easy version. An agent that means to hide something still can: see the next section.
+
 ## What it does not catch
 
 A tripwire, not a sandbox. These get through, and `TestAuditKnownMisses` records some of them:
 
-1. **What a script does.** `sh ./cleanup.sh`, `make`, `npm install` and its install scripts: the sensor sees the name, not the contents.
-2. **Two steps in two calls.** Write a script with one tool call, run it with the next.
+1. **Much of what a script can do.** The sensor reads scripts, as above, but not modules that a Python or Node script imports, text put together while it runs, the install scripts of packages that `npm install` fetches, files a makefile includes, git hooks, every workspace at once (`npm --workspaces`), files named in `BASH_ENV` or `NODE_OPTIONS`, Python zip files, `just`, `rake` and other task runners, a script found through `PATH`, PowerShell files, compiled programs, the middle of a very long file, or scripts past the limits that another script runs.
+2. **A file that changes after the check.** The sensor reads the file just before the command starts. Something else that is running can swap it in between. The hash in local evidence shows what was judged.
 3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, a variable set in an earlier call, the arguments of a shell function (`f() { rm -rf "$1"; }; f ~`), `curl "$URL"`, or a list of hosts in a file (`curl -K hosts.conf`).
 4. **Other languages, beyond common one-liners.** There are many ways to delete a file in Python.
 5. **Work done by an approved MCP server** or by a program already running.
 6. **Some routes and carriers**: `ping`, the far end of `ssh -L`, a makefile given as text, `print -z`, `PS4`, and hosts that other languages build from pieces in less obvious ways.
 
-For these, use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and permission rules, the [kernel layer](ebpf.md) on Linux, and backups.
+For these, a layer that watches what programs do is the stronger answer. Use Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) and permission rules, the [kernel layer](ebpf.md) on Linux, and backups.
 
 ## What the person sees
 

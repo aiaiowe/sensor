@@ -61,6 +61,12 @@ func (c *Command) RunsStdin() bool { return runsStdin(c) }
 // shellArgs reads the arguments of sh: the -c string, the words after it,
 // and whether the shell reads its commands from standard input.
 func shellArgs(args []Word) (script string, rest []Word, stdin bool) {
+	script, rest, stdin, _ = shellWords(args)
+	return script, rest, stdin
+}
+
+// shellWords is shellArgs, and returns the script file too, if there is one.
+func shellWords(args []Word) (script string, rest []Word, stdin bool, file *Word) {
 	command := false
 	i := 0
 	for ; i < len(args); i++ {
@@ -70,7 +76,7 @@ func shellArgs(args []Word) (script string, rest []Word, stdin bool) {
 			break
 		}
 		if v, ok := strings.CutPrefix(t, "--command="); ok {
-			return v, args[i+1:], false
+			return v, args[i+1:], false, nil
 		}
 		if len(t) < 2 || t[0] != '-' && t[0] != '+' {
 			break
@@ -90,12 +96,35 @@ func shellArgs(args []Word) (script string, rest []Word, stdin bool) {
 	}
 	switch {
 	case i >= len(args):
-		return "", nil, !command
+		return "", nil, !command, nil
 	case command:
-		return args[i].Text, args[i+1:], false
+		return args[i].Text, args[i+1:], false, nil
+	case stdin || stdinFiles[args[i].Text]:
+		return "", nil, true, nil
 	}
-	return "", nil, stdin || stdinFiles[args[i].Text]
+	return "", nil, false, &args[i]
 }
+
+// ShellFile returns the script file that c, a shell, is told to run. A check
+// of the syntax alone (-n) runs nothing.
+func (c *Command) ShellFile() (Word, bool) {
+	_, _, _, f := shellWords(c.Args[1:])
+	if f == nil {
+		return Word{}, false
+	}
+	for _, a := range c.Args[1:] {
+		if a.Text == f.Text {
+			break
+		}
+		if len(a.Text) > 1 && a.Text[0] == '-' && a.Text[1] != '-' && strings.Contains(a.Text, "n") {
+			return Word{}, false
+		}
+	}
+	return *f, true
+}
+
+// Output is the text c is known to print, or "".
+func (c *Command) Output() string { return output(c) }
 
 // sshCommand returns the command ssh is told to run on the other side.
 func sshCommand(c *Command) string {
@@ -432,31 +461,83 @@ func codeCommands(code string) []string {
 	if len(code) < 6 || len(code) > maxInput {
 		return nil
 	}
-	pick := func(m []string) string {
-		s := m[1] + m[2] + m[3] + m[4] + m[5]
-		return strings.NewReplacer(`\"`, `"`, `\'`, "'", `\n`, "\n").Replace(s)
-	}
 	var out []string
 	for _, m := range reCodeCall.FindAllStringSubmatch(code, 32) {
-		out = append(out, pick(m))
+		out = append(out, unquote(m))
 	}
 	for _, m := range reCodeList.FindAllStringSubmatch(code, 32) {
-		var ws []Word
-		if s := pick(m); s != "" {
-			ws = append(ws, Word{Text: s})
-		}
-		for _, l := range reLiteral.FindAllStringSubmatch(m[6], 64) {
-			ws = append(ws, Word{Text: pick(l), Quoted: true})
-		}
-		if len(ws) > 1 && base(ws[0].Text) == base(ws[1].Text) {
-			ws = ws[1:] // execvp("sh", ["sh", ...])
-		}
-		out = append(out, quoted(ws))
+		out = append(out, listCommand(m))
 	}
 	for _, m := range reSpawn.FindAllStringSubmatch(code, 8) {
 		out = append(out, m[1])
 	}
 	return out
+}
+
+// callWords start every match of reCodeCall and reCodeList.
+var callWords = []string{"system", "popen", "Popen", "run", "call", "check_", "getoutput", "getstatusoutput", "exec", "spawn", "shell_exec", "passthru", "do shell script"}
+
+const (
+	maxCalls   = 2048 // for each word
+	callWindow = 2 << 10
+)
+
+var (
+	reCallHere = regexp.MustCompile(`^` + reCodeCall.String())
+	reListHere = regexp.MustCompile(`^` + reCodeList.String())
+)
+
+// CodeCall is a command that a source file starts, and where.
+type CodeCall struct {
+	Text string
+	At   int
+}
+
+// CodeCommands is codeCommands for a source file. It looks only where one of
+// the words is, because the patterns are slow on a long text.
+func CodeCommands(code string) (out []CodeCall) {
+	for _, w := range callWords {
+		for at, n := 0, 0; n < maxCalls; n++ {
+			i := strings.Index(code[at:], w)
+			if i < 0 {
+				break
+			}
+			i += at
+			at = i + len(w)
+			if i > 0 && nameByte(code[i-1], false) {
+				continue
+			}
+			s := code[i:min(len(code), i+callWindow)]
+			if m := reListHere.FindStringSubmatch(s); m != nil {
+				out = append(out, CodeCall{listCommand(m), i})
+			}
+			if m := reCallHere.FindStringSubmatch(s); m != nil {
+				out = append(out, CodeCall{unquote(m), i})
+			}
+		}
+	}
+	return out
+}
+
+// unquote returns the string that literal matched.
+func unquote(m []string) string {
+	s := m[1] + m[2] + m[3] + m[4] + m[5]
+	return strings.NewReplacer(`\"`, `"`, `\'`, "'", `\n`, "\n").Replace(s)
+}
+
+// listCommand reads a match of reCodeList: run(["git", "status"]).
+func listCommand(m []string) string {
+	var ws []Word
+	if s := unquote(m); s != "" {
+		ws = append(ws, Word{Text: s})
+	}
+	for _, l := range reLiteral.FindAllStringSubmatch(m[6], 64) {
+		ws = append(ws, Word{Text: unquote(l), Quoted: true})
+	}
+	if len(ws) > 1 && base(ws[0].Text) == base(ws[1].Text) {
+		ws = ws[1:] // execvp("sh", ["sh", ...])
+	}
+	return quoted(ws)
 }
 
 // wrappers run the command that follows them. The value lists the flags

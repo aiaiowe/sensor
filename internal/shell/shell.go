@@ -24,6 +24,10 @@ const (
 	maxDepth    = 6
 	maxValue    = 8 << 10
 	maxDocs     = 256 // unmatched < inside one substitution
+
+	// Script files are longer than command lines.
+	maxScript         = 256 << 10
+	maxScriptCommands = 8192
 )
 
 // ErrTooComplex means the input is over a limit or not valid shell.
@@ -73,6 +77,9 @@ type Command struct {
 	Subs []int
 	// Depth is how deep in nested strings and substitutions it was found.
 	Depth int
+	// At is where in the source the command starts, or the outer command it
+	// was found in.
+	At int
 }
 
 // Name is the command's base name, without a directory or ".exe".
@@ -117,11 +124,16 @@ func (c *Command) Text() string {
 
 // Parse returns every simple command src would run, including nested ones.
 // With an *UnreadError the list holds what was read.
-func Parse(src string) ([]Command, error) {
-	p := &parser{vars: map[string]string{}, alias: map[string]string{}}
-	if len(src) > maxInput {
-		p.unread(src[maxInput:])
-		src = src[:maxInput]
+func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxCommands) }
+
+// ParseScript is Parse for the text of a script file.
+func ParseScript(src string) ([]Command, error) { return parse(src, maxScript, maxScriptCommands) }
+
+func parse(src string, input, commands int) ([]Command, error) {
+	p := &parser{vars: map[string]string{}, alias: map[string]string{}, input: input, commands: commands}
+	if len(src) > input {
+		p.unread(src[input:])
+		src = src[:input]
 	}
 	_ = p.script(src, 0, "")
 	for i := range p.out {
@@ -150,6 +162,9 @@ type parser struct {
 	// failed is set if any part could not be read.
 	failed *UnreadError
 	loose  int // above 0 while reading text that need not be shell
+	at     int // where the outermost command being read starts
+	// Limits on the length of the source and on len(out).
+	input, commands int
 }
 
 // lexer reads one script.
@@ -192,7 +207,7 @@ func (p *parser) script(src string, depth int, dir string) error {
 // scriptIn reads a script whose standard input is known.
 func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 	p.work += len(src)
-	if depth > maxDepth || p.work > 4*maxInput {
+	if depth > maxDepth || p.work > 4*p.input {
 		p.unread(src)
 		return ErrTooComplex
 	}
@@ -202,10 +217,10 @@ func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 		at := min(l.i, len(src))
 		p.unread(src[strings.LastIndexByte(src[:at], '\n')+1:])
 		// Keep the command that was being read.
-		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && len(p.out) < maxCommands {
+		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && len(p.out) < p.commands {
 			c := l.cur
 			c.Args, c.Assign = args, append(c.Assign, assign...)
-			c.Pipe, c.Stage, c.Dir, c.Depth = l.pipe, l.stage, l.dir, l.depth
+			c.Pipe, c.Stage, c.Dir, c.Depth, c.At = l.pipe, l.stage, l.dir, l.depth, p.at
 			p.out = append(p.out, c)
 		}
 	}
@@ -353,6 +368,9 @@ func (l *lexer) argument() error {
 	l.i = start
 	if len(l.cur.Args) == 0 {
 		l.from = start
+		if l.depth == 0 {
+			l.p.at = start
+		}
 	}
 	w, extra, err := l.word()
 	if err != nil {
@@ -1063,10 +1081,10 @@ func (l *lexer) end(piped bool) error {
 	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 && c.body == "" {
 		return nil
 	}
-	if len(l.p.out) >= maxCommands {
+	if len(l.p.out) >= l.p.commands {
 		return ErrTooComplex
 	}
-	c.Pipe, c.Stage, c.Dir, c.Depth = l.pipe, l.stage, l.dir, l.depth
+	c.Pipe, c.Stage, c.Dir, c.Depth, c.At = l.pipe, l.stage, l.dir, l.depth, l.p.at
 	c.Input = c.Heredoc
 	for _, r := range c.Redirs {
 		if r.Op == "<" || r.Op == "<>" {

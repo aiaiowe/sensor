@@ -43,6 +43,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -322,6 +323,10 @@ func cmdServe(args []string) error {
 		log.Warn("approved hosts unreadable; asking about every unlisted host", "err", err)
 	}
 	eng.Known = known
+	if runtime.GOOS == "darwin" {
+		home, _ := os.UserHomeDir()
+		eng.SkipScript = macGuarded(home)
+	}
 	x, err := features.NewExtractor(c.TenantID, c.SensorID, semver(version), key)
 	if err != nil {
 		return err
