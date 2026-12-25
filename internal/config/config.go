@@ -53,6 +53,10 @@ type Config struct {
 	// blocked, and managed settings set onFailure:block on that hook.
 	PromptBlocking bool `json:"prompt_blocking"`
 
+	// ReplyCheckOff turns off the check for replies that a person cannot read
+	// (docs/replies.md). On by default.
+	ReplyCheckOff bool `json:"reply_check_off,omitempty"`
+
 	Rules rules.Config `json:"rules"`
 	SIEM  siem.Config  `json:"siem"`
 	Intel Intel        `json:"intel"`

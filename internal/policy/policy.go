@@ -75,7 +75,9 @@ type Options struct {
 	// Usage wires Claude Code's OpenTelemetry export to the sensor's OTLP
 	// receiver (docs/usage.md). SensorPath is the installed sensor binary
 	// that serves as otelHeadersHelper.
-	Usage      bool
+	Usage bool
+	// ReplyCheck sends the finished reply to the sensor (docs/replies.md).
+	ReplyCheck bool
 	SensorPath string
 	// Pinned are the values for PinnedVars. A missing one is pinned empty,
 	// which Claude Code and bash treat as unset.
@@ -195,6 +197,10 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 				{Hooks: []httpHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
 			},
 		},
+	}
+	if o.ReplyCheck {
+		// Never a gate: without the sensor, the reply stands as it is.
+		doc["hooks"].(map[string][]matcherGroup)["Stop"] = []matcherGroup{{Hooks: []httpHook{mk("/v0/hook/stop", "continue")}}}
 	}
 	env := map[string]string{}
 	for _, k := range PinnedVars {

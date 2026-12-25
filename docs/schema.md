@@ -20,7 +20,7 @@ One JSON object per line, append-only, file mode `0600`.
 | `time` | RFC 3339 nano, UTC | |
 | `prev_hash` | hex64 | `hash` of the previous record; 64 zeros for the first |
 | `salt` | hex32 | 128 random bits, so the hash can't be used to confirm guessed content |
-| `body` | object | `kind` (`hook` or `coverage_gap`), `input` (the raw hook JSON), `hits`, `decision`, `dest_hosts`, `latency_us`, `actor`, `gap` |
+| `body` | object | `kind` (`hook`, `reply`, `coverage_gap` and others), `input` (the raw hook JSON; for `reply` only the session ID), `hits`, `decision`, `reply` (why a person could not read a reply, and its size in bytes; never its text), `dest_hosts`, `latency_us`, `actor`, `gap` |
 | `hash` | hex64 | SHA-256 over length-prefixed `"aiaiowe.evidence.v0"`, `seq`, `time`, `prev_hash`, `salt`, `body` |
 
 `aiaiowe-sensor verify-evidence FILE` checks every link. Editing, deleting or reordering a record breaks the chain. Removing records from the end is not detected by the chain alone; hourly Merkle anchoring (evidence vault v0) closes that gap.

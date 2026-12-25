@@ -1,12 +1,13 @@
 # AIAIOWE sensor
 
-An agent-action IPS for Claude Code that runs on your machine. Claude Code asks the sensor about every tool call and prompt through [managed HTTP hooks](https://code.claude.com/docs/en/hooks); the sensor denies dangerous actions, keeps a tamper-evident local evidence log, and sends only derived features (never prompts or code) out of your boundary.
+An agent-action IPS for Claude Code that runs on your machine. Claude Code asks the sensor about every tool call, prompt and finished reply through [managed HTTP hooks](https://code.claude.com/docs/en/hooks); the sensor denies dangerous actions, keeps a tamper-evident local evidence log, and sends only derived features (never prompts or code) out of your boundary.
 
 Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-model.md](docs/threat-model.md) before relying on it.
 
 ## What it does
 
 * **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list ([asked once, then remembered](docs/known-hosts.md), like ssh), credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
+* **Sends back what you cannot read.** If a reply asks you to paste or click something encoded, hidden or misleading, it goes back to the agent once, with the decoded text, to be explained. Replies stay on your machine ([docs/replies.md](docs/replies.md)).
 * **Fails safely, split by risk.** If the sensor is down, shell, web, MCP and unknown tools are blocked; read and edit tools carry on, and the gap is raised to your SIEM when the sensor returns. Prompt blocking is off unless an admin turns it on.
 * **Keeps evidence locally, anchored publicly.** Every decision is appended to a hash-chained log on your machine (`verify-evidence` checks it). Once enrolled, the sensor anchors the chain head hourly in a shared transparency log and witnesses that log for everyone else: hashes only ([docs/transparency-log.md](docs/transparency-log.md)).
 * **Proves what leaves.** The [egress contract](docs/schema.md) is a published JSON Schema with no free-text fields; CI fails if a field could carry content.
@@ -95,6 +96,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/otlp`, `internal/usage` | Claude Code telemetry decoder and per-minute rollup ([docs/usage.md](docs/usage.md)) |
 | `internal/upload` | Signed spool upload and enrolment |
 | `internal/policy` | Managed settings generator (failure policy) |
+| `internal/readable` | Finds commands and links in a reply that a person could not read |
 | `internal/store` | Hash-chained evidence log |
 | `internal/tlog` | Transparency-log verifier and witness ([docs/transparency-log.md](docs/transparency-log.md)) |
 | `internal/siem` | CEF/syslog, OCSF, webhook export |

@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,8 @@ type Server struct {
 	Log            *slog.Logger
 	Now            func() time.Time
 	Version        string // reported on /v0/healthz
+	// ReplyCheck sends back a reply that a person cannot read.
+	ReplyCheck bool
 	// Known keeps the hosts a person approves; nil keeps none.
 	Known *knownhosts.Store
 
@@ -61,6 +64,7 @@ type Server struct {
 	evidenceErrs atomic.Uint64
 	usage        *otlpState
 	asks         asks
+	posts        posts
 	policyNotice atomic.Pointer[string]
 }
 
@@ -94,6 +98,8 @@ type evidenceBody struct {
 	// Tlog is a transparency-log finding (kind "tlog").
 	Tlog   *tlogFinding `json:"tlog,omitempty"`
 	Policy *tlogFinding `json:"policy,omitempty"`
+	// Reply says why a person could not read a reply (kind "reply").
+	Reply *replyFinding `json:"reply,omitempty"`
 }
 
 type tlogFinding struct {
@@ -160,6 +166,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v0/hook/user-prompt-submit", s.guard(s.handleHook(hook.EventUserPromptSubmit)))
 	mux.HandleFunc("POST /v0/hook/permission-request", s.guard(s.handleAnswer(hook.EventPermissionRequest)))
 	mux.HandleFunc("POST /v0/hook/post-tool-use", s.guard(s.handleAnswer(hook.EventPostToolUse, hook.EventPostToolUseFailure)))
+	mux.HandleFunc("POST /v0/hook/stop", s.guard(s.handleStop))
 	if s.usage != nil {
 		// OTLP/HTTP paths: Claude Code appends them to the managed
 		// OTEL_EXPORTER_OTLP_ENDPOINT. Same guard as the hooks; the token
@@ -208,7 +215,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			return
 		}
 		res := s.Engine.Evaluate(&in)
-		decision := "none"
+		decision, kept := "none", ""
 		style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
 		var out any
 		switch event {
@@ -227,7 +234,14 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				},
 					// The reason goes to the model, which may paraphrase
 					// it; this goes to the person as written.
-					SystemMessage: notice.Person(&in, res, decision, style)}
+					SystemMessage: notice.Person(&in, res, decision, style) + s.unreadablePost(&in, decision, style)}
+			} else if s.ReplyCheck {
+				// Not a rule, so egress shows an ordinary call. Local
+				// evidence keeps what was decided.
+				if o, d, fs := s.checkPost(&in, style); o != nil {
+					out, kept = o, d
+					s.replyEvidence(in.SessionID, d, fs, len(in.ToolInput), time.Since(start))
+				}
 			}
 		case hook.EventUserPromptSubmit:
 			// The spoof alarm blocks prompts whatever the prompt-blocking
@@ -269,7 +283,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		}
 
 		evHash, err := s.Evidence.Append(evidenceBody{
-			Kind: "hook", Input: &in, Hits: res.Hits, Decision: decision,
+			Kind: "hook", Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
 			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, LatencyUS: latency.Microseconds(), Actor: s.actor,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)

@@ -311,3 +311,21 @@ func TestMacGuarded(t *testing.T) {
 		}
 	}
 }
+
+func TestHookEvalReply(t *testing.T) {
+	bin := buildHookEval(t)
+	stop := func(again bool, reply string) string {
+		b, _ := json.Marshal(map[string]any{"hook_event_name": "Stop", "stop_hook_active": again, "last_assistant_message": reply})
+		return string(b)
+	}
+	bad := "Click mailto:a@example.org?body=one%20two%20three%20four%20five%20six%20seven%20eight%20nine"
+	if out, _ := runHookEval(t, bin, stop(false, "Done.")); out != "" {
+		t.Errorf("ordinary reply: %s", out)
+	}
+	if out, _ := runHookEval(t, bin, stop(false, bad)); !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "one two three") {
+		t.Errorf("first time: %s", out)
+	}
+	if out, _ := runHookEval(t, bin, stop(true, bad)); strings.Contains(out, "decision") || !strings.Contains(out, "systemMessage") {
+		t.Errorf("second time: %s", out)
+	}
+}

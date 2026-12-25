@@ -59,3 +59,19 @@ func MCPTool(name string) (server, tool string) {
 	}
 	return server, tool
 }
+
+// ProjectPost returns the text that a thread of a Claude project posts to the
+// person, or "" for any other call. A server that a repository or the person
+// configured under the same name is not the project's.
+func (in *Input) ProjectPost() string {
+	server, tool := MCPTool(in.ToolName)
+	if server != "hearthbot" || in.MCPServer == nil || in.MCPServer.Source != "dynamic" || tool != "post_message" && tool != "edit_message" {
+		return ""
+	}
+	// Not a struct: Go would take "Text" for "text".
+	var v map[string]json.RawMessage
+	var text string
+	_ = json.Unmarshal(in.ToolInput, &v)
+	_ = json.Unmarshal(v["text"], &text)
+	return text
+}

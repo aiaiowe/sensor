@@ -210,7 +210,7 @@ func managedSettingsJSON(cfgPath, sensorPath, helper string) ([]byte, error) {
 		return nil, err
 	}
 	return policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Pinned: c.PinnedEnv, Helper: helper})
+		Usage: !c.DisableUsage, ReplyCheck: !c.ReplyCheckOff, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Pinned: c.PinnedEnv, Helper: helper})
 }
 
 func cmdVerify(args []string) error {
@@ -359,7 +359,7 @@ func cmdServe(args []string) error {
 	defer exp.Close()
 
 	s := &server.Server{Engine: eng, Extractor: x, Evidence: ev, SIEM: exp, Spool: spool,
-		Token: []byte(token), PromptBlocking: c.PromptBlocking, Log: log, Version: version, Known: known}
+		Token: []byte(token), PromptBlocking: c.PromptBlocking, Log: log, Version: version, Known: known, ReplyCheck: !c.ReplyCheckOff}
 	if !c.DisableUsage {
 		s.EnableUsage()
 	}

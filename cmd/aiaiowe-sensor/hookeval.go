@@ -13,11 +13,12 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/notice"
+	"github.com/aiaiowe/sensor/internal/readable"
 	"github.com/aiaiowe/sensor/internal/rules"
 )
 
 // knownEvents are the Claude Code hook events the evaluator recognises. A
-// recognised event other than PreToolUse gets no opinion (silence). Anything
+// recognised event other than PreToolUse and Stop gets no opinion (silence). Anything
 // NOT listed here — an empty name, a null body, an unknown event — is denied,
 // so a malformed event is refused rather than waved through as an allow.
 var knownEvents = map[string]bool{
@@ -92,6 +93,9 @@ func cmdHookEval(args []string) error {
 	if !knownEvents[in.HookEventName] {
 		return denyUnreadable("AIAIOWE guard did not recognise this event, so it blocked it.")
 	}
+	if in.HookEventName == hook.EventStop {
+		return replyEval(raw)
+	}
 	// A recognised event other than PreToolUse gets no opinion.
 	if in.HookEventName != hook.EventPreToolUse {
 		return nil
@@ -160,6 +164,23 @@ func cmdHookEval(args []string) error {
 		return err // a write that could not complete must not look like an allow
 	}
 	return nil
+}
+
+// replyEval sends back, once, a reply that a person cannot read. It keeps no
+// state: Claude Code itself says whether the turn was sent back before.
+func replyEval(raw []byte) error {
+	var in hook.StopInput
+	if json.Unmarshal(raw, &in) != nil {
+		return nil // never a gate
+	}
+	fs := readable.Check(in.Reply)
+	if len(fs) == 0 {
+		return nil
+	}
+	if in.Again {
+		return json.NewEncoder(os.Stdout).Encode(hook.NoticeOutput{SystemMessage: notice.StillUnreadable(fs, notice.Style{}, notice.HookEvalReplyOff) + versionSuffix()})
+	}
+	return json.NewEncoder(os.Stdout).Encode(hook.BlockOutput{Decision: "block", Reason: notice.AskAgain(fs) + versionSuffix()})
 }
 
 // objectOrEmpty reports whether tool_input is absent, JSON null, or a JSON

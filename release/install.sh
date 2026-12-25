@@ -132,8 +132,10 @@ case "$old_brew" in /*) ;; *) old_brew='' ;; esac
 left_brew=0
 if [ -z "$brew" ] && [ -n "$old_brew" ] && [ ! -e "$old_brew/bin/aiaiowe-install" ]; then left_brew=1; fi
 case "$goos" in
-  darwin) service=$HOME/Library/LaunchAgents/uk.aiaiowe.sensor.plist ;;
-  *) service=$HOME/.config/systemd/user/aiaiowe-sensor.service ;;
+  darwin) service=$HOME/Library/LaunchAgents/uk.aiaiowe.sensor.plist
+    restart_cmd="launchctl kickstart -k gui/$(id -u)/uk.aiaiowe.sensor" ;;
+  *) service=$HOME/.config/systemd/user/aiaiowe-sensor.service
+    restart_cmd="systemctl --user restart aiaiowe-sensor" ;;
 esac
 
 # shown PATH: the path so that it can be pasted into a shell.
@@ -325,6 +327,30 @@ new_pins=0
 if [ "$managed_change" != no ] && [ "$rollback" -eq 0 ] && [ -n "$current" ]; then
   case "$current" in *CLAUDE_CODE_SHELL_PREFIX*) ;; *) new_pins=1 ;; esac
 fi
+# Does Claude Code hand finished replies to the sensor, before and after?
+# Settings name the hook. A policy helper gives settings too, also behind a
+# file that is left alone.
+reads() { case "$1" in */v0/hook/stop*) return 0 ;; *) return 1 ;; esac; }
+names_helper() { case "$1" in *'"policyHelper"'*) return 0 ;; *) return 1 ;; esac; }
+if [ "$rollback" -eq 1 ]; then next_bin=$prev/aiaiowe-sensor; else next_bin=$tmp/$sensor_file; chmod 0755 "$next_bin"; fi
+now_reads=0 then_reads=0
+if reads "$current" || { names_helper "$current" && [ "$had_helper" -eq 1 ] && reads "$("$helper" 2>/dev/null)"; }; then now_reads=1; fi
+if [ "$managed_change" = no ]; then after=$current; else after=${new:-}; fi
+if reads "$after" || { names_helper "$after" && [ "$want_helper" -eq 1 ] && reads "$("$next_bin" policy-helper 2>/dev/null)"; }; then then_reads=1
+elif [ "$managed_change" != no ] && [ -z "$after" ] && [ "$rollback" -eq 0 ]; then then_reads=1; fi # no settings to ask about yet
+new_replies=0
+if [ -n "$old_ver" ] && [ "$then_reads" -eq 1 ] && [ "$now_reads" -eq 0 ]; then new_replies=1; fi
+# A version that knows the hook also checks messages of project threads.
+checks_posts() { [ ! -f "$cfg" ] || reads "$("$1" managed-settings -config "$cfg" 2>/dev/null)"; }
+posts=0 new_posts=0
+if checks_posts "$next_bin"; then
+  posts=1
+  if [ -n "$old_ver" ] && ! checks_posts "$bin"; then new_posts=1; fi
+fi
+replies_off="add \"reply_check_off\": true at the top level of
+     ~/.aiaiowe/sensor.json (not inside \"rules\"), then run this. Commands are
+     refused for a second or two:
+     $restart_cmd"
 managed_new=no
 if [ "$state" = none ] && [ "$no_managed" -eq 0 ]; then managed_new=yes; fi
 
@@ -422,7 +448,21 @@ EOF
 7. Claude Code's managed settings (needs your password)
      $(shown "$managed_path")
        $managed_plan
-   Why: this file sends each tool call to the sensor, and usage figures too.
+   Why: this file sends each tool call and prompt to the sensor, and usage
+   figures too.
+EOF
+  if [ "$then_reads" -eq 1 ]; then cat <<EOF
+   Replies: Claude Code also sends each finished reply. The sensor looks for
+   commands and links that you could not read, such as a line of %20 and %0A.
+   It sends such a reply back to the agent once, to be written out, and warns
+   you if the next one is no better. Replies stay on this machine. The log
+   keeps why a reply was sent back, not its text.
+   To turn it off: $replies_off
+EOF
+  elif [ "$now_reads" -eq 1 ]; then echo "   Replies: Claude Code no longer sends finished replies to the sensor."
+  else about_merge
+  fi
+  cat <<EOF
    With it in place, Claude Code:
      - refuses shell, web and MCP calls if the sensor is not running
      - ignores hooks and a status line from your own settings, projects and
@@ -443,6 +483,14 @@ EOF
    claude.ai. All tools of the server that was added when Claude started are
    let through, as dynamic:hearthbot, but not a server of that name that a
    project's own files bring along.
+EOF
+    if [ "$posts" -eq 1 ]; then cat <<EOF
+   A message from such a thread that you could not read is stopped once, so
+   that it is explained. The log keeps these messages in full, as it keeps
+   every tool call.
+EOF
+    fi
+    cat <<EOF
    A yes is kept under "mcp_approved" in $(shown "$cfg"),
    a no in $(shown "$lib/no-project-chat")
    To change it later: $me -project-chat, or -no-project-chat
@@ -459,6 +507,15 @@ what_you_notice() {
   cat <<EOF
 
 What you will notice in Claude Code:
+EOF
+  if [ "$then_reads" -eq 1 ]; then cat <<EOF
+  -  if a reply asks you to paste or click something you could not read, the
+     sensor sends it back once, so that the agent explains it. It reads replies
+     on this machine only, and its log keeps the reason, not the text.
+     To turn it off: $replies_off
+EOF
+  fi
+  cat <<EOF
   -  your own hooks, plugin hooks and status line stop working, and so does /goal
   -  if the sensor is not running, shell, web and MCP calls are refused
 EOF
@@ -480,6 +537,12 @@ say no. Your answer is kept. To change it later:
   $me -project-chat, or -no-project-chat
 
 EOF
+  if [ "$posts" -eq 1 ]; then cat <<EOF
+A message from such a thread that you could not read is stopped once, so that it
+is explained. The sensor's log keeps these messages in full, on this machine.
+
+EOF
+  fi
   while :; do
     printf 'Allow project chat? [y]es, or [N]o: '
     read -r answer || answer=n
@@ -527,8 +590,60 @@ EOF
   fi
   item=6
   [ -z "$code" ] || item=7
-  if [ -n "$chat_plan" ]; then echo "  $item  project chat: $chat_plan"; fi
+  if [ -n "$chat_plan" ]; then echo "  $item  project chat: $chat_plan"; about_posts; fi
+  about_merge
   if [ "$managed_new" = yes ]; then what_you_notice; fi
+}
+
+# about_merge: for a person who connects Claude Code by hand.
+about_merge() {
+  if [ "$managed_change" = no ] && [ "$then_reads" -eq 0 ] && [ "$posts" -eq 1 ]; then case "$no_managed:$state" in
+    1:*|*:edited|*:foreign) cat <<EOF
+  -  if you connect Claude Code by hand: ~/.aiaiowe/managed-settings.json also
+     sends the agent's finished replies to the sensor. One that asks you to
+     paste or click something you could not read goes back once, so that the
+     agent explains it. Replies stay on this machine, and the log keeps the
+     reason, not the text.
+     To turn it off: $replies_off
+EOF
+  esac; fi
+}
+
+# about_posts: for a person who allows project chat with an option.
+about_posts() {
+  if [ "$posts" -eq 0 ] || [ "$chat" != on ]; then return 0; fi
+  cat <<EOF
+     A message from such a thread that you could not read is stopped once, so
+     that it is explained. The log keeps these messages in full
+EOF
+}
+
+# about_replies: what changes about replies and messages of project threads.
+about_replies() {
+  if [ "$new_replies" -eq 1 ]; then cat <<EOF
+  -  NEW: the sensor also reads the agent's finished replies. If one asks you to
+     paste or click something you could not read, it goes back once, so that the
+     agent explains it. Replies stay on this machine, and the log keeps the
+     reason, not the text.
+     To turn it off: $replies_off
+EOF
+  elif [ "$now_reads" -eq 1 ] && [ "$then_reads" -eq 0 ]; then
+    if [ "$rollback" -eq 1 ]; then cat <<EOF
+  -  finished replies are no longer checked, because $ver cannot do that.
+     A later upgrade brings the check back
+EOF
+    else echo "  -  finished replies are no longer checked, as your settings say"; fi
+  fi
+  if [ "$new_posts" -eq 0 ]; then return 0; fi
+  case "$was_chat:$chat" in
+    *:off|no:|none:*) ;;
+    *) cat <<EOF
+  -  NEW: a message from a thread of a Claude project that you could not read is
+     stopped once, so that it is explained. The log keeps these messages in
+     full, as it keeps every tool call.
+     To turn it off: $(if [ "$new_replies" -eq 1 ]; then echo 'as above'; else echo "$replies_off"; fi)
+EOF
+  esac
 }
 
 # short_change: the list for a move from one version to another.
@@ -554,6 +669,7 @@ EOF
      or where your conversation goes. A shell setting of your own is kept
 EOF
   fi
+  about_replies
   if [ "$feed" = off ]; then echo "  -  downloads: none, because you chose -no-feed"
   elif [ -n "$was_live" ]; then echo "  -  downloads: as now, the live feed, with the community feed as fallback"
   elif [ -n "$was_feed" ]; then echo "  -  downloads: as now, the list of known-bad hosts"
@@ -566,6 +682,7 @@ EOF
   if [ "$want_helper" -eq 1 ] && [ "$had_helper" -eq 0 ]; then echo "  -  NEW: $(shown "$helper") gives Claude Code its settings"; fi
   if [ -n "$code" ]; then echo "  -  -code: usage figures go to $url, never your prompts or code"; fi
   if [ -n "$chat_plan" ]; then echo "  -  project chat: $chat_plan"; fi
+  about_merge
   if [ "$managed_new" = yes ]; then what_you_notice; fi
 }
 
@@ -579,7 +696,9 @@ short_repair() {
     echo "$ver is installed already, and nothing looks wrong. This will put every file back."
   fi
   echo "The sensor restarts: $restart_costs."
-  if [ -n "$chat_plan" ]; then echo "Project chat: $chat_plan"; fi
+  about_replies
+  if [ -n "$chat_plan" ]; then echo "Project chat: $chat_plan"; about_posts; fi
+  about_merge
   if [ "$managed_new" = yes ]; then what_you_notice; fi
 }
 
@@ -720,6 +839,8 @@ note_chat() {
 
 # write_record HEADLINE: what this run did, for the person who owns the machine.
 write_record() {
+  sends='tool calls and prompts'
+  if [ -r "$managed_path" ] && reads "$(cat "$managed_path")"; then sends='tool calls, prompts and finished replies'; fi
   {
     printf '%s  %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$(id -un)" "$1"
     entry "$was_bin" "$bin" "the sensor: checks what Claude Code wants to run"
@@ -730,7 +851,7 @@ write_record() {
     entry "$was_service" "$service" "starts the sensor when you log in and keeps it running"
     entry "$was_cfg" "$cfg" "the sensor's settings; its keys and log are in the same folder"
     entry "$was_user" "$user_settings" "holds the token that lets Claude Code talk to the sensor"
-    entry "$was_managed" "$managed_path" "sends Claude Code's tool calls to the sensor, and allows no other hooks"
+    entry "$was_managed" "$managed_path" "sends Claude Code's $sends to the sensor, and allows no other hooks"
     sed 's/^/  note       /' "$tmp/notes"
   } > "$tmp/record"
   grep -qE '^  (added|changed|removed) ' "$tmp/record" || echo "  note       every file was already as it should be" >> "$tmp/record"

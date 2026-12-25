@@ -56,6 +56,10 @@ runs only the sensor's hooks. Hooks and a status line from your own settings,
 projects and plugins are ignored, and `/goal` stops working. That is on
 purpose: a hook an agent can write must not stand in for the checks.
 
+The sensor also reads each finished reply, on your machine only, and sends one
+back if it asks you to use something you could not read
+([what it reads and how to turn it off](replies.md)).
+
 ### Or with Homebrew (macOS)
 
 ```sh

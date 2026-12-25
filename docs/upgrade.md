@@ -54,7 +54,7 @@ right.
 | macOS: `~/Library/LaunchAgents/uk.aiaiowe.sensor.plist`<br>Linux: `~/.config/systemd/user/aiaiowe-sensor.service` | Starts the sensor when you log in | you |
 | `~/.aiaiowe/` | Settings, keys, evidence log | you |
 | `~/.claude/settings.json` | One added line: the token for the sensor | you |
-| macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls to the sensor and allows no other hooks | root |
+| macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls, prompts and [finished replies](replies.md) to the sensor and allows no other hooks | root |
 | `/var/log/aiaiowe-changes.log` | The record of all this | root |
 
 It also turns on one download, the signed [threat feed](intel.md), unless you

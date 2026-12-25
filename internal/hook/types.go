@@ -24,6 +24,8 @@ const (
 	EventPermissionRequest  = "PermissionRequest"
 	EventPostToolUse        = "PostToolUse"
 	EventPostToolUseFailure = "PostToolUseFailure"
+	// EventStop fires when the agent has finished its reply.
+	EventStop = "Stop"
 )
 
 // Input is the union of the fields the sensor reads from any hook event.
@@ -43,6 +45,16 @@ type Input struct {
 	ToolUseID      string          `json:"tool_use_id,omitempty"`
 	MCPServer      *MCPServer      `json:"mcp_server,omitempty"`
 	Prompt         string          `json:"prompt,omitempty"`
+}
+
+// StopInput is what the sensor reads from a Stop event. It is a type of its
+// own so that a reply cannot end up in the evidence log with an Input.
+type StopInput struct {
+	SessionID     string `json:"session_id"`
+	HookEventName string `json:"hook_event_name"`
+	// Again is set when a Stop hook already sent this turn back.
+	Again bool   `json:"stop_hook_active"`
+	Reply string `json:"last_assistant_message"`
 }
 
 // coworkTools are the tools Cowork, in the Claude desktop app, provides in

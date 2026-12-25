@@ -182,3 +182,16 @@ func TestPinnedVars(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyCheckNeverBlocks(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		doc, err := ManagedSettingsDoc(Options{Listen: "127.0.0.1:47811", TokenEnv: "T", ReplyCheck: on})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := doc["hooks"].(map[string][]matcherGroup)["Stop"]
+		if on && (len(g) != 1 || g[0].Hooks[0].OnFailure != "continue" || g[0].Hooks[0].URL != "http://127.0.0.1:47811/v0/hook/stop") || !on && g != nil {
+			t.Errorf("on=%v: %+v", on, g)
+		}
+	}
+}

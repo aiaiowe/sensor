@@ -85,6 +85,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | Any other tool (`Task`, `Agent`, `Skill`, future tools) | `block` | A new tool must not be an unmonitored path by default |
 | `Read`, `Grep`, `Glob`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit` | `continue` | Keeps developers working; these cannot reach the network on their own |
 | `UserPromptSubmit` | `continue` by default; `block` if the org opts in to prompt blocking | Blocking a developer's own prompt is an admin decision |
+| `Stop` (the finished reply) | `continue` | It helps a person to read a reply and is not a gate ([replies.md](replies.md)) |
 
 | ID | Threat | Control | Status |
 | :- | :- | :- | :- |
@@ -110,6 +111,7 @@ The sensor can be down: crash, upgrade, laptop sleep, AD2 killing it.
 | T20 | AD5 infers activity from metadata: event counts, timing to the second, size buckets, rule hits (I) | Coarse buckets, second-level time | **Accepted.** This is the price of the product; it is disclosed here and in the public schema |
 | T21 | AD5 ships a sensor update that sends content (I, E) | Open source; reproducible builds; signed releases with provenance in a public log; customers can pin versions | Partly mitigated. **Planned (Phase 2):** sensor refuses to start unless its own measurement is in the transparency log |
 | T44 | Claude Code telemetry carries content (prompts, tool input, error text, email) into the sensor (I) | Managed settings force every `OTEL_LOG_*` content option off; the OTLP decoder reads named numeric fields only; rollups pass the same `Validate()` as hooks; canary test through the real receiver | Mitigated (`TestUsageEndToEnd`, `TestFromUsage`) |
+| T93 | The agent's finished replies now reach the sensor, and could end up in a log or leave the machine (I) | The reply is read into a type of its own (`hook.StopInput`) that neither evidence nor egress can hold. Evidence keeps the kind of problem and the size; nothing goes to egress. A person can turn it off ([replies.md](replies.md)) | Mitigated (`TestReplyGoesBackOnce`). A message to a Claude project is a tool call, and local evidence keeps those in full |
 | T45 | A local process forges telemetry to inflate or hide spend (T) | Same token and loopback guard as hooks; the token comes from `otelHeadersHelper`, never the world-readable settings file; cost is labelled an estimate and reconciled with the invoice where the customer has one | Partly mitigated: a process running as the developer can read the token |
 | T46 | A stolen `upload.key` lets an attacker write records into the tenant (S, T) | Key file `0600`; server binds every key to one sensor and tenant and can revoke it; records still pass the egress contract server-side | Partly mitigated |
 | T47 | An enrolment code is intercepted and used to enrol a rogue sensor (S) | Codes work once, expire after 7 days, are stored only as a hash and are shown once, to the admin or operator who made them; attempts are rate-limited; every enrolled sensor is listed for the admin, who can revoke it | Partly mitigated: whoever uses an intercepted code first enrols, and the admin has to notice the extra sensor |
