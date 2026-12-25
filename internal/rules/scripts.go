@@ -178,7 +178,8 @@ func (w *scriptWalk) add(refs []scriptRef, depth int) {
 }
 
 func (w *scriptWalk) judge(s scriptRef) {
-	var text, part []byte
+	var text []byte
+	var part linePart
 	info := Script{Path: s.path, State: scriptJudged}
 	if s.text != nil {
 		text = []byte(*s.text)
@@ -192,14 +193,14 @@ func (w *scriptWalk) judge(s scriptRef) {
 	}
 	whole := text
 	if s.lang == "python" && len(text) > 16 && string(text[2:4]) == "\r\n" && bytes.IndexByte(text[4:16], 0) >= 0 {
-		text, part, info.State = nil, nil, scriptBinary // a .pyc file
+		text, part, info.State = nil, linePart{}, scriptBinary // a .pyc file
 	}
 	if info.State == scriptMissing {
 		return // the shell will say so
 	}
-	info.Bytes = len(text) + len(part)
+	info.Bytes = len(text) + len(part.rest)
 	if len(text) > 0 {
-		info.SHA256 = sha256Hex([]byte(withPart(string(text), string(part))))
+		info.SHA256 = sha256Hex([]byte(withPart(string(text), string(part.rest))))
 	}
 	at := len(w.r.Scripts)
 	w.r.Scripts = append(w.r.Scripts, info)
@@ -212,13 +213,14 @@ func (w *scriptWalk) judge(s scriptRef) {
 
 // readBefore is a file that was read, and its place in Result.Scripts.
 type readBefore struct {
-	text, part []byte
-	at         int
+	text []byte
+	part linePart
+	at   int
 }
 
 // pieces judges the text of a script, which is Result.Scripts[at]. part is as
 // in readParts.
-func (w *scriptWalk) pieces(s scriptRef, text, part []byte, at int) {
+func (w *scriptWalk) pieces(s scriptRef, text []byte, part linePart, at int) {
 	if len(text) == 0 {
 		return
 	}
@@ -232,7 +234,7 @@ func (w *scriptWalk) pieces(s scriptRef, text, part []byte, at int) {
 			w.piece(s, p, src, cut, at)
 		}
 		if lang != "sh" && lang != "make" && lang != "npm" && !time.Now().After(w.until) {
-			w.packed(s, lang, src, string(part))
+			w.packed(s, lang, src, part)
 		}
 	}
 	if time.Now().After(w.until) {
@@ -245,13 +247,16 @@ func (w *scriptWalk) pieces(s scriptRef, text, part []byte, at int) {
 
 // packed asks about code that is mostly encoded text and runs what it makes of
 // it, unless an earlier rule has named this file for that already.
-func (w *scriptWalk) packed(s scriptRef, lang, src, part string) {
+func (w *scriptWalk) packed(s scriptRef, lang, src string, part linePart) {
 	named := func(t Trigger) bool { return strings.Contains(t.Text, "  ("+s.name+" ") }
 	if slices.ContainsFunc(w.r.Hits, func(h Hit) bool { return h.RuleID == BashObfuscated && slices.ContainsFunc(h.Found, named) }) {
 		return
 	}
-	src = withPart(src, part)
-	word, at, ok := packed(lang, src)
+	src = withPart(src, string(part.rest))
+	if part.start != nil {
+		src = src[:maxScriptBytes] + "\n" + string(part.start) + src[maxScriptBytes:]
+	}
+	word, at, ok := packed(lang, cmp.Or(s.path, s.name), src)
 	if !ok {
 		return
 	}
@@ -271,7 +276,7 @@ func (w *scriptWalk) packed(s scriptRef, lang, src, part string) {
 
 const packedReason = "Most of this script is encoded text or a long list, and it can run what it makes of that, so reading it may not show what it does."
 
-// withPart puts part, as in readParts, back in its place.
+// withPart puts the rest of a line, as in linePart, back in its place.
 func withPart(text, part string) string {
 	if part == "" {
 		return text

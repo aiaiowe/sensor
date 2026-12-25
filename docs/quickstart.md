@@ -58,7 +58,9 @@ purpose: a hook an agent can write must not stand in for the checks.
 
 The sensor also reads each finished reply, on your machine only, and sends one
 back if it asks you to use something you could not read
-([what it reads and how to turn it off](replies.md)).
+([what it reads and how to turn it off](replies.md)). It refuses a question,
+a plan or a command if the agent's words for it look like a notice from the sensor
+([who is asking, and how to turn this off](who-is-asking.md)).
 
 ### Or with Homebrew (macOS)
 

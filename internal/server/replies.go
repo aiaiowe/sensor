@@ -12,18 +12,18 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/notice"
-	"github.com/aiaiowe/sensor/internal/readable"
 )
 
-// replyFinding is what evidence keeps about a reply that a person could not
-// read: why, and what the sensor did. Never the text.
+// replyFinding is what evidence keeps about words for the person that were
+// sent back: why, and how long they were. Never the text.
 type replyFinding struct {
 	Kinds []string `json:"kinds"`
 	Bytes int      `json:"bytes"`
 }
 
 // handleStop reads the agent's finished reply. One that hands the person
-// something unreadable goes back once; after that the person is warned.
+// something unreadable, or poses as the sensor, goes back once; after that
+// the person is warned.
 // Nothing about it goes to egress.
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -36,26 +36,27 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "event mismatch", http.StatusBadRequest)
 		return
 	}
-	var fs []readable.Finding
+	var again, warn string
+	var kinds []string
 	if s.ReplyCheck { // Claude Code may still send replies after it was turned off
-		fs = readable.Check(in.Reply)
+		again, warn, kinds = notice.Judge(in.Reply, notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}, notice.ReplyCheckOff)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if len(fs) == 0 {
+	if len(kinds) == 0 {
 		return
 	}
-	decision, out := "block", any(hook.BlockOutput{Decision: "block", Reason: notice.AskAgain(fs)})
+	decision, out := "block", any(hook.BlockOutput{Decision: "block", Reason: again})
 	if in.Again {
 		// Whoever sent it back, another round could go on for ever.
-		decision, out = "none", hook.NoticeOutput{SystemMessage: notice.StillUnreadable(fs, notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}, notice.ReplyCheckOff)}
+		decision, out = "none", hook.NoticeOutput{SystemMessage: warn}
 	}
 	_ = json.NewEncoder(w).Encode(out)
-	s.replyEvidence(in.SessionID, decision, fs, len(in.Reply), time.Since(start))
+	s.replyEvidence(&hook.Input{SessionID: in.SessionID, HookEventName: hook.EventStop}, decision, kinds, len(in.Reply), time.Since(start))
 }
 
-func (s *Server) replyEvidence(session, decision string, fs []readable.Finding, size int, took time.Duration) {
-	if _, err := s.Evidence.Append(evidenceBody{Kind: "reply", Input: &hook.Input{SessionID: session, HookEventName: hook.EventStop}, Decision: decision,
-		Reply: &replyFinding{Kinds: readable.Kinds(fs), Bytes: size}, LatencyUS: took.Microseconds(), Actor: s.actor}, s.Now()); err != nil {
+func (s *Server) replyEvidence(in *hook.Input, decision string, kinds []string, size int, took time.Duration) {
+	if _, err := s.Evidence.Append(evidenceBody{Kind: "reply", Input: &hook.Input{SessionID: in.SessionID, HookEventName: in.HookEventName, ToolName: in.ToolName}, Decision: decision,
+		Reply: &replyFinding{Kinds: kinds, Bytes: size}, LatencyUS: took.Microseconds(), Actor: s.actor}, s.Now()); err != nil {
 		s.evidenceErrs.Add(1)
 		s.Log.Error("evidence append failed", "err", err)
 	}
@@ -80,33 +81,34 @@ func (p *posts) first(key string) bool {
 	return true
 }
 
-// unreadablePost adds a warning to the question about a message that a rule
+// warnPost adds a warning to the question about a message that a rule
 // already asks about.
-func (s *Server) unreadablePost(in *hook.Input, decision string, style notice.Style) string {
+func (s *Server) warnPost(in *hook.Input, decision string, style notice.Style) string {
 	if !s.ReplyCheck || decision != "ask" {
 		return ""
 	}
-	fs := readable.Check(in.ProjectPost())
-	if len(fs) == 0 {
+	_, warn, kinds := notice.Judge(in.ProjectPost(), style, notice.ReplyCheckOff)
+	if len(kinds) == 0 {
 		return ""
 	}
-	return "\n\n" + notice.StillUnreadable(fs, style, notice.ReplyCheckOff)
+	return "\n\n" + warn
 }
 
 // checkPost judges a message that a thread of a Claude project posts to the
 // person. There the reply is a tool call, so it is stopped before the person
 // sees it. It returns nil if there is nothing to say.
-func (s *Server) checkPost(in *hook.Input, style notice.Style) (out any, decision string, fs []readable.Finding) {
+func (s *Server) checkPost(in *hook.Input, style notice.Style) (out any, decision string, kinds []string) {
 	text := in.ProjectPost()
 	if text == "" {
 		return nil, "", nil
 	}
-	if fs = readable.Check(text); len(fs) == 0 {
+	again, warn, kinds := notice.Judge(text, style, notice.ReplyCheckOff)
+	if len(kinds) == 0 {
 		return nil, "", nil
 	}
 	if s.posts.first(in.SessionID + "\x00" + in.PromptID) {
 		return hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{HookEventName: hook.EventPreToolUse,
-			PermissionDecision: "deny", PermissionDecisionReason: notice.AskAgain(fs)}}, "deny", fs
+			PermissionDecision: "deny", PermissionDecisionReason: again}}, "deny", kinds
 	}
-	return hook.NoticeOutput{SystemMessage: notice.StillUnreadable(fs, style, notice.ReplyCheckOff)}, "none", fs
+	return hook.NoticeOutput{SystemMessage: warn}, "none", kinds
 }

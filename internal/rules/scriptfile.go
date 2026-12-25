@@ -45,15 +45,16 @@ var scriptReads = make(chan struct{}, 8)
 // gives up after limit: a file system may hang, and the decision may not.
 // named says that an interpreter was told to run the file. part is as in
 // readParts.
-func readScript(p string, named bool, skip func(string) bool, limit time.Duration) (text, part []byte, state string) {
+func readScript(p string, named bool, skip func(string) bool, limit time.Duration) (text []byte, part linePart, state string) {
 	type result struct {
-		b, part []byte
-		state   string
+		b     []byte
+		part  linePart
+		state string
 	}
 	select {
 	case scriptReads <- struct{}{}:
 	default:
-		return nil, nil, scriptUnreadable
+		return nil, linePart{}, scriptUnreadable
 	}
 	done := make(chan result, 1)
 	go func() {
@@ -67,7 +68,7 @@ func readScript(p string, named bool, skip func(string) bool, limit time.Duratio
 	case r := <-done:
 		return r.b, r.part, r.state
 	case <-t.C:
-		return nil, nil, scriptUnreadable
+		return nil, linePart{}, scriptUnreadable
 	}
 }
 
@@ -76,53 +77,93 @@ func readFile(p string, named bool, skip func(string) bool) ([]byte, string) {
 	return b, state
 }
 
+// linePart is a line of a long file that starts before the end that is read.
+type linePart struct {
+	rest  []byte // what the end holds of it, if another line follows
+	start []byte // its first bytes, if it is a source map that starts in the part that is not read
+}
+
 // readParts reads the start and the end of the file at p. The end may start
 // inside a line. That part of a line is not in text, because it does not read
 // as shell or code; it is returned as part.
-func readParts(p string, named bool, skip func(string) bool) (text, part []byte, state string) {
+func readParts(p string, named bool, skip func(string) bool) (text []byte, part linePart, state string) {
 	real, err := filepath.EvalSymlinks(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, scriptMissing
+		return nil, part, scriptMissing
 	} else if err != nil {
-		return nil, nil, scriptUnreadable
+		return nil, part, scriptUnreadable
 	}
 	if skip != nil && skip(real) {
-		return nil, nil, scriptSkipped
+		return nil, part, scriptSkipped
 	}
 	// Not a pipe or a device, which could block or never end.
 	i, err := os.Stat(real)
 	if err == nil && i.IsDir() {
-		return nil, nil, scriptMissing // nothing runs a folder
+		return nil, part, scriptMissing // nothing runs a folder
 	} else if err != nil || !i.Mode().IsRegular() {
-		return nil, nil, scriptUnreadable
+		return nil, part, scriptUnreadable
 	}
 	size := i.Size()
 	f, err := os.Open(real)
 	if err != nil {
-		return nil, nil, scriptUnreadable
+		return nil, part, scriptUnreadable
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxScriptBytes+1))
 	if err != nil {
-		return nil, nil, scriptUnreadable
+		return nil, part, scriptUnreadable
 	}
 	if isProgram(b, named) {
-		return nil, nil, scriptBinary
+		return nil, part, scriptBinary
 	}
 	if len(b) > maxScriptBytes {
 		b = b[:maxScriptBytes]
 		tail, err := io.ReadAll(io.LimitReader(io.NewSectionReader(f, max(maxScriptBytes, size-maxScriptTail), maxScriptTail), maxScriptTail))
 		if err != nil {
-			return nil, nil, scriptUnreadable
+			return nil, part, scriptUnreadable
 		}
-		if size-maxScriptTail > maxScriptBytes { // starts inside a line
+		if at := size - maxScriptTail; at > maxScriptBytes { // starts inside a line
+			part.start = sourceMapStart(f, at, tail)
 			if i := bytes.IndexByte(tail, '\n'); i >= 0 {
-				part, tail = tail[:i+1], tail[i+1:]
+				part.rest, tail = tail[:i+1], tail[i+1:]
 			}
 		}
 		return append(b, tail...), part, scriptCut
 	}
-	return b, nil, scriptJudged
+	return b, part, scriptJudged
+}
+
+// sourceMapStart returns the first bytes of the last line of f, if that line is
+// a source map which starts after what is read of the start of the file. tail
+// is the end of the file, from at on.
+func sourceMapStart(f io.ReaderAt, at int64, tail []byte) []byte {
+	const (
+		block = 64 << 10
+		most  = 16 << 20 // read back at most this far
+	)
+	for _, c := range bytes.TrimRight(tail, " \t\r\n") {
+		if !inEncoded[c] {
+			return nil
+		}
+	}
+	b := make([]byte, block)
+	for low := max(maxScriptBytes, at-most); at > low; {
+		n := min(block, at-low)
+		at -= n
+		if _, err := f.ReadAt(b[:n], at); err != nil {
+			return nil
+		}
+		i := bytes.LastIndexByte(b[:n], '\n')
+		if i < 0 {
+			continue
+		}
+		start := make([]byte, 128)
+		if _, err := f.ReadAt(start, at+int64(i)+1); err != nil || !bytes.HasPrefix(start[1:], []byte("/# sourceMappingURL=")) {
+			return nil
+		}
+		return start
+	}
+	return nil
 }
 
 // isProgram reports a file that no script reader takes. A zero byte is not

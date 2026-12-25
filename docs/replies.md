@@ -13,6 +13,8 @@ An agent may hand you a command to paste, or a link to click, that is harmless a
 
 The encoded form may stay if the reply also shows what it says. The sensor decodes it and compares. A command must be written out exactly, with `(secret)` in place of a password if there is one; for the text in a link or a mail, the words must match. A link that shows another address may stay if the reply names the host that it opens. A comment, a tooltip or a link target does not count, because you do not see it.
 
+A reply that copies a notice from the sensor goes back as well: see [who is asking](who-is-asking.md). A notice in a code block or a quotation may stay.
+
 These stay quiet: commit IDs, SHA-256 values, SSH keys, signatures, certificates, web tokens, search and sign-in links, addresses in other alphabets, file names with spaces, and encoded text in source code (a block marked `go`, `json` and so on, from a list in `internal/readable/markdown.go`; any other name counts as a command). Data that a command decodes and then runs is sent back whatever it looks like.
 
 ## Limits

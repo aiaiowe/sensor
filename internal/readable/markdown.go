@@ -59,6 +59,7 @@ type doc struct {
 	parts []part
 	found []Finding       // links that show another address
 	seen  strings.Builder // what the person sees: no comments, titles or targets of links
+	texts [][]string      // the paragraphs around the code, as written
 }
 
 // codeBlock is what the lines being read belong to.
@@ -178,6 +179,7 @@ func split(reply string) *doc {
 	if b != nil {
 		closeBlock(false) // never closed
 	}
+	d.texts = texts
 	d.prose(texts)
 	return d
 }

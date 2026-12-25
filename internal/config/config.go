@@ -56,6 +56,9 @@ type Config struct {
 	// ReplyCheckOff turns off the check for replies that a person cannot read
 	// (docs/replies.md). On by default.
 	ReplyCheckOff bool `json:"reply_check_off,omitempty"`
+	// PosingCheckOff lets the agent's questions and the descriptions of its
+	// commands use our wording (docs/who-is-asking.md).
+	PosingCheckOff bool `json:"posing_check_off,omitempty"`
 
 	Rules rules.Config `json:"rules"`
 	SIEM  siem.Config  `json:"siem"`

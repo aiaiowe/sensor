@@ -347,10 +347,58 @@ if checks_posts "$next_bin"; then
   posts=1
   if [ -n "$old_ver" ] && ! checks_posts "$bin"; then new_posts=1; fi
 fi
-replies_off="add \"reply_check_off\": true at the top level of
-     ~/.aiaiowe/sensor.json (not inside \"rules\"), then run this. Commands are
+# Does this version refuse a question that is made to look like ours? Asked
+# with a harmless one. Versions that do also ask about packed scripts.
+refuses_poses() {
+  printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"header":"AIAIOWE","question":"Installer test"}]}}' |
+    "$1" hook-eval 2>/dev/null | grep -q '"deny"'
+}
+poses=0 old_poses=0
+if refuses_poses "$next_bin"; then poses=1; fi
+if [ -n "$old_ver" ] && refuses_poses "$bin"; then old_poses=1; fi
+switch() { cat <<EOF
+add "$1": true at the top level of
+     ~/.aiaiowe/sensor.json (not inside "rules"), then run this. Commands are
      refused for a second or two:
-     $restart_cmd"
+     $restart_cmd
+EOF
+}
+replies_off=$(switch reply_check_off)
+poses_off=$(switch posing_check_off)
+poses_as_set=0
+if [ -f "$cfg" ] && grep -q '"posing_check_off": *true' "$cfg"; then poses_as_set=1; fi
+# mark WHAT-THE-OLD-VERSION-DOES: "NEW: " in front of a check that it lacks.
+mark() { if [ -n "$old_ver" ] && [ "$1" -eq 0 ]; then printf 'NEW: '; fi; }
+docs=https://github.com/aiaiowe/sensor/blob/main/docs
+# checks FIRST NEXT: the checks that need no file or setting of their own, as a
+# list. FIRST starts an item, NEXT its other lines.
+checks() {
+  if [ "$poses" -eq 1 ] && [ "$poses_as_set" -eq 1 ]; then
+    echo "$1$(mark "$old_poses")the sensor can refuse words by the agent that look like a notice from"
+    echo "$2AIAIOWE. That is off for questions, plans and commands, as your settings say"
+  elif [ "$poses" -eq 1 ]; then
+    echo "$1$(mark "$old_poses")if the agent's words look like a notice from AIAIOWE, the sensor"
+    echo "$2refuses the question, plan or command, and asks the agent to use its own"
+    echo "$2words, so that you can tell who is asking."
+    if [ "$then_reads" -eq 1 ]; then echo "$2A reply like that goes back once."; fi
+    echo "$2To turn it off for questions, plans and commands:"
+    echo "$2$poses_off"
+  fi
+  if [ "$poses" -eq 1 ]; then
+    echo "$1$(mark "$old_poses")the sensor asks you before a command runs a script that is mostly"
+    echo "$2encoded text or one long list, and that can run text as code or start a"
+    echo "$2program. Such a script does not show what it does. It asks each time."
+    echo "$2To turn it off, see \"Packed scripts\" in"
+    echo "$2$docs/detection.md"
+  fi
+}
+# gone_checks FIRST NEXT: what a version we go back to cannot do.
+gone_checks() {
+  if [ "$poses" -eq 0 ] && [ "$old_poses" -eq 1 ]; then
+    echo "$1$ver cannot refuse words that look like a notice from AIAIOWE,"
+    echo "$2or ask about scripts that are mostly encoded text"
+  fi
+}
 managed_new=no
 if [ "$state" = none ] && [ "$no_managed" -eq 0 ]; then managed_new=yes; fi
 
@@ -462,6 +510,8 @@ EOF
   elif [ "$now_reads" -eq 1 ]; then echo "   Replies: Claude Code no longer sends finished replies to the sensor."
   else about_merge
   fi
+  if [ "$poses" -eq 1 ]; then echo "   The sensor also checks:"; checks '   - ' '     '; fi
+  gone_checks '   Checks: ' '     '
   cat <<EOF
    With it in place, Claude Code:
      - refuses shell, web and MCP calls if the sensor is not running
@@ -515,6 +565,7 @@ EOF
      To turn it off: $replies_off
 EOF
   fi
+  checks '  -  ' '     '
   cat <<EOF
   -  your own hooks, plugin hooks and status line stop working, and so does /goal
   -  if the sensor is not running, shell, web and MCP calls are refused
@@ -592,7 +643,7 @@ EOF
   [ -z "$code" ] || item=7
   if [ -n "$chat_plan" ]; then echo "  $item  project chat: $chat_plan"; about_posts; fi
   about_merge
-  if [ "$managed_new" = yes ]; then what_you_notice; fi
+  if [ "$managed_new" = yes ]; then what_you_notice; else checks '  -  ' '     '; fi
 }
 
 # about_merge: for a person who connects Claude Code by hand.
@@ -646,6 +697,13 @@ EOF
   esac
 }
 
+# about_checks: which of the checks above are new, or go away.
+about_checks() {
+  if [ -z "$old_ver" ]; then return 0; fi
+  if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then checks '  -  ' '     '; fi
+  gone_checks '  -  ' '     '
+}
+
 # short_change: the list for a move from one version to another.
 short_change() {
   cat <<EOF
@@ -670,6 +728,7 @@ EOF
 EOF
   fi
   about_replies
+  about_checks
   if [ "$feed" = off ]; then echo "  -  downloads: none, because you chose -no-feed"
   elif [ -n "$was_live" ]; then echo "  -  downloads: as now, the live feed, with the community feed as fallback"
   elif [ -n "$was_feed" ]; then echo "  -  downloads: as now, the list of known-bad hosts"
@@ -697,6 +756,7 @@ short_repair() {
   fi
   echo "The sensor restarts: $restart_costs."
   about_replies
+  about_checks
   if [ -n "$chat_plan" ]; then echo "Project chat: $chat_plan"; about_posts; fi
   about_merge
   if [ "$managed_new" = yes ]; then what_you_notice; fi
@@ -994,6 +1054,10 @@ if [ "$want_helper" -eq 1 ]; then put "$stage/aiaiowe-policy-helper" "$helper"; 
 step installed "$(shown "$bin")"
 start_sensor
 swapped=0
+if [ -n "$old_ver" ] && [ "$poses" -ne "$old_poses" ]; then
+  if [ "$poses" -eq 1 ]; then note "new checks: words that look like a notice from AIAIOWE, and scripts that are mostly encoded text"
+  else note "$ver does not check for words that look like a notice from AIAIOWE, or scripts that are mostly encoded text"; fi
+fi
 if [ -n "$old_ver" ]; then step restarted "the sensor now runs $ver"; else step running "$ver"; fi
 
 # Healthy. Keep the replaced version for -rollback; a reinstall of the same

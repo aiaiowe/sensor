@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -119,10 +120,18 @@ func encodedBytes(s string) (total, rest int) {
 	return max(total, numbers, lines), rest
 }
 
+// reFarLetter is the escape of a letter after \u00ff. Code that somebody hides
+// has few of them, tables of letters many, as in iconv-lite, which is part of
+// every web server built with Express.
+var reFarLetter = regexp.MustCompile(`\\u(?:[1-9A-Fa-f][0-9A-Fa-f]|0[1-9A-Fa-f])[0-9A-Fa-f]{2}`)
+
 // mostlyEncoded reports that half of s or more is encoded text.
 func mostlyEncoded(s string) bool {
 	if len(s) < minPacked {
 		return false
+	}
+	if strings.Contains(s, `\u`) {
+		s = reFarLetter.ReplaceAllString(s, "~~~~~~")
 	}
 	n, rest := encodedBytes(s)
 	return n > 0 && n*2 >= rest
@@ -135,8 +144,11 @@ var (
 	reRunsText = regexp.MustCompile(`(?:^|[^-.\w]|\b(?:globalThis|global|window|self)\s*\??\.\s*|\b(?:instance|class|module)_)eval\b|-eval\s*\(|(?:^|[^.\w])compile\s*\(` +
 		`|\bFunction\s*(?:/\*[^*]*\*/\s*)?(?:\?\.\s*)?\(|\bFunction\s*\.\s*(?:apply|call|bind)\b|\(\s*Function\s*[,)]|=\s*Function\s*[;,\n]|\.\s*constructor\s*\(|\[\s*["'\x60]constructor["'\x60]\s*\]\s*\(` +
 		`|\brunIn\w*Context\b|\bcompileFunction\b|\bvm\s*\.\s*Script\b|\._compile\b|\bdata:(?:text|application)/javascript`)
-	rePythonRuns = regexp.MustCompile(`(?:^|[^.\w]|\b(?:builtins|__builtins__)\s*\.\s*)(?:eval|exec|compile)\s*(?:\\\r?\n\s*)?\(|=\s*(?:eval|exec)\s*[;#\r\n]|\(\s*(?:eval|exec)\s*[,)]|\bimport\s+builtins\s+as\b`)
-	rePerlRuns   = regexp.MustCompile(`(?:^|[^-.\w$@%])eval\s*[^{\s]|/[a-z]*ee[a-z]*\s*;`)
+	rePythonRuns = regexp.MustCompile(`(?:^|[^.\w]|\b(?:builtins|__builtins__)\s*\.\s*)(?:eval|exec)\s*(?:\\\r?\n\s*)?\(|\bcompile\s*\([^\n]*["'](?:exec|eval|single)["']|=\s*(?:eval|exec)\s*[;#\r\n]|\(\s*(?:eval|exec)\s*[,)]|\bimport\s+builtins\s+as\b` +
+		`|\b__import__\s*\(\s*["']builtins["']|\[\s*["'](?:eval|exec)["']\s*\]\s*\(|\bgetattr\s*\([^\n]*,\s*["'](?:eval|exec)["']\s*\)`)
+	// A function of its own with that name.
+	rePythonDef = regexp.MustCompile(`\bdef\s+(?:eval|exec)\b`)
+	rePerlRuns  = regexp.MustCompile(`(?:^|[^-.\w$@%])eval\s*[^{\s]|/[msixpodualngcr]*ee[msixpodualngcr]*\s*;`)
 )
 
 // reStarts finds what starts a program, or loads a file whose name is in a
@@ -149,16 +161,44 @@ var reStarts = regexp.MustCompile(`\bchild_process\b|\bworker_threads\b|\bBun\.(
 // reStartsBare finds the same in Ruby, PHP and Perl, which need no brackets.
 var reStartsBare = regexp.MustCompile("(?:^|[^.\\w])(?:exec|system)\\s*[\"'$]|(?:^|\\W)(?:qx|%x)\\s*[{(\\[/!|]|\\b(?:include|require|load)(?:_once)?\\s*\\(?\\s*[\"']?\\$|`[^`\\n]*[$#][^`\\n]*`")
 
-// reDecodes finds what turns encoded text into something else. Not .decode()
-// alone, with which Python reads the output of a program.
-var reDecodes = regexp.MustCompile(`(?i:\b[ab](?:16|32|64|85)decode|decode_?(?:base)?64|decodebytes|uudecode|decodeuri|decompress|uncompress|inflate|gunzip|unhexlify|fromhex|hex2bin|fromcharcode|fromcodepoint|rot_?13|base64)|\bcodecs\b|\bunescape\b|\bunpack1?\b|\bpack\s*\(?\s*["']|\batob\b|\bBuffer\.from\b|\bUint8Array\b|\bbytearray\b|\bchr\b|\b(?:parseInt|int)\s*\([^()\n]*,\s*16\s*\)|,\s*["'\x60]hex["'\x60]\s*\)|\bxxd\b`)
+// reDecodes finds what turns encoded text into something else. Not what only
+// encodes, .decode() alone, with which Python reads the output of a program, or
+// a number such as int(x, 16) or chr(65).
+var reDecodes = regexp.MustCompile(`(?i:\b[ab](?:16|32|64|85)decode|decode_?(?:base)?64|base64[._]?(?:strict_|urlsafe_)?decode|base64["',\s]+-(?:d|-decode)|decodebytes|uudecode|decodeuri|decompress|uncompress|inflate|gunzip|unhexlify|fromhex|hex2bin|fromcharcode|fromcodepoint|rot_?13)` +
+	`|\bcodecs\b|\bunescape\b|\bunpack1?\b|\bpack\s*\(?\s*["']|\batob\b|\bBuffer\.from\b|\bUint8Array\b|\bbytearray\b|\bxxd\b|,\s*["'\x60](?:hex|base64(?:url)?)["'\x60]\s*\)` +
+	`|\bchr\s*(?:[,)]|\(?\s*[^\s\d(,)])|\bbytes\s*\(\s*[\[(]?\s*int\b|\bint\s*\([^()\n]*\[[^\]\n]*:[^\]\n]*\]\s*,\s*16\s*\)|\bparseInt\s*\([^()\n]*,\s*16\s*\)`)
 
 // reSourceMap is what a build tool leaves as the last line for a debugger. The
 // base64 starts with {"version":3, with or without spaces.
 var reSourceMap = regexp.MustCompile(`(?:^|\n)//[#@] sourceMappingURL=data:application/json;(?:charset=[\w-]+;)?base64,(?:eyJ2ZXJzaW9uIjo|ewogICJ2ZXJzaW9uIjog)[\w+/=]*\s*$`)
 
-// reReadsFiles finds code that may take its text out of such a comment.
-var reReadsFiles = regexp.MustCompile(`\b__filename\b|\bimport\.meta\b|\bargv\b|\breadFile|\bBun\.file\b|\breadTextFile`)
+// readsMap reports that code may take its text out of such a comment at its own
+// end: it names the comment, or opens the file that it is in. That a command
+// line tool mentions argv or __filename says nothing.
+func readsMap(name, code string) bool {
+	if strings.Contains(code, "base64,") || strings.Contains(code, "sourceMapping") || reReadsSelf.MatchString(code) {
+		return true
+	}
+	name = filepath.Base(name)
+	for from := 0; ; {
+		i := strings.Index(code[from:], name)
+		if i < 0 {
+			return false
+		}
+		from += i
+		if reReader.MatchString(code[max(0, from-80):from]) {
+			return true
+		}
+		from += len(name)
+	}
+}
+
+var (
+	reReader    = regexp.MustCompile(`(?:` + reader + `)[^\n]*$`)
+	reReadsSelf = regexp.MustCompile(`(?:` + reader + `)[^\n]{0,60}(?:\b__filename\b|\bargv\s*\[\s*1\s*\]|\bimport\.meta\b)|=\s*(?:__filename|import\.meta\.(?:url|filename|path))\s*[;,\n]`)
+)
+
+const reader = `\breadFile|\bcreateReadStream|\breadTextFile|\bBun\.file|\b(?:open|exec|execFile|spawn)(?:Sync)?\s*\(|\bfetch\s*\(`
 
 // squash cuts the middle out of long words and lists of numbers, which would
 // make the searches slow. A call or a name that is given away stands at an end.
@@ -200,7 +240,7 @@ func squash(s string) (out string, back func(int) int) {
 
 // packed finds a script that is mostly encoded text and runs what it makes of
 // it. It returns the word that does so, and where it is.
-func packed(lang, s string) (word string, at int, ok bool) {
+func packed(lang, name, s string) (word string, at int, ok bool) {
 	if !mostlyEncoded(s) {
 		return "", 0, false
 	}
@@ -208,6 +248,7 @@ func packed(lang, s string) (word string, at int, ok bool) {
 	switch lang {
 	case "python":
 		runs = rePythonRuns
+		s = rePythonDef.ReplaceAllStringFunc(s, func(d string) string { return strings.Repeat("_", len(d)) })
 	case "perl":
 		runs, bare = rePerlRuns, true
 	case "ruby", "php", "other":
@@ -215,7 +256,7 @@ func packed(lang, s string) (word string, at int, ok bool) {
 	default: // JavaScript
 		if loc := reSourceMap.FindStringIndex(s); loc != nil {
 			rest := s[:loc[0]]
-			if !strings.Contains(rest, "sourceMappingURL") && !(reReadsFiles.MatchString(rest) && reDecodes.MatchString(rest)) {
+			if !readsMap(name, rest) {
 				if !mostlyEncoded(rest) {
 					return "", 0, false
 				}
@@ -233,19 +274,25 @@ func packed(lang, s string) (word string, at int, ok bool) {
 	if loc == nil {
 		return "", 0, false
 	}
-	// The match may start with what stands before the word.
-	const around = " \t\r\n([{=;,\"'`$|/!\\"
-	word = strings.TrimLeft(short[loc[0]:loc[1]], around)
-	at = back(loc[1] - len(word))
-	// Only the name: a comment or an argument after it may hold a secret.
-	if i := strings.IndexFunc(word, func(c rune) bool { return !strings.ContainsRune("._%:/ ", c) && !isWordRune(c) }); i > 0 {
-		word = word[:i]
-	}
-	word, _, _ = strings.Cut(word, "/*")
-	word, _, _ = strings.Cut(word, " import")
-	return strings.TrimRight(word[:min(len(word), 40)], around), at, true
+	word = wordFor(short[loc[0]:loc[1]])
+	i := max(0, strings.Index(short[loc[0]:loc[1]], word))
+	return word, back(loc[0] + i), true
 }
 
-func isWordRune(c rune) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+// wordFor says what a match runs, in words that are not from the script: what
+// stands around the name may be a secret.
+func wordFor(match string) string {
+	if m := strings.TrimSpace(match); len(m) > 1 && m[0] == '`' && m[len(m)-1] == '`' {
+		return "a command in backticks"
+	}
+	for _, w := range []string{
+		"child_process", "worker_threads", "create_subprocess", "subprocess", "compileFunction", "runInContext", "runInNewContext", "runInThisContext", "vm.Script", "_compile", "Function", "constructor", "data:text/javascript", "data:application/javascript",
+		"builtins", "pickle", "marshal", "runpy", "pty.spawn", "Bun", "bun", "Deno.Command", "shell_exec", "passthru", "proc_open", "pcntl_exec", "from os import", "os.system", "os.popen", "os.exec", "os.spawn", "os.posix_spawn",
+		"compile", "eval", "exec", "system", "popen", "qx", "%x", "require", "include", "import", "load",
+	} {
+		if strings.Contains(match, w) {
+			return w
+		}
+	}
+	return "s///ee" // all that is left
 }

@@ -13,7 +13,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/notice"
-	"github.com/aiaiowe/sensor/internal/readable"
+	"github.com/aiaiowe/sensor/internal/posing"
 	"github.com/aiaiowe/sensor/internal/rules"
 )
 
@@ -135,6 +135,14 @@ func cmdHookEval(args []string) error {
 		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
 	}
 	res := e.Evaluate(&in)
+	if pose := posing.Call(&in); pose != "" && res.Action < rules.ActionDeny {
+		out := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{HookEventName: hook.EventPreToolUse,
+			PermissionDecision: "deny", PermissionDecisionReason: notice.OwnWords(pose) + versionSuffix()}}
+		if !*unattended {
+			out.SystemMessage = notice.Refused(in.ToolName, pose, notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))}, notice.HookEvalPosingOff)
+		}
+		return json.NewEncoder(os.Stdout).Encode(out)
+	}
 	if res.Action < rules.ActionAsk {
 		return nil // nothing to object to: allow the call to proceed
 	}
@@ -170,8 +178,8 @@ func cmdHookEval(args []string) error {
 }
 
 // postEval tells the agent when a message that a thread of a Claude project
-// posted holds something a person cannot read. The message is already out, so
-// the answer carries no decision: it cannot stop a message or start a loop.
+// posted holds something a person cannot read, or poses as the sensor. The
+// message is already out, so the answer carries no decision.
 func postEval(in *hook.Input) error {
 	server, tool := hook.MCPTool(in.ToolName)
 	if server != "hearthbot" || tool != "post_message" && tool != "edit_message" {
@@ -184,36 +192,34 @@ func postEval(in *hook.Input) error {
 	var text string
 	_ = json.Unmarshal(in.ToolInput, &v)
 	_ = json.Unmarshal(v["text"], &text)
-	if text == "" {
-		return nil
-	}
-	fs := readable.Check(text)
-	if len(fs) == 0 {
+	advice := notice.FixPost(text)
+	if advice == "" {
 		return nil
 	}
 	return json.NewEncoder(os.Stdout).Encode(hook.PostToolUseOutput{
 		HookSpecificOutput: hook.PostToolUseContext{
 			HookEventName:     hook.EventPostToolUse,
-			AdditionalContext: notice.FixPost(fs) + versionSuffix(),
+			AdditionalContext: advice + versionSuffix(),
 		},
 	})
 }
 
-// replyEval sends back, once, a reply that a person cannot read. It keeps no
-// state: Claude Code itself says whether the turn was sent back before.
+// replyEval sends back, once, a reply that a person cannot read or that poses
+// as the sensor. It keeps no state: Claude Code itself says whether the turn
+// was sent back before.
 func replyEval(raw []byte) error {
 	var in hook.StopInput
 	if json.Unmarshal(raw, &in) != nil {
 		return nil // never a gate
 	}
-	fs := readable.Check(in.Reply)
-	if len(fs) == 0 {
+	again, warn, kinds := notice.Judge(in.Reply, notice.Style{}, notice.HookEvalReplyOff)
+	if len(kinds) == 0 {
 		return nil
 	}
 	if in.Again {
-		return json.NewEncoder(os.Stdout).Encode(hook.NoticeOutput{SystemMessage: notice.StillUnreadable(fs, notice.Style{}, notice.HookEvalReplyOff) + versionSuffix()})
+		return json.NewEncoder(os.Stdout).Encode(hook.NoticeOutput{SystemMessage: warn + versionSuffix()})
 	}
-	return json.NewEncoder(os.Stdout).Encode(hook.BlockOutput{Decision: "block", Reason: notice.AskAgain(fs) + versionSuffix()})
+	return json.NewEncoder(os.Stdout).Encode(hook.BlockOutput{Decision: "block", Reason: again + versionSuffix()})
 }
 
 // objectOrEmpty reports whether tool_input is absent, JSON null, or a JSON

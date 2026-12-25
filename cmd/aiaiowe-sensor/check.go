@@ -242,6 +242,7 @@ func recentBlocks(path string, n int) ([]string, error) {
 	}
 	defer f.Close()
 	var out []string
+	var why string
 	r := bufio.NewReader(f)
 	for {
 		line, err := r.ReadBytes('\n')
@@ -251,7 +252,7 @@ func recentBlocks(path string, n int) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s, ok := describeBlock(line); ok {
+		if s, ok := describeBlock(line, &why); ok {
 			out = append(out, s)
 			if len(out) > n {
 				out = out[1:]
@@ -260,9 +261,14 @@ func recentBlocks(path string, n int) ([]string, error) {
 	}
 }
 
-func describeBlock(line []byte) (string, bool) {
+// describeBlock puts a denied call in one line. A call that was refused for
+// its words, and not by a rule, has a record of its own just before it that
+// says why. That one is kept in why and not listed.
+func describeBlock(line []byte, why *string) (string, bool) {
 	var rec store.Record
 	var body struct {
+		Kind     string `json:"kind"`
+		Reply    struct{ Kinds []string }
 		Input    *hook.Input `json:"input"`
 		Hits     []rules.Hit `json:"hits"`
 		Decision string      `json:"decision"`
@@ -273,12 +279,20 @@ func describeBlock(line []byte) (string, bool) {
 	if body.Decision != "deny" || body.Input == nil || body.Input.SessionID == checkSession {
 		return "", false
 	}
+	if body.Kind == "reply" {
+		*why = body.Input.SessionID + "\x00" + strings.Join(body.Reply.Kinds, ", ")
+		return "", false
+	}
 	var ids []string
 	for _, h := range body.Hits {
 		if h.Action == rules.ActionDeny && !slices.Contains(ids, h.RuleID) {
 			ids = append(ids, h.RuleID)
 		}
 	}
+	if session, kinds, _ := strings.Cut(*why, "\x00"); len(ids) == 0 && session == body.Input.SessionID {
+		ids = append(ids, notice.Printable(kinds, 200))
+	}
+	*why = ""
 	s := fmt.Sprintf("%s  %s  %s", rec.Time.Local().Format("2006-01-02 15:04:05"),
 		notice.Printable(body.Input.ToolName, 60), strings.Join(ids, ", "))
 	var in struct {

@@ -28,6 +28,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/policy"
+	"github.com/aiaiowe/sensor/internal/posing"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
 	"github.com/aiaiowe/sensor/internal/store"
@@ -55,6 +56,9 @@ type Server struct {
 	Version        string // reported on /v0/healthz
 	// ReplyCheck sends back a reply that a person cannot read.
 	ReplyCheck bool
+	// PosingCheckOff stops refusing questions and descriptions that pose as
+	// the sensor. Replies follow ReplyCheck.
+	PosingCheckOff bool
 	// Known keeps the hosts a person approves; nil keeps none.
 	Known *knownhosts.Store
 
@@ -220,7 +224,18 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		var out any
 		switch event {
 		case hook.EventPreToolUse:
-			if res.Action >= rules.ActionAsk {
+			if pose := posing.Call(&in); pose != "" && !s.PosingCheckOff && res.Action < rules.ActionDeny {
+				// Comes before a question of our own: the dialog would show
+				// the agent's words right above ours.
+				kept = "deny"
+				if res.Action == rules.ActionAsk {
+					decision = "deny"
+				}
+				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{HookEventName: hook.EventPreToolUse,
+					PermissionDecision: "deny", PermissionDecisionReason: notice.OwnWords(pose)},
+					SystemMessage: notice.Refused(in.ToolName, pose, style, notice.PosingOff)}
+				s.replyEvidence(&in, "deny", []string{posing.Kind}, len(pose), time.Since(start))
+			} else if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
 				if res.Remember {
 					s.asks.add(&in, res.NewHosts, nil, s.Now())
@@ -234,13 +249,13 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				},
 					// The reason goes to the model, which may paraphrase
 					// it; this goes to the person as written.
-					SystemMessage: notice.Person(&in, res, decision, style) + s.unreadablePost(&in, decision, style)}
+					SystemMessage: notice.Person(&in, res, decision, style) + s.warnPost(&in, decision, style)}
 			} else if s.ReplyCheck {
 				// Not a rule, so egress shows an ordinary call. Local
 				// evidence keeps what was decided.
-				if o, d, fs := s.checkPost(&in, style); o != nil {
+				if o, d, kinds := s.checkPost(&in, style); o != nil {
 					out, kept = o, d
-					s.replyEvidence(in.SessionID, d, fs, len(in.ToolInput), time.Since(start))
+					s.replyEvidence(&in, d, kinds, len(in.ToolInput), time.Since(start))
 				}
 			}
 		case hook.EventUserPromptSubmit:

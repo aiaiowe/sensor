@@ -223,3 +223,28 @@ func TestRecentBlocks(t *testing.T) {
 		t.Errorf("secret shown: %q", got[1])
 	}
 }
+
+// A call refused for its words has two records. It is listed once, with why.
+func TestRecentBlocksRefusedWords(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "evidence.jsonl")
+	l, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []map[string]any{
+		{"kind": "reply", "decision": "deny", "input": map[string]any{"session_id": "s"}, "reply": map[string]any{"kinds": []string{"poses"}, "bytes": 9}},
+		{"kind": "hook", "decision": "deny", "input": map[string]any{"session_id": "s", "tool_name": "AskUserQuestion"}},
+		{"kind": "hook", "decision": "deny", "input": map[string]any{"session_id": "s", "tool_name": "Bash"}, "hits": []map[string]any{{"RuleID": "r.x", "Action": 2}}},
+	} {
+		if _, err := l.Append(body, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := recentBlocks(path, 5)
+	if err != nil || len(got) != 2 || !strings.HasSuffix(got[0], "AskUserQuestion  poses") || !strings.HasSuffix(got[1], "Bash  r.x") {
+		t.Errorf("%q, %v", got, err)
+	}
+}
