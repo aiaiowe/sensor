@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/aiaiowe/sensor/internal/trust"
+	"github.com/aiaiowe/sensor/internal/words"
 )
 
 func main() {
@@ -22,11 +23,12 @@ func main() {
 	fs.StringVar(&reg.Genesis, "registry-genesis", "", "full commit ID of its trust anchor")
 	fs.StringVar(&reg.Tag, "tag", "", "signed tag that names the version of the keys")
 	fs.StringVar(&reg.Commit, "registry-commit", "", "full commit ID the tag must point at (optional)")
+	four := fs.Bool("words", false, "after a pass, print the four words for the genesis ID")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(1)
 	}
 	if *repo == "" || reg.Dir == "" || reg.Genesis == "" || reg.Tag == "" || fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: keyscheck -repo DIR -registry DIR -registry-genesis FULL_SHA -tag NAME [-registry-commit FULL_SHA] [-head REF]")
+		fmt.Fprintln(os.Stderr, "usage: keyscheck -repo DIR -registry DIR -registry-genesis FULL_SHA -tag NAME [-registry-commit FULL_SHA] [-head REF] [-words]")
 		os.Exit(1)
 	}
 	if err := trust.CompareKeys(*repo, *head, reg); err != nil {
@@ -34,4 +36,12 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("keyscheck: OK: keys match %s\n", reg.Tag)
+	if *four {
+		w, err := words.Genesis(reg.Genesis)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "keyscheck: FAILED:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("genesis words: %s\n", w)
+	}
 }

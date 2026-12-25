@@ -50,7 +50,7 @@ A script the agent writes and runs has your user's rights, and could still open 
 
 ## Format
 
-A card is `AIAIOWE CONTACT CARD` in PEM: a 32-byte Ed25519 public key and a 1,216-byte ML-KEM-768 + X25519 public key. The words come from the [EFF large word list](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) of 7,776, sorted (`internal/help/words.txt`):
+A card is `AIAIOWE CONTACT CARD` in PEM: a 32-byte Ed25519 public key and a 1,216-byte ML-KEM-768 + X25519 public key. The words come from the [EFF large word list](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) of 7,776, sorted (`internal/words/words.txt`):
 
 ```
 n     = scrypt(card, salt = "aiaiowe-help-v0\ncard words\n", N = 2^18, r = 8, p = 1), 8 bytes, big-endian

@@ -12,6 +12,26 @@ Do not rely on this page for the ID, or on this clone for the tool: anything in 
 
 This repository uses SHA-256 object IDs, so a genesis ID is 64 hex characters.
 
+## Four words instead of 64 characters
+
+With `-words`, `trustcheck` and `keyscheck` also print four words for the genesis ID that you gave them:
+
+```
+trustcheck: OK: 67 commits verified
+genesis words: jiffy molar dyslexic shaking
+```
+
+Compare them with the words at <https://aiaiowe.uk/check/>, or with words that someone reads to you. If they match, you used our genesis ID, wherever you copied it from. The trust repository's words are `distant deceit unshipped compost`, but this page is part of what you are checking, so take neither from here.
+
+A tool in an altered clone can print any words it likes. To work them out without it, take the sorted [EFF large word list](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) and any scrypt:
+
+```
+n     = scrypt(ID as 32 bytes, salt = "aiaiowe genesis words v1\n", N = 2^18, r = 8, p = 1), 8 bytes, big-endian
+words = list[n mod 7776], list[n / 7776 mod 7776], and so on, four times
+```
+
+A commit with the same words as one of ours would take about 3.7 x 10^15 tries, each slow on purpose: see [why four words are enough](ask-a-contact.md#why-four-words-are-enough). The first few characters of an ID are no such check. A commit that starts with the same four takes less than a second to make.
+
 ## Who may sign what
 
 | Commit | Keys accepted, as listed in the first parent of the commit or merge |
