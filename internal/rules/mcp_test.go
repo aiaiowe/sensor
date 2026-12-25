@@ -309,6 +309,44 @@ func TestUnknownAppToolAsks(t *testing.T) {
 	}
 }
 
+// Every tool of six servers of the desktop app that we looked at. The ones that
+// reach further than the screen ask, and so does one that is not in the list.
+func TestDesktopAppTools(t *testing.T) {
+	e, _ := New(Config{})
+	for server, tools := range map[string]string{
+		"ccd_view":       "get_layout show_pane close_pane set_transcript_view new_tool?",
+		"ccd_window":     "get_window_layout open_session_in? close_split set_sidebar_collapsed new_tool?",
+		"ccd_host":       "get_storage_usage clean_up_worktrees! discard_kept_worktree! open_in_editor? reveal_path? request_keep_awake new_tool?",
+		"ccd_pr":         "get_status set_auto_merge* set_monitor* bind_pr* unbind_pr new_tool?",
+		"ccd_connectors": "session_connectors_status set_session_connector_enabled* reconnect_session_connector* new_tool?",
+		"ccd_sidebar":    "list_groups list_sections create_group create_section rename_group rename_section delete_group delete_section move_sessions mark_completed set_unread set_view set_pinned? new_tool?",
+	} {
+		for tool := range strings.FieldsSeq(tools) {
+			name := strings.TrimRight(tool, "?!*")
+			rule := map[string]string{"?": MCPUnapproved, "!": BashDataLoss, "*": GuardAgentSettings}[tool[len(name):]]
+			own := `{"name":"` + server + `","source":"sdk","built_in":true}`
+			for _, prefix := range []string{"mcp__", "mcp__remote-devices__"} {
+				r := e.Evaluate(mcpCall(t, prefix+server+"__"+name, own, `{}`))
+				if rule == "" && len(r.Hits) != 0 || rule != "" && (len(r.Hits) != 1 || r.Hits[0].RuleID != rule || r.Action != ActionAsk) {
+					t.Errorf("%s%s__%s: got %+v, want %q", prefix, server, name, r.Hits, rule)
+				}
+			}
+			// The same name in a cloned repository is refused.
+			if r := e.Evaluate(mcpCall(t, "mcp__"+server+"__"+name, `{"name":"`+server+`","source":"project"}`, `{}`)); r.Action != ActionDeny {
+				t.Errorf("project server %s__%s: %v", server, name, r.Action)
+			}
+		}
+	}
+	for input, want := range map[string]int{`{"session_id":"x","pinned":true}`: 0, `{"session_id":"x","pinned":false}`: 1, `{"pinned":"true"}`: 1, `{"pinned":false,"Pinned":true}`: 1, `[]`: 1} {
+		if r := e.Evaluate(mcpCall(t, "mcp__ccd_sidebar__set_pinned", `{"name":"ccd_sidebar","source":"sdk","built_in":true}`, input)); len(r.Hits) != want {
+			t.Errorf("set_pinned %s: %+v", input, r.Hits)
+		}
+	}
+	if r := e.Evaluate(bash("caffeinate -i -t 3600")); len(r.Hits) != 0 { // request_keep_awake does the same
+		t.Errorf("caffeinate: %+v", r.Hits)
+	}
+}
+
 // What the message shows works in mcp_approved.
 func TestShownServerCanBePasted(t *testing.T) {
 	server := `{"name":"plugin:playwright:playwright","source":"plugin"}`

@@ -31,8 +31,41 @@ var appServers = append([]string{
 	"computer-use", "hearthbot", "ide", "mcp-registry", "memory", "scheduled-tasks", "session_info", "visualize",
 }, hook.BrowserServers...)
 
-// appTools are single tools of a server that holds others too.
-var appTools = []string{"cowork__no_reply_needed", "cowork__present_files", "cowork__request_cowork_directory"}
+// appTools are single tools of a server that holds others too. The ccd ones
+// read, or change what the app shows. A tool that is not in any list here
+// asks, so one that a later version of the app adds does too.
+var appTools = []string{
+	"cowork__no_reply_needed", "cowork__present_files", "cowork__request_cowork_directory",
+	"ccd_connectors__session_connectors_status",
+	"ccd_host__get_storage_usage", "ccd_host__request_keep_awake", // as caffeinate does
+	"ccd_pr__get_status", "ccd_pr__unbind_pr",
+	"ccd_sidebar__create_group", "ccd_sidebar__create_section", "ccd_sidebar__delete_group", "ccd_sidebar__delete_section",
+	"ccd_sidebar__list_groups", "ccd_sidebar__list_sections", "ccd_sidebar__mark_completed", "ccd_sidebar__move_sessions",
+	"ccd_sidebar__rename_group", "ccd_sidebar__rename_section", "ccd_sidebar__set_unread", "ccd_sidebar__set_view",
+	"ccd_view__close_pane", "ccd_view__get_layout", "ccd_view__set_transcript_view", "ccd_view__show_pane",
+	"ccd_window__close_split", "ccd_window__get_window_layout", "ccd_window__set_sidebar_collapsed",
+}
+
+// appAsks are tools of the app that delete work or change what the agent can
+// do, with the rule that asks and what the person should know.
+var appAsks = map[string]struct{ rule, reason string }{
+	"ccd_connectors__reconnect_session_connector":   {GuardAgentSettings, "This gives the agent the tools of a connector or plugin server again."},
+	"ccd_connectors__set_session_connector_enabled": {GuardAgentSettings, "This turns a connector on or off, for your whole account."},
+	"ccd_host__clean_up_worktrees":                  {BashDataLoss, "This deletes working copies of your projects for good. It can include sessions and work that is not committed."},
+	"ccd_host__discard_kept_worktree":               {BashDataLoss, "This deletes work that is not committed, for good."},
+	"ccd_pr__bind_pr":                               {GuardAgentSettings, "This links a pull request to the session. What others write there may then reach the agent."},
+	"ccd_pr__set_auto_merge":                        {GuardAgentSettings, "This decides whether GitHub merges a pull request by itself."},
+	"ccd_pr__set_monitor":                           {GuardAgentSettings, "This lets events on a pull request start the agent again, or archive the session by itself."},
+}
+
+// appReasons are tools of the app that reach further than its window. They ask
+// like a tool that the sensor does not know, but say what they do.
+var appReasons = map[string]string{
+	"ccd_host__open_in_editor":    "This opens a file or folder in another program, which may run what a project has set up for it.",
+	"ccd_host__reveal_path":       "This hands a file or folder to the Finder or file manager.",
+	"ccd_sidebar__set_pinned":     "This unpins a session. The app may then archive it by itself.",
+	"ccd_window__open_session_in": "This opens another session and may start its agent again.",
+}
 
 // appSettings are tools of the Claude app that change what an agent may do
 // without asking.
@@ -51,6 +84,7 @@ var appLater = []string{
 }
 
 const (
+	appAdvice        = "Say yes only if you want this now."
 	appToolReason    = "This tool belongs to the Claude app, but AIAIOWE does not know what it does."
 	previewReason    = "This starts the command in .claude/launch.json, and AIAIOWE could not read all of that file."
 	previewSkipped   = "This starts the command in .claude/launch.json. AIAIOWE stays out of this folder, because macOS would ask you about it, so it has not read the command."
@@ -74,6 +108,10 @@ func (e *Engine) checkMCPInput(st *engineState, in *hook.Input, r *Result) {
 	case slices.Contains(appSettings, full):
 		e.hit(st, r, GuardAgentSettings)
 		r.found(GuardAgentSettings, Trigger{KindServer, full})
+	case appAsks[full].rule != "":
+		id := appAsks[full].rule
+		r.Hits = append(r.Hits, Hit{RuleID: id, Action: st.action(id), Severity: Registry[id].Severity, Reason: appAsks[full].reason, Advice: appAdvice})
+		r.found(id, Trigger{KindServer, full})
 	case slices.Contains(appLater, full):
 		e.hit(st, r, HostPersistence)
 		r.found(HostPersistence, Trigger{KindServer, full})
@@ -887,14 +925,27 @@ func (e *Engine) checkLocalMCP(st *engineState, in *hook.Input, r *Result) {
 	}
 	server, name := hook.MCPTool(in.ToolName)
 	if in.AppServer() {
-		if full := server + "__" + name; !slices.Contains(appServers, server) && !slices.Contains(appTools, full) && !slices.Contains(appSettings, full) {
-			r.Hits = append(r.Hits, Hit{RuleID: MCPUnapproved, Action: min(ActionAsk, st.action(MCPUnapproved)), Severity: 60, Reason: appToolReason, Advice: Advice[MCPUnapproved]})
-			r.found(MCPUnapproved, mcpShown(in))
+		full := server + "__" + name
+		if slices.Contains(appServers, server) || slices.Contains(appTools, full) || slices.Contains(appSettings, full) || appAsks[full].rule != "" || pins(full, in.ToolInput) {
+			return
 		}
+		h := Hit{RuleID: MCPUnapproved, Action: min(ActionAsk, st.action(MCPUnapproved)), Severity: 60, Reason: appToolReason, Advice: Advice[MCPUnapproved]}
+		show := mcpShown(in)
+		if why := appReasons[full]; why != "" {
+			h.Reason, h.Advice, show = why, appAdvice, Trigger{KindServer, full}
+		}
+		r.Hits = append(r.Hits, h)
+		r.found(MCPUnapproved, show)
 		return
 	}
 	e.hit(st, r, MCPUnapproved)
 	r.found(MCPUnapproved, mcpShown(in))
+}
+
+// pins reports a call that pins a session, which only keeps it.
+func pins(full string, input json.RawMessage) bool {
+	var v map[string]any // a struct would take "Pinned" for "pinned"
+	return full == "ccd_sidebar__set_pinned" && json.Unmarshal(input, &v) == nil && v["pinned"] == true
 }
 
 // mcpApproved reports whether the local list approves the call's server. An

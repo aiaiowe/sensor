@@ -43,7 +43,10 @@ Who runs a server says nothing about what a call does, so these are judged:
 | Uploading a file to a page | ask; a credential file is refused |
 | Saving a download | Judged as a file that Claude writes |
 | Creating a scheduled task, changing the permission mode or an app setting, letting Cowork delete files | ask |
-| A built-in server that the sensor does not know, and Cowork tools it does not know | ask |
+| Deleting the app's working copies of a project, merging a pull request by itself, letting events on one start Claude again, turning a connector on or off | ask |
+| Opening another session, unpinning one, handing a file to the code editor or the Finder | ask |
+| What only reads or changes the app's window and side bar, and keeping the computer awake | No question |
+| A built-in server that the sensor does not know, and tools it does not know of Cowork and of the app's window, side bar, pull request, connector and computer servers | ask |
 
 Known false alarms: a one-line notebook cell that computes with a variable called `mv`, `cp` or `rm`, a line that starts with `!` inside a Python text, an address that a page script only mentions, and `load_dotenv('.env')` in a notebook. In 4,928 cells from the notebooks of three public books, 51 drew an answer: 43 for a new host and 8 for a notebook command that the sensor does not know, such as `%tensorboard`.
 
