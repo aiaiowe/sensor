@@ -17,7 +17,7 @@ These stay quiet: commit IDs, SHA-256 values, SSH keys, signatures, certificates
 
 ## Limits
 
-* **You may have seen the first reply.** Claude Code calls the `Stop` hook after it has shown the text. In a thread of a Claude project, a reply is a tool call (`post_message`), and there the first version is stopped before you see it, if the sensor runs on the computer that the thread works on.
+* **You may have seen the first reply.** Claude Code calls the `Stop` hook after it has shown the text. In a thread of a Claude project, a reply is a tool call (`post_message`), and there the first version is stopped before you see it, if the sensor runs on the computer that the thread works on. `hook-eval` on a `PostToolUse` hook for that tool speaks up after the message is out: it asks the agent to correct it, and never blocks.
 * **It reads the last message of a turn**, not text between two tool calls, and not what a subagent writes to the main agent.
 * **It says that something is hard to read, not that it is dangerous,** and it does not judge readable commands that you are asked to paste.
 * **It does not decode everything**: compressed or encrypted data, text spelled backwards or in pieces, short links, and an encoded text in a block marked as source code.
@@ -42,4 +42,4 @@ The message to the agent, which you see too, holds the decoded text. Passwords i
 1. Add `"reply_check_off": true` at the top level of `~/.aiaiowe/sensor.json`, not inside `rules`, where it has no effect.
 2. Restart the sensor. For a second or two, Claude Code refuses shell, web and MCP calls. macOS: `launchctl kickstart -k gui/$(id -u)/uk.aiaiowe.sensor`. Linux: `systemctl --user restart aiaiowe-sensor`.
 
-Claude Code still hands replies to the sensor until you next run the installer, but the sensor ignores them. The switch is for the sensor that runs in the background. The `hook-eval` command reads no settings: leave `Stop` out of the hooks that run it.
+Claude Code still hands replies to the sensor until you next run the installer, but the sensor ignores them. The switch is for the sensor that runs in the background. The `hook-eval` command reads no settings: leave `Stop` and `PostToolUse` out of the hooks that run it.

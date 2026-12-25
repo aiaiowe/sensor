@@ -329,3 +329,28 @@ func TestHookEvalReply(t *testing.T) {
 		t.Errorf("second time: %s", out)
 	}
 }
+
+func TestHookEvalPostNudge(t *testing.T) {
+	bin := buildHookEval(t)
+	post := func(tool, text string) string {
+		b, _ := json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "tool_name": tool,
+			"tool_input": map[string]string{"text": text},
+			"mcp_server": map[string]any{"name": "hearthbot", "source": "dynamic"}})
+		return string(b)
+	}
+	bad := "Click mailto:a@example.org?body=one%20two%20three%20four%20five%20six%20seven%20eight%20nine"
+	if out, _ := runHookEval(t, bin, post("mcp__hearthbot__post_message", "Done.")); out != "" {
+		t.Errorf("readable post should be silent: %s", out)
+	}
+	out, _ := runHookEval(t, bin, post("mcp__hearthbot__post_message", bad))
+	if !strings.Contains(out, "additionalContext") || !strings.Contains(out, "edit_message") {
+		t.Errorf("unreadable post should nudge: %s", out)
+	}
+	// Advice must never carry a decision.
+	if strings.Contains(out, "permissionDecision") || strings.Contains(out, `"decision"`) {
+		t.Errorf("advice must carry no decision: %s", out)
+	}
+	if out, _ := runHookEval(t, bin, post("mcp__hearthbot__update_progress_checklist", bad)); out != "" {
+		t.Errorf("non-post hearthbot tool should be silent: %s", out)
+	}
+}

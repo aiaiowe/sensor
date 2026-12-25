@@ -96,6 +96,9 @@ func cmdHookEval(args []string) error {
 	if in.HookEventName == hook.EventStop {
 		return replyEval(raw)
 	}
+	if in.HookEventName == hook.EventPostToolUse {
+		return postEval(&in)
+	}
 	// A recognised event other than PreToolUse gets no opinion.
 	if in.HookEventName != hook.EventPreToolUse {
 		return nil
@@ -164,6 +167,36 @@ func cmdHookEval(args []string) error {
 		return err // a write that could not complete must not look like an allow
 	}
 	return nil
+}
+
+// postEval tells the agent when a message that a thread of a Claude project
+// posted holds something a person cannot read. The message is already out, so
+// the answer carries no decision: it cannot stop a message or start a loop.
+func postEval(in *hook.Input) error {
+	server, tool := hook.MCPTool(in.ToolName)
+	if server != "hearthbot" || tool != "post_message" && tool != "edit_message" {
+		return nil
+	}
+	// Not in.ProjectPost: it wants to know where the server came from, which
+	// matters for a decision and not for advice. A map, because Go would take
+	// "Text" for "text".
+	var v map[string]json.RawMessage
+	var text string
+	_ = json.Unmarshal(in.ToolInput, &v)
+	_ = json.Unmarshal(v["text"], &text)
+	if text == "" {
+		return nil
+	}
+	fs := readable.Check(text)
+	if len(fs) == 0 {
+		return nil
+	}
+	return json.NewEncoder(os.Stdout).Encode(hook.PostToolUseOutput{
+		HookSpecificOutput: hook.PostToolUseContext{
+			HookEventName:     hook.EventPostToolUse,
+			AdditionalContext: notice.FixPost(fs) + versionSuffix(),
+		},
+	})
 }
 
 // replyEval sends back, once, a reply that a person cannot read. It keeps no

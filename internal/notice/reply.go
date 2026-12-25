@@ -38,6 +38,21 @@ const (
 	HookEvalReplyOff = "remove Stop from the hooks of the plugin that runs hook-eval"
 )
 
+// FixPost asks the agent to correct a message that it already posted. The way
+// out at the end keeps a false alarm from causing one edit after another.
+func FixPost(fs []readable.Finding) string {
+	var b strings.Builder
+	b.WriteString("AIAIOWE: the message you just posted asks the person to use something they cannot read.\n")
+	list(&b, fs, Style{})
+	b.WriteString("It is already posted. Edit it once with edit_message, or post a short correction:\n" +
+		"1. Write out what it says as normal text, word for word, with (secret) in place of any password, key or token.\n" +
+		"2. Say in one sentence what it does.\n" +
+		"3. Give a plain way to do the same by hand, if there is one.\n" +
+		"If the encoded form is still needed, put it after that. Do not split it up or encode it another way. " +
+		"If you see this again after the correction, tell the person in plain words what the text is, and leave it at that.")
+	return b.String()
+}
+
 // StillUnreadable warns the person after the agent had its second chance. off
 // says how to turn the check off.
 func StillUnreadable(fs []readable.Finding, s Style, off string) string {

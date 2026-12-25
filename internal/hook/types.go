@@ -121,3 +121,15 @@ type BlockOutput struct {
 	Decision string `json:"decision"`
 	Reason   string `json:"reason"`
 }
+
+// PostToolUseOutput tells the agent something after a tool ran. It holds no
+// decision.
+type PostToolUseOutput struct {
+	HookSpecificOutput PostToolUseContext `json:"hookSpecificOutput"`
+}
+
+// PostToolUseContext is shown to the agent next to the tool's result.
+type PostToolUseContext struct {
+	HookEventName     string `json:"hookEventName"`
+	AdditionalContext string `json:"additionalContext"`
+}
