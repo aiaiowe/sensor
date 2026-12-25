@@ -495,11 +495,16 @@ type CodeCall struct {
 
 // CodeCommands is codeCommands for a source file. It looks only where one of
 // the words is, because the patterns are slow on a long text.
-func CodeCommands(code string) (out []CodeCall) {
+// full reports that it holds more calls than are read.
+func CodeCommands(code string) (out []CodeCall, full bool) {
 	for _, w := range callWords {
-		for at, n := 0, 0; n < maxCalls; n++ {
+		for at, n := 0, 0; ; n++ {
 			i := strings.Index(code[at:], w)
 			if i < 0 {
+				break
+			}
+			if n == maxCalls {
+				full = true
 				break
 			}
 			i += at
@@ -516,7 +521,7 @@ func CodeCommands(code string) (out []CodeCall) {
 			}
 		}
 	}
-	return out
+	return out, full
 }
 
 // unquote returns the string that literal matched.

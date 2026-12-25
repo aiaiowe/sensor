@@ -196,7 +196,7 @@ func TestAuditOrdinaryQuiet(t *testing.T) {
 // remembered, and what was read keeps its own verdict.
 func TestUnreadLineAsks(t *testing.T) {
 	e := knownEngine(t, Config{EgressAllow: []string{"github.com"}})
-	deep, many, pad := "$($($($($($($(:)))))))", strings.Repeat(":;", 520), strings.Repeat("echo aaaaaaaa\n", 5000)
+	deep, many, pad := strings.Repeat("$(", 14)+":"+strings.Repeat(")", 14), strings.Repeat(":;", 520), strings.Repeat("echo aaaaaaaa\n", 5000)
 	for c, want := range map[string]Action{
 		"r''m -rf ~\n'": ActionDeny, "r''m -rf ~; " + deep: ActionDeny, deep + "; r''m -rf ~": ActionDeny, "r''m -rf ~ " + deep: ActionDeny, "r''m -rf ~\n" + many: ActionDeny, "r''m -rf ~\n" + pad: ActionDeny,
 		"git push --forc''e origin main\n'": ActionDeny, "bash -c \"r''m -rf ~\n'\"": ActionDeny, "(r''m -rf ~)\n\"": ActionDeny,

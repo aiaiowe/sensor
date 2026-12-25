@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -30,7 +31,8 @@ import (
 // Limits for one tool call.
 const (
 	maxScriptFiles = 16
-	maxScriptDepth = 3 // a script that runs a script that runs a script
+	maxNamedFiles  = 128 // of those that the command itself names, as in for f in *.sh
+	maxScriptDepth = 3   // a script that runs a script that runs a script
 	maxScriptTotal = 1 << 20
 	// Judging takes a few milliseconds. Only a hostile script, or a drive that
 	// does not answer, gets near this. Claude Code waits 5 s for the answer.
@@ -66,12 +68,14 @@ type Script struct {
 
 // scriptRef is one file that a command runs.
 type scriptRef struct {
-	path string // absolute, or "" if unknown
-	name string // as the command spells it
-	lang string // "sh", the name of an interpreter, "make", "npm", or "" for whatever the file says
-	args []string
-	cwd  string  // where it runs
-	text *string // the content, if the same command wrote the file
+	cut     bool   // there are more files than are followed
+	changed bool   // a tool such as sed changes the text before it runs
+	path    string // absolute, or "" if unknown
+	name    string // as the command spells it
+	lang    string // "sh", the name of an interpreter, "make", "npm", or "" for whatever the file says
+	args    []string
+	cwd     string  // where it runs
+	text    *string // the content, if the same command wrote the file
 	// depth is 1 for a file that the command itself runs.
 	depth int
 	// startup: it is one of the person's shell start-up files, or one of
@@ -90,6 +94,9 @@ type scriptWalk struct {
 	total int
 	// missed is a file that the command runs and that a limit left unread.
 	missed string
+	// unread is a file that the command runs and that holds shell text which
+	// could not be read, or more commands than are read.
+	unread string
 	until  time.Time
 }
 
@@ -97,20 +104,29 @@ func (e *Engine) checkScripts(st *engineState, r *Result, cmds []shell.Command, 
 	if st.cfg.ScriptsOff {
 		return
 	}
-	refs := scriptsRun(cmds, cwd)
+	until := time.Now().Add(scriptTime)
+	refs := scriptsRun(cmds, cwd, until)
 	if len(refs) == 0 {
 		return
 	}
-	w := &scriptWalk{e: e, st: st, r: r, seen: map[string]bool{}, read: map[string]readBefore{}, until: time.Now().Add(scriptTime)}
+	w := &scriptWalk{e: e, st: st, r: r, seen: map[string]bool{}, read: map[string]readBefore{}, until: until}
 	w.add(refs, 1)
 	// The files that the command names come first, so that a script cannot
 	// use up the limits before the next one is read.
+	named := 0 // files read that the command itself names
 	for len(w.queue) > 0 {
 		s := w.queue[0]
 		w.queue = w.queue[1:]
-		if len(r.Scripts) >= maxScriptFiles || w.total >= maxScriptTotal || time.Now().After(w.until) || s.depth > maxScriptDepth {
+		if s.depth == 1 {
+			named = len(r.Scripts)
+		}
+		inner := len(r.Scripts) - named
+		deep := s.depth > maxScriptDepth
+		if named >= maxNamedFiles || inner >= maxScriptFiles || w.total >= maxScriptTotal || time.Now().After(w.until) || deep {
 			r.Scripts = append(r.Scripts, Script{Path: s.path, State: scriptSkipped})
-			if s.depth == 1 {
+			// Many files that the command names could use up the limits before
+			// those that they run.
+			if s.depth == 1 || named > maxScriptFiles && !deep {
 				w.missed = cmp.Or(w.missed, s.name)
 			}
 			break
@@ -119,18 +135,40 @@ func (e *Engine) checkScripts(st *engineState, r *Result, cmds []shell.Command, 
 	}
 	if w.missed != "" {
 		e.unread(st, r, w.missed, scriptsReason, scriptsAdvice)
+	} else if w.unread != "" {
+		e.unread(st, r, w.unread, partReason, partAdvice)
 	}
 }
 
 // add queues the files that a command or a script at the level above runs.
 func (w *scriptWalk) add(refs []scriptRef, depth int) {
-	for _, s := range refs {
+	for i := 0; i < len(refs); i++ {
+		s := refs[i]
+		if s.cut {
+			if depth == 1 {
+				w.missed = cmp.Or(w.missed, s.name)
+			}
+			continue
+		}
+		// In a script, a pattern in the place of a command is nearly always
+		// something else, such as a label of a case.
+		if s.text == nil && strings.ContainsAny(s.path, "*?[") && (depth == 1 || s.lang != "") {
+			files, more := globFiles(s.path, w.e.SkipScript, time.Until(w.until))
+			if more && depth == 1 {
+				w.missed = cmp.Or(w.missed, s.name)
+			}
+			for _, p := range files {
+				g := s
+				g.path, g.name = p, path.Join(path.Dir(s.name), path.Base(p))
+				refs = append(refs, g)
+			}
+		}
 		text := ""
 		if s.text != nil {
 			text = "text " + sha256Hex([]byte(*s.text))
 		}
-		key := text + "\x00" + s.cwd + "\x00" + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, " ")
-		if s.path == "" && s.text == nil || w.seen[key] {
+		key := text + "\x00" + s.cwd + "\x00" + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, " ") + fmt.Sprint(s.changed)
+		if (s.path == "" || strings.Contains(s.path, "*")) && s.text == nil || w.seen[key] {
 			continue
 		}
 		w.seen[key] = true
@@ -221,6 +259,16 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 		t.Text = fmt.Sprintf("%s  (%s %s)", cutText(t.Text), s.name, where)
 		w.r.found(id, t)
 	}
+	// partly notes that not all of the file was judged, and asks about it if
+	// the command itself runs that file. near is the line where it stopped.
+	partly := func(ask bool, near string) {
+		w.r.Scripts[index].State = scriptCut
+		if ask && s.depth == 1 && w.unread == "" {
+			if w.unread = s.name; near != "" {
+				w.unread += ", stopped at: " + cutText(near)
+			}
+		}
+	}
 	set := w.e.intel.Load()
 	hosts := func(hs []string) {
 		for _, h := range hs {
@@ -239,16 +287,30 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 	}
 	var cmds []shell.Command
 	if p.lang == "sh" {
-		var full bool
 		// The shell skips a zero byte.
-		if cmds, full = shell.ParseScript(knowsItsFolder(strings.ReplaceAll(p.text, "\x00", ""), s.path)); full {
-			w.r.Scripts[index].State = scriptCut
+		t := shell.ParseScript(knowsItsFolder(strings.ReplaceAll(p.text, "\x00", ""), s.path))
+		cmds = t.Commands
+		// The first part of a long file may end inside a command, and the
+		// last part start in one.
+		broken := t.Unread != "" && (!cut || p.at == 0 && t.At < len(p.text)-longCommand)
+		// Parts of a makefile that make itself fills in often do not read
+		// as shell, and neither does a list that awk turns into commands.
+		if t.Full || t.Unread != "" || t.Partly {
+			partly(t.Full || broken && s.lang != "make" && !s.changed, t.Unread)
 		}
 	} else {
 		for _, m := range codeMatches(p.text) {
 			hit(m.id, m.at, Trigger{KindCommand, m.text})
 		}
-		for _, c := range shell.CodeCommands(p.text) {
+		calls, full := shell.CodeCommands(p.text)
+		words := slices.Concat(deleteWords, decodeWords, secretWords)
+		if opensShell(p.text) {
+			words = append(words, "connect")
+		}
+		if full || slices.ContainsFunc(words, func(x string) bool { return strings.Count(p.text, x) > maxCodeLines }) {
+			partly(true, "")
+		}
+		for _, c := range calls {
 			cs, _ := shell.Parse(c.Text)
 			for i := range cs {
 				cs[i].At = c.At
@@ -275,7 +337,7 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 			}
 		}
 	}
-	next := scriptsRun(cmds, s.cwd)
+	next := scriptsRun(cmds, s.cwd, w.until)
 	for i := range next {
 		next[i].startup = startup
 	}
@@ -306,6 +368,9 @@ func keepsOutput(cmds []shell.Command) map[int]bool {
 
 // textTools only print what they read.
 var textTools = []string{"cat", "bat", "head", "tail", "sed", "awk", "gawk", "cut", "tr", "grep", "jq", "yq", "base64", "sort", "uniq"}
+
+// passTools print what they read, or some of it.
+var passTools = append([]string{"tac", "nl", "egrep", "fgrep", "gsed", "ghead", "gtail", "envsubst", "tee", "dd"}, textTools...)
 
 // reOwnFolder is how a script finds the folder it is in.
 var reOwnFolder = regexp.MustCompile(`\$\(\s*(?:cd\s+(?:-P\s+)?(?:--\s+)?"?)?\$\(\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})"?\s*\)"?(?:\s*>\s*/dev/null(?:\s+2>&1)?)?\s*&&\s*pwd(?:\s+-P)?\s*\)` +
@@ -581,32 +646,52 @@ var (
 		"Login Data", "Cookies", "logins.json", "key4.db", "cookies.sqlite"}
 )
 
+// opensShell reports code that may tie a shell to a connection.
+func opensShell(s string) bool {
+	return strings.Contains(s, "socket") && (strings.Contains(s, "dup2") || strings.Contains(s, "pty") || strings.Contains(s, "/bin/"))
+}
+
+// longCommand is more than a here-document or a string in a script takes.
+const longCommand = 32 << 10
+
 const maxCodeLines = 1024 // looked at for each group of words
 
-// linesWith returns where the lines that hold any of words start, in order.
+// linesWith returns where the lines that hold any of words start, in order. In
+// a very long line it is a place a little before the word.
 func linesWith(s string, words ...string) (out []int) {
 	for _, w := range words {
-		for at, n := 0, 0; n < maxCodeLines; n++ {
+		for at, n := 0, 0; n < maxCodeLines; {
 			i := strings.Index(s[at:], w)
 			if i < 0 {
 				break
 			}
 			i += at
-			out = append(out, strings.LastIndexByte(s[:i], '\n')+1)
-			end := strings.IndexByte(s[i:], '\n')
-			if end < 0 {
-				break
+			back := max(0, i-maxLine/2)
+			start := back + strings.LastIndexByte(s[back:i], '\n') + 1
+			if start == back && back > 0 {
+				start = i - maxLine/8
 			}
-			at = i + end + 1
+			if start == 0 || s[start-1] == '\n' {
+				n++ // the parts of a long line are few and don't count
+			}
+			out = append(out, start)
+			// The next line, or the next part of this one.
+			rest := min(len(s), max(i+len(w), start+maxLine/2))
+			if end := strings.IndexByte(s[i:rest], '\n'); end >= 0 {
+				rest = i + end + 1
+			}
+			at = rest
 		}
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
 }
 
+const maxLine = 4 << 10
+
 // lineFrom is the line that starts at at, cut if it is very long.
 func lineFrom(s string, at int) string {
-	l, _, _ := strings.Cut(s[at:min(len(s), at+4<<10)], "\n")
+	l, _, _ := strings.Cut(s[at:min(len(s), at+maxLine)], "\n")
 	return l
 }
 
@@ -618,10 +703,11 @@ func codeMatches(s string) (out []codeMatch) {
 			out = append(out, codeMatch{id, l, at})
 		}
 	}
+	looked := map[string]int{}
 	for _, at := range linesWith(s, deleteWords...) {
 		l := lineFrom(s, at)
 		for _, m := range reFileDelete.FindAllStringSubmatch(l, 8) {
-			if reWholeHome.MatchString(m[1]) || holdsHome(s[:at], m[1]) {
+			if reWholeHome.MatchString(m[1]) || holdsHome(s[:at], m[1], looked) {
 				add(BashDestructive, at, l)
 			}
 		}
@@ -631,7 +717,7 @@ func codeMatches(s string) (out []codeMatch) {
 			add(BashObfuscated, at, l)
 		}
 	}
-	if strings.Contains(s, "socket") && (strings.Contains(s, "dup2") || strings.Contains(s, "pty") || strings.Contains(s, "/bin/")) {
+	if opensShell(s) {
 		for _, at := range linesWith(s, "connect") {
 			i := at + strings.Index(s[at:], "connect")
 			if reFileShell.MatchString(s[i:min(len(s), i+500)]) {
@@ -656,23 +742,34 @@ func codeMatches(s string) (out []codeMatch) {
 }
 
 // holdsHome reports whether arg starts with a variable that the code before
-// it set to the whole home folder: d = Path.home(); shutil.rmtree(d).
-func holdsHome(before, arg string) bool {
+// it set to the whole home folder: d = Path.home(); shutil.rmtree(d). looked
+// says up to where each name was looked for before.
+func holdsHome(before, arg string, looked map[string]int) bool {
 	n := reName.FindStringSubmatch(arg)
 	if n == nil {
 		return false
 	}
-	for _, at := range linesWith(before, n[1]) {
-		l := strings.TrimSpace(lineFrom(before, at))
+	for from := looked[n[1]]; from < len(before); {
+		i := strings.Index(before[from:], n[1])
+		if i < 0 {
+			break
+		}
+		i += from
+		from = i + len(n[1])
+		back := max(0, i-maxLine/2)
+		at := back + strings.LastIndexAny(before[back:i], "\n;") + 1
+		l, _, _ := strings.Cut(strings.TrimSpace(lineFrom(before, at)), ";")
 		for _, k := range []string{"const ", "let ", "var "} {
 			l = strings.TrimPrefix(l, k)
 		}
 		if v, ok := strings.CutPrefix(l, n[1]); ok {
 			if v, ok = strings.CutPrefix(strings.TrimSpace(v), "="); ok && reWholeHome.MatchString(strings.TrimSpace(v)) {
+				looked[n[1]] = i // the next one finds it at once
 				return true
 			}
 		}
 	}
+	looked[n[1]] = len(before)
 	return false
 }
 
@@ -693,12 +790,20 @@ var (
 // family is the interpreter without its version: python3.12 is python.
 func family(name string) string { return strings.TrimRight(name, "0123456789.") }
 
+// maxCompared bounds the work on patterns that name files of the same command.
+const maxCompared = 1 << 18
+
 // scriptsRun lists the script files that cmds run, in order.
-func scriptsRun(cmds []shell.Command, cwd string) (out []scriptRef) {
-	wrote := map[string]string{} // files this command line writes, with known content
-	alias := map[string]string{} // and copies of files on disk
+func scriptsRun(cmds []shell.Command, cwd string, until time.Time) (out []scriptRef) {
+	wrote := map[string]string{}   // files this command line writes, with known content
+	alias := map[string][]source{} // and copies of files on disk
+	copied := map[source]bool{}    // those already in out
+	compared := 0                  // names compared with a pattern
 	for i := range cmds {
 		c := &cmds[i]
+		if i%16 == 15 && time.Now().After(until) {
+			return append(out, scriptRef{name: c.Name(), cut: true})
+		}
 		if len(c.Args) == 0 {
 			continue
 		}
@@ -712,27 +817,116 @@ func scriptsRun(cmds []shell.Command, cwd string) (out []scriptRef) {
 			}
 			// The file on disk counts as well: the command that would have
 			// replaced it may not run (false && cp a b).
-			if a, ok := alias[s.path]; ok {
-				s.path = a
-				out = append(out, s)
+			at := s.path
+			from := alias[at]
+			// A copy of the folder that it is in: cp -r a b; sh b/x.sh.
+			for d := path.Dir(at); len(alias) > 0 && len(d) > 1; d = path.Dir(d) {
+				for _, a := range alias[d] {
+					from = append(from[:len(from):len(from)], source{a.path + at[len(d):], a.changed})
+				}
 			}
-			if t, ok := wrote[s.path]; ok {
+			if strings.ContainsAny(at, "*?[") {
+				// Files that are not there yet: cp x.sh n.sh; sh n*.sh.
+				if compared += len(alias) + len(wrote); compared > maxCompared {
+					out = append(out, scriptRef{name: p, cut: true})
+					return
+				}
+				pattern := goPattern(at)
+				for _, n := range slices.Sorted(maps.Keys(alias)) {
+					if ok, _ := path.Match(pattern, n); ok {
+						from = append(from[:len(from):len(from)], alias[n]...)
+					}
+				}
+				for _, n := range slices.Sorted(maps.Keys(wrote)) {
+					if ok, _ := path.Match(pattern, n); ok {
+						t, s := wrote[n], s
+						s.text = &t
+						out = append(out, s)
+					}
+				}
+			}
+			if len(alias[at]) >= maxNamedFiles {
+				out = append(out, scriptRef{name: p, cut: true})
+			}
+			for _, a := range from {
+				key := source{a.path + "\x00" + lang + "\x00" + s.cwd + "\x00" + strings.Join(args, " "), a.changed}
+				if copied[key] {
+					continue
+				}
+				copied[key] = true
+				s.path, s.changed = a.path, a.changed
+				out = append(out, s)
+				// A link shows what is written later: ln -s a b; echo x > a.
+				if t, ok := wrote[a.path]; ok && a.path != at {
+					s.text = &t
+					out = append(out, s)
+					s.text = nil
+				}
+			}
+			s.path, s.changed = at, false
+			if t, ok := wrote[at]; ok {
 				s.text = &t
 				out = append(out, s)
 			}
+		}
+		read := func(from []source, lang string) {
+			for _, f := range from {
+				n := len(out)
+				add(f.path, lang)
+				for k := n; k < len(out); k++ {
+					out[k].changed = out[k].changed || f.changed
+				}
+			}
+		}
+		// within adds the files whose text code holds: "import os; $(cat x.py)".
+		within := func(code, lang string) {
+			ts, more := shell.Substitutions(code)
+			for _, t := range ts {
+				read(printed(t), lang)
+			}
+			if more {
+				out = append(out, scriptRef{name: cutText(code), cut: true})
+			}
+		}
+		// word adds the file that a word names, in each of its forms.
+		word := func(w shell.Word, lang string) {
+			switch {
+			case w.From != "":
+				read(printed(w.From), lang)
+			case stdinNames[w.Text]:
+				read(passes(cmds, i), lang)
+			case len(w.Values) > 0:
+				for _, v := range w.Values {
+					add(v, lang)
+				}
+				if w.More {
+					out = append(out, scriptRef{name: w.Text, cut: true})
+				}
+			default:
+				add(w.Text, lang)
+			}
+		}
+		// The text of eval, sh -c and $(...) is read as a script of its own,
+		// where the output of a command stands as the first word.
+		if t := c.Args[0].Text; strings.HasPrefix(t, "$(") && strings.HasSuffix(t, ")") {
+			read(printed(t[2:len(t)-1]), "sh")
+			continue
 		}
 		name := c.Name()
 		lang := family(name)
 		switch {
 		case shell.IsShell(name):
 			if f, ok := c.ShellFile(); ok {
-				add(f.Text, "sh")
+				word(f, "sh")
 			} else if c.RunsStdin() {
-				stdinFiles(cmds, i, func(p string) { add(p, "sh") })
+				read(passes(cmds, i), "sh")
 			}
 		case name == "source" || name == ".":
-			if len(c.Args) > 1 {
-				add(c.Args[1].Text, "sh")
+			if n := 1; len(c.Args) > n {
+				if c.Args[n].Text == "--" && len(c.Args) > n+1 {
+					n++
+				}
+				word(c.Args[n], "sh")
 			}
 		case isInterpreter(name) && lang != "pwsh" && lang != "powershell" && lang != "iex":
 			for _, p := range loadedFirst(c, lang) {
@@ -743,9 +937,18 @@ func scriptsRun(cmds []shell.Command, cwd string) (out []scriptRef) {
 			case f != "" && lang == "bun" && !strings.Contains(f, "."):
 				addPackage(c, add, &dir)
 			case f != "":
-				addNames(add, f, lang)
-			case !code:
-				stdinFiles(cmds, i, func(p string) { add(p, lang) })
+				if i := slices.IndexFunc(c.Args, func(w shell.Word) bool { return w.Text == f }); i > 0 && (c.Args[i].From != "" || len(c.Args[i].Values) > 0 || stdinNames[f]) {
+					word(c.Args[i], lang)
+				} else {
+					addNames(add, f, lang)
+				}
+			case code:
+				for _, a := range c.Args[1:] {
+					within(a.Text, lang)
+				}
+			default:
+				read(passes(cmds, i), lang)
+				within(c.Heredoc, lang)
 			}
 		case name == "make" || name == "gmake":
 			files, goals := makeArgs(c, &dir)
@@ -767,11 +970,13 @@ func scriptsRun(cmds []shell.Command, cwd string) (out []scriptRef) {
 		case name == "npm" || name == "pnpm" || name == "yarn":
 			addPackage(c, add, &dir)
 		default:
-			if t := c.Args[0].Text; strings.Contains(t, "/") || slices.Contains([]string{".py", ".sh", ".js"}, path.Ext(t)) {
+			if v := c.Args[0].Values; len(v) > 0 {
+				word(c.Args[0], "")
+			} else if t := c.Args[0].Text; strings.Contains(t, "/") || slices.Contains([]string{".py", ".sh", ".js"}, path.Ext(t)) {
 				add(t, "")
 			}
 		}
-		noteWrites(c, full, wrote, alias)
+		noteWrites(cmds, i, full, wrote, alias)
 	}
 	return out
 }
@@ -858,7 +1063,33 @@ func loadedFirst(c *shell.Command, lang string) (out []string) {
 }
 
 // noteWrites remembers what c is known to write, for a later command.
-func noteWrites(c *shell.Command, full func(string) string, wrote, alias map[string]string) {
+func noteWrites(cmds []shell.Command, i int, full func(string) string, wrote map[string]string, alias map[string][]source) {
+	c := &cmds[i]
+	own := map[string]bool{} // files that c writes known text to
+	// copies notes that to gets the content of the files from.
+	copies := func(to string, from ...source) {
+		if to = full(to); to == "" {
+			return
+		}
+		for _, f := range from {
+			if f.path = full(f.path); f.path == "" || f.path == to {
+				continue
+			}
+			if t, ok := wrote[f.path]; ok {
+				if own[to] { // next to what c itself writes there
+					t = wrote[to] + "\n" + t
+				}
+				wrote[to] = t[:min(len(t), maxScriptBytes)]
+			}
+			old := alias[f.path]
+			for _, a := range append(old[:len(old):len(old)], f) {
+				a.changed = a.changed || f.changed
+				if len(alias[to]) < maxNamedFiles && !slices.Contains(alias[to], a) {
+					alias[to] = append(alias[to], a)
+				}
+			}
+		}
+	}
 	put := func(p, text string, more bool) {
 		if p = full(p); p == "" || text == "" {
 			return
@@ -867,10 +1098,14 @@ func noteWrites(c *shell.Command, full func(string) string, wrote, alias map[str
 			text = wrote[p] + text
 		}
 		wrote[p] = text[:min(len(text), maxScriptBytes)]
+		own[p] = true
 	}
 	for _, r := range c.Redirs {
 		if strings.Contains(r.Op, ">") {
 			put(r.Target.Text, c.Output(), r.Op == ">>")
+			if r.Op != "<>" && slices.Contains(passTools, c.Name()) {
+				copies(r.Target.Text, passes(cmds, i)...)
+			}
 		}
 	}
 	ops := operands(c)
@@ -878,41 +1113,171 @@ func noteWrites(c *shell.Command, full func(string) string, wrote, alias map[str
 	case "tee":
 		for _, o := range ops {
 			put(o.Text, c.Input, c.Has("-a", "--append"))
+			copies(o.Text, passes(cmds, i)...)
 		}
-	case "cp", "mv", "ln", "install":
-		if len(ops) != 2 {
-			return
+	case "dd":
+		var from, to string
+		for _, o := range ops {
+			from, to = cmp.Or(from, cutPrefix(o.Text, "if=")), cmp.Or(to, cutPrefix(o.Text, "of="))
 		}
-		from, to := full(ops[0].Text), full(ops[1].Text)
-		if from == "" || to == "" {
-			return
+		if copies(to, source{path: from}); from == "" {
+			copies(to, passes(cmds, i)...)
 		}
-		if a, ok := alias[from]; ok {
-			from = a
+	case "cp", "mv", "ln", "install", "rsync":
+		if c.Name() == "install" { // without the values of options
+			d := *c
+			d.Args = nil
+			for k, a := range c.Args {
+				if k < 2 || !slices.Contains([]string{"-m", "-o", "-g", "--mode", "--owner", "--group"}, c.Args[k-1].Text) {
+					d.Args = append(d.Args, a)
+				}
+			}
+			ops = operands(&d)
 		}
-		if t, ok := wrote[from]; ok {
-			wrote[to] = t
-		} else {
-			alias[to] = from
+		into := ""
+		for k, a := range c.Args {
+			if (a.Text == "-t" || a.Text == "--target-directory") && k+1 < len(c.Args) && c.Name() != "rsync" {
+				into = c.Args[k+1].Text
+			} else if v := cutPrefix(a.Text, "--target-directory="); v != "" {
+				into = v
+			}
+		}
+		last := len(ops) - 1
+		if into == "" && last > 0 {
+			into = ops[last].Text
+			ops = ops[:last]
+			if last == 1 {
+				for _, v := range append(ops[0].Values, ops[0].Text) {
+					copies(into, source{path: v})
+				}
+			}
+		}
+		if into != "" { // it may be a folder
+			for _, o := range ops {
+				for _, v := range append(o.Values, o.Text) {
+					if strings.ContainsAny(path.Base(v), "*?[") {
+						copies(into, source{path: path.Dir(v)})
+					} else {
+						copies(path.Join(into, path.Base(v)), source{path: v})
+					}
+				}
+			}
 		}
 	}
 }
 
-// stdinFiles finds the files that command i reads as its standard input.
-func stdinFiles(cmds []shell.Command, i int, add func(string)) {
-	c := &cmds[i]
-	for _, r := range c.Redirs {
-		if r.Op == "<" || r.Op == "<>" {
-			add(r.Target.Text)
-		}
+func cutPrefix(s, prefix string) string {
+	if v, ok := strings.CutPrefix(s, prefix); ok {
+		return v
 	}
-	for k := range cmds {
-		if p := &cmds[k]; p.Pipe == c.Pipe && p.Stage < c.Stage && p.Name() == "cat" {
-			for _, o := range operands(p) {
-				add(o.Text)
+	return ""
+}
+
+// stdinNames are the names of a command's own input.
+var stdinNames = map[string]bool{"/dev/stdin": true, "/dev/fd/0": true, "/proc/self/fd/0": true}
+
+// source is a file whose text a command passes on.
+type source struct {
+	path    string
+	changed bool // by a tool such as sed
+}
+
+// sameTools print just what they read.
+var sameTools = []string{"cat", "bat", "head", "tail", "tee", "dd"}
+
+// changeTools may print something else than what they read.
+var changeTools = []string{"sed", "gsed", "awk", "gawk", "cut", "tr", "grep", "egrep", "fgrep", "jq", "yq", "base64", "sort", "uniq", "tac", "nl", "envsubst"}
+
+// printed lists the files that the shell text src prints, whole or in part:
+// cat x.sh, or < x.sh.
+func printed(src string) (out []source) {
+	cmds, _ := shell.Parse(src)
+	for i := range cmds {
+		last := !slices.ContainsFunc(cmds, func(o shell.Command) bool { return o.Pipe == cmds[i].Pipe && o.Stage > cmds[i].Stage })
+		if !last || cmds[i].Depth > 0 || slices.ContainsFunc(cmds[i].Redirs, func(r shell.Redir) bool {
+			return strings.Contains(r.Op, ">") && r.Op != "<>" && r.Target.Text != "/dev/null" && r.Target.Text != "1"
+		}) {
+			continue
+		}
+		if n := cmds[i].Name(); n == "" || slices.Contains(passTools, n) {
+			for _, p := range passes(cmds, i) {
+				p.path = shell.Join(cmds[i].Dir, p.path)
+				out = append(out, p)
 			}
 		}
 	}
+	return out
+}
+
+// passes lists the files whose text command i reads and may pass on: those it
+// names, and those that the text tools before it in the pipeline name.
+func passes(cmds []shell.Command, i int) (out []source) {
+	c := &cmds[i]
+	out = namesOf(c)
+	// What stands between may change the text: cat x.sh | pv | sh.
+	between, group := -1, false // the last stage that may
+	if slices.Contains(changeTools, c.Name()) {
+		between = c.Stage
+	}
+	// A group is in the pipeline with all it holds, (cat x.sh; echo) | sh, and
+	// its own commands may start others, whose numbers are higher.
+	for k := i - 1; k >= 0 && c.Stage > 0 && cmds[k].Pipe >= c.Pipe; k-- {
+		p := &cmds[k]
+		if p.Pipe > c.Pipe { // the group's later commands print into it too
+			if p.Depth == c.Depth && slices.Contains(passTools, p.Name()) && !slices.ContainsFunc(p.Redirs, func(r shell.Redir) bool { return strings.Contains(r.Op, ">") && r.Op != "<>" }) {
+				out = append(out, namesOf(p)...)
+			}
+			continue
+		}
+		if len(p.Args) == 0 && p.Stage < c.Stage {
+			group = true // its end; the stages in it count from its own
+		}
+		if p.Stage >= c.Stage && !group {
+			continue
+		}
+		if slices.Contains(passTools, p.Name()) {
+			for _, f := range namesOf(p) {
+				f.changed = f.changed || p.Stage < between
+				out = append(out, f)
+			}
+		}
+		if !slices.Contains(sameTools, p.Name()) {
+			between = max(between, p.Stage)
+		}
+	}
+	return out
+}
+
+// namesOf lists the files that c itself reads.
+func namesOf(c *shell.Command) (out []source) {
+	for _, r := range c.Redirs {
+		if r.Op != "<" && r.Op != "<>" {
+			continue
+		}
+		if r.Target.From != "" {
+			out = append(out, printed(r.Target.From)...)
+		} else {
+			for _, v := range append(r.Target.Values, r.Target.Text) {
+				out = append(out, source{path: v})
+			}
+		}
+	}
+	if slices.Contains(passTools, c.Name()) && c.Name() != "tee" {
+		for _, o := range operands(c) {
+			for _, v := range append(o.Values, o.Text) {
+				if c.Name() == "dd" {
+					v = cutPrefix(v, "if=")
+				}
+				out = append(out, source{path: v})
+			}
+		}
+	}
+	if slices.Contains(changeTools, c.Name()) {
+		for k := range out {
+			out[k].changed = true
+		}
+	}
+	return out
 }
 
 // interpreterFile returns the script an interpreter is told to run. code is
@@ -952,7 +1317,7 @@ func scriptPath(p, dir, cwd string) string {
 		}
 		p = homeDir + r
 	}
-	if strings.ContainsAny(p, "$`\x00*") || p == "" {
+	if strings.ContainsAny(p, "$`\x00") || p == "" {
 		return ""
 	}
 	if !filepath.IsAbs(p) {

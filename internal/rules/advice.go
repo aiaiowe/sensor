@@ -44,6 +44,8 @@ const (
 	scriptAdvice  = "This is in a file that the command runs, not in the command. Open the file at that line, and say no unless you know it and want it to run."
 	scriptDenied  = "This is in a file that the command runs, not in the command. Open the file at that line."
 	scriptsReason = "This command runs more script files than AIAIOWE reads for one call, or they took too long to read, so not all of them were checked."
+	partReason    = "AIAIOWE could not read all of this script file: a part of it is broken or unusual, or it holds more commands than are read. The rest was not checked."
+	partAdvice    = "Open the file and look at it before you say yes."
 	scriptsAdvice = "Say no and have the agent run them in smaller groups, or read the rest yourself."
 	unreadReason  = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
 	unreadAdvice  = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."

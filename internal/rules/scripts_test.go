@@ -58,9 +58,9 @@ func TestScriptKnownMisses(t *testing.T) {
 	e := auditEngine(t)
 	dir := project(t, map[string]string{
 		"a.sh": "f() { rm -rf \"$1\"; }\nf ~\n", "b.sh": "rm -rf \"$(cat t.txt)\"\n", "c.py": "import os\nos.system('rm' + ' -rf ~')\n", "d.py": "import e\n", "e.py": "import os\nos.system('rm -rf ~')\n",
-		"Makefile": "include x.mk\n", "x.mk": "all:\n\trm -rf ~\n", "!bin/tool": wipe, ".git/hooks/pre-commit": wipe, "justfile": "a:\n  rm -rf ~\n",
+		"Makefile": "include x.mk\n", "x.mk": "all:\n\trm -rf ~\n", "!bin/tool": wipe, ".git/hooks/pre-commit": wipe, "justfile": "a:\n  rm -rf ~\n", "l.txt": wipe, "gen.py": "print('rm -rf', '~')\n", "d/x.sh": wipe,
 	})
-	for _, c := range []string{"sh a.sh", "sh b.sh", "python3 c.py", "python3 d.py", "make", "PATH=bin:$PATH tool", "git commit -m x", "just a"} {
+	for _, c := range []string{"sh a.sh", "sh b.sh", "python3 c.py", "python3 d.py", "make", "PATH=bin:$PATH tool", "git commit -m x", "just a", "python3 gen.py > n.sh; sh n.sh", `while read l; do eval "$l"; done < l.txt`, "xargs -I{} sh -c '{}' < l.txt", "for f in x.sh; do sh d/$f; done"} {
 		if r := runIn(e, dir, c); len(r.Hits) > 0 {
 			t.Errorf("now caught, update the docs: %q %+v", c, r.Hits)
 		}
@@ -294,6 +294,8 @@ func TestScriptHostileInputIsFast(t *testing.T) {
 		"sockets": {"a.py", "socket dup2 " + rep("connect( ")}, "secrets": {"a.py", rep("open('.ssh/id_\n")}, "quotes": {"a.py", rep(`run("""`)}, "decoders": {"a.py", rep("eval(atob\n")},
 		"commands": {"a.sh", rep("a;")}, "substitutions": {"a.sh", rep("$(")}, "pipes": {"a.sh", rep("a|")}, "docs": {"a.sh", rep("cat <<E\n")}, "deletes in shell": {"a.sh", rep("rm -rf a b c\n")}, "scripts": {"a.sh", rep("sh a.sh;")}, "groups": {"a.sh", rep("(echo ls) | sh;")}, "long name": {"a.sh", "sh " + rep("a/")}, "functions": {"a.sh", rep("a(){ b; }\n")},
 		"targets": {"Makefile", "all: a\n" + rep("a: a b\n\ta\n")}, "variables": {"Makefile", "A = $(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)$(A)\nall: $(A)\n\t$(A)\n"}, "joined": {"Makefile", rep("a \\\n")}, "shells": {"Makefile", rep("$(shell a)\n")},
+		"copies": {"a.sh", rep("cp a.sh b.sh; sh b.sh\n")}, "many copies": {"a.sh", rep("cat *.sh a b c d e > b; sh b\n")}, "into folders": {"a.sh", "cp " + rep("a ") + "d; sh d/a"}, "from a command": {"a.sh", rep("sh <(cat a.sh);")}, "nested reads": {"a.sh", rep("sh <(cat ")},
+		"open quotes": {"a.sh", rep("\"$(")}, "patterns": {"a.sh", rep("sh */*/*/*/*;")}, "loops": {"a.sh", "for f in " + rep("a.sh ") + "; do sh $f; sh $f; done"}, "long pipe": {"a.sh", "cat a" + rep("|cat") + "|sh"}, "text of eval": {"a.sh", rep("eval \"$(cat a.sh)\";")},
 	} {
 		dir := project(t, map[string]string{f[0]: f[1]})
 		cmd := map[string]string{"a.py": "python3 a.py", "a.sh": "sh a.sh", "Makefile": "make"}[f[0]]
@@ -312,7 +314,7 @@ func TestScriptHostileInputIsFast(t *testing.T) {
 func TestTooManyScriptsAsk(t *testing.T) {
 	e := auditEngine(t)
 	files := map[string]string{"bad.sh": "rm -rf ~\n", "all.sh": "", "big.sh": ""}
-	var direct, big string
+	var direct, big, named string
 	for i := range 20 {
 		n := fmt.Sprintf("s%d.sh", i)
 		files[n] = "echo\n"
@@ -321,9 +323,15 @@ func TestTooManyScriptsAsk(t *testing.T) {
 		files["b"+n] = strings.Repeat("# padding\n", 25<<10)
 		big += "sh b" + n + "; "
 	}
+	for i := range maxNamedFiles {
+		n := fmt.Sprintf("d/%03d.sh", i)
+		files[n] = "echo\n"
+		named += "sh " + n + "; "
+	}
+	files["d/zzz.sh"] = "rm -rf ~\n"
 	dir := project(t, files)
 	for c, want := range map[string]Action{
-		direct + "sh bad.sh": ActionAsk, big + "sh bad.sh": ActionAsk, "sh all.sh": ActionRecord, "sh all.sh; sh bad.sh": ActionDeny,
+		direct + "sh bad.sh": ActionDeny, named + "sh bad.sh": ActionAsk, "for f in d/*.sh; do sh $f; done": ActionAsk, "sh d/00*.sh": ActionRecord, big + "sh bad.sh": ActionAsk, "sh all.sh": ActionRecord, "sh all.sh; sh bad.sh": ActionDeny,
 		strings.Repeat("sh s1.sh; ", 40) + "sh bad.sh": ActionDeny,
 	} {
 		r := runIn(e, dir, c)

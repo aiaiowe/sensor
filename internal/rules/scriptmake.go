@@ -60,11 +60,12 @@ func makeArgs(c *shell.Command, dir *string) (files, goals []string) {
 const maxMakeTargets = 256
 
 var (
-	reNumber    = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
-	reMakeFlags = regexp.MustCompile(`^-[bBdeikmnpqrRsStvw]+[fC]$`)
-	reMakeSet   = regexp.MustCompile(`^(?:export\s+|override\s+)*([\w.-]+)\s*(:{0,3}|\?|\+|!)=\s*(.*)$`)
-	reMakeVar   = regexp.MustCompile(`\$[({]([\w.-]+)[)}]`)
-	reMakeShell = regexp.MustCompile(`\$[({]shell\s+`)
+	reNumber     = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+	reMakeFlags  = regexp.MustCompile(`^-[bBdeikmnpqrRsStvw]+[fC]$`)
+	reMakeSet    = regexp.MustCompile(`^(?:export\s+|override\s+)*([\w.-]+)\s*(:{0,3}|\?|\+|!)=\s*(.*)$`)
+	reMakeVar    = regexp.MustCompile(`\$[({]([\w.-]+)[)}]`)
+	reMakeDollar = regexp.MustCompile(`\$[$<]`)
+	reMakeShell  = regexp.MustCompile(`\$[({]shell\s+`)
 )
 
 type makeRule struct {
@@ -207,5 +208,11 @@ func makeExpand(s string, vars map[string]string) string {
 		}
 		s = t
 	}
-	return strings.ReplaceAll(s, "$$", "$")
+	// $< is a file that make fills in. The shell would read a < there.
+	return reMakeDollar.ReplaceAllStringFunc(s, func(v string) string {
+		if v == "$<" {
+			return "${MAKE_FIRST}"
+		}
+		return "$"
+	})
 }

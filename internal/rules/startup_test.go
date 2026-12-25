@@ -59,13 +59,31 @@ func TestStartupFiles(t *testing.T) {
 	if err != nil || !found["configure"] || !found["config.guess"] {
 		t.Errorf("no configure scripts: %v, %v", found, err)
 	}
+	// The patterns also find two files that Bash cannot read (bash -n), so the
+	// sensor must ask about them.
+	unreadable := map[string]bool{
+		"source " + filepath.Join(home, ".fzf/shell/completion.fish"):             false,
+		"source " + filepath.Join(home, ".bash-completion/completions/README.md"): false,
+	}
 	for _, c := range commands {
+		if _, ok := unreadable[c]; ok {
+			unreadable[c] = true
+			if r := runIn(e, app, c); r.Action != ActionAsk || !slices.Equal(ruleIDs(r), []string{BashObfuscated}) {
+				t.Errorf("%s: %v %v, want a question", c, r.Action, ruleIDs(r))
+			}
+			continue
+		}
 		// Known: a | b | c) in a case is read as three commands (docs/detection.md).
 		if strings.HasSuffix(c, "/completions-core/lvm.bash") {
 			continue
 		}
 		if r := runIn(e, app, c); r.Action >= ActionAsk {
 			t.Errorf("%s: %v %v", c, r.Action, ruleIDs(r))
+		}
+	}
+	for c, seen := range unreadable {
+		if !seen {
+			t.Errorf("not tested: %s", c)
 		}
 	}
 	t.Logf("%d commands", len(commands))

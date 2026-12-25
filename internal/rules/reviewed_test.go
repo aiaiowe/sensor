@@ -227,8 +227,8 @@ func TestScriptFromManyFolders(t *testing.T) {
 	if r := runIn(e, realCWD, c); len(r.Hits) != 0 || len(r.Scripts) != 1 {
 		t.Errorf("%+v, %d scripts", r.Hits, len(r.Scripts))
 	}
-	many := project(t, map[string]string{"a.sh": strings.Repeat(":\n", 9000)})
-	if r := runIn(e, realCWD, "cd build && bash "+many+"/a.sh; cd .. && bash "+many+"/a.sh"); len(r.Hits) != 0 || r.Scripts[0].State != scriptCut {
+	many := project(t, map[string]string{"a.sh": strings.Repeat(":\n", 40000)})
+	if r := runIn(e, realCWD, "cd build && bash "+many+"/a.sh; cd .. && bash "+many+"/a.sh"); r.Action != ActionAsk || r.Scripts[0].State != scriptCut {
 		t.Errorf("%+v %+v", r.Hits, r.Scripts)
 	}
 	if r := runIn(e, realCWD, "cd build && bash "+dir+"/b.sh; cd .. && bash "+dir+"/b.sh"); r.Action != ActionDeny {

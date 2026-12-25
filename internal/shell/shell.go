@@ -12,6 +12,7 @@
 package shell
 
 import (
+	"cmp"
 	"errors"
 	"path"
 	"regexp"
@@ -23,13 +24,13 @@ import (
 const (
 	maxInput    = 64 << 10
 	maxCommands = 512
-	maxDepth    = 6
+	maxDepth    = 12
 	maxValue    = 8 << 10
 	maxDocs     = 256 // unmatched < inside one substitution
 
 	// Script files are longer than command lines.
 	maxScript         = 256 << 10
-	maxScriptCommands = 8192
+	maxScriptCommands = 32 << 10
 )
 
 // ErrTooComplex means the input is over a limit or not valid shell.
@@ -38,7 +39,10 @@ var ErrTooComplex = errors.New("shell: cannot parse")
 // UnreadError is returned with the commands that could be read. A real shell
 // runs those too, so the caller must judge them, and must not treat the rest
 // as harmless.
-type UnreadError struct{ Near string } // the text where reading stopped
+type UnreadError struct {
+	Near string // the text where reading stopped
+	at   int    // where that is, or -1 if it is in a nested script
+}
 
 func (e *UnreadError) Error() string { return ErrTooComplex.Error() }
 func (e *UnreadError) Unwrap() error { return ErrTooComplex }
@@ -53,11 +57,16 @@ type Word struct {
 	// runs later.
 	Unset bool
 	May   []string
-	bare  bool   // "" or ''
-	used  string // the empty variables in any word, as in vars
-	vars  string // the empty variable, or variables, in an empty word
-	proc  string // what the <(...) in it is known to print
-	into  string // the script in a >(...) in it
+	// From is the command in a <(...) that the word stands for.
+	From string
+	// Values are what a loop gives the variable, if the word is only that.
+	Values []string
+	More   bool   // there are more values
+	bare   bool   // "" or ''
+	used   string // the empty variables in any word, as in vars
+	vars   string // the empty variable, or variables, in an empty word
+	proc   string // what the <(...) in it is known to print
+	into   string // the script in a >(...) in it
 }
 
 // Redir is a redirection such as > file.
@@ -141,16 +150,33 @@ func (c *Command) Text() string {
 func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxCommands) }
 
 // ParseScript is Parse for the text of a script file.
-// full reports that the file holds more commands than are read.
-func ParseScript(src string) (cmds []Command, full bool) {
-	cmds, _ = parse(src, maxScript, maxScriptCommands)
-	return cmds, len(cmds) >= maxScriptCommands
+func ParseScript(src string) ScriptText {
+	p, err := parseText(src, maxScript, maxScriptCommands)
+	t := ScriptText{Commands: p.out, Full: len(p.out) >= maxScriptCommands, Partly: p.partly}
+	if u, ok := err.(*UnreadError); ok {
+		t.Unread, t.At = cmp.Or(u.Near, "?"), u.at
+	}
+	return t
+}
+
+// ScriptText is what a script file holds.
+type ScriptText struct {
+	Commands []Command
+	Full     bool   // it holds more commands than are read
+	Unread   string // the first line that could not be read, if any
+	At       int    // where the command there starts, or -1 if it is nested
+	Partly   bool   // text that the script puts together could not be read
 }
 
 func parse(src string, input, commands int) ([]Command, error) {
-	p := &parser{vars: map[string]string{}, given: map[string][]string{}, sure: map[string]bool{}, copies: map[string][]string{}, find: ownFind(src), alias: map[string]string{}, input: input, commands: commands}
+	p, err := parseText(src, input, commands)
+	return p.out, err
+}
+
+func parseText(src string, input, commands int) (*parser, error) {
+	p := &parser{vars: map[string]string{}, given: map[string][]string{}, all: map[string][]string{}, over: map[string]bool{}, sure: map[string]bool{}, copies: map[string][]string{}, find: ownFind(src), alias: map[string]string{}, input: input, commands: commands}
 	if len(src) > input {
-		p.unread(src[input:])
+		p.unread(src[input:], input)
 		src = src[:input]
 	}
 	_ = p.script(src, 0, "")
@@ -161,8 +187,12 @@ func parse(src string, input, commands int) ([]Command, error) {
 	facts := map[string]fact{}
 	for i := range p.out {
 		feedXArgs(&p.out[i])
+		for k := range p.out[i].Redirs {
+			p.values(&p.out[i].Redirs[k].Target)
+		}
 		for k, w := range p.out[i].Args {
 			if w.Text != "" {
+				p.values(&p.out[i].Args[k])
 				continue
 			}
 			f, ok := facts[w.vars]
@@ -174,9 +204,17 @@ func parse(src string, input, commands int) ([]Command, error) {
 		}
 	}
 	if p.failed != nil {
-		return p.out, p.failed
+		return p, p.failed
 	}
-	return p.out, nil
+	return p, nil
+}
+
+// values fills in what w may be if it is a variable and nothing else.
+func (p *parser) values(w *Word) {
+	n := strings.Trim(w.Text, "${}")
+	if strings.HasPrefix(w.Text, "$") && (w.Text == "$"+n || w.Text == "${"+n+"}") {
+		w.Values, w.More = p.all[n], p.over[n]
+	}
 }
 
 // set gives a variable its value.
@@ -197,6 +235,13 @@ func (p *parser) set(name, v string) {
 }
 
 func (p *parser) may(name, v string) {
+	if g := p.all[name]; !slices.Contains(g, v) {
+		if len(g) < maxAll && len(v) <= maxValue {
+			p.all[name] = append(g, v)
+		} else {
+			p.over[name] = true
+		}
+	}
 	if g := p.given[name]; !slices.Contains(g, v) {
 		if len(g) >= maxGiven || len(v) > maxValue {
 			p.sure[name] = false
@@ -208,6 +253,9 @@ func (p *parser) may(name, v string) {
 
 // maxGiven is how many values of a variable are kept.
 const maxGiven = 16
+
+// maxAll is the same for the words of a loop that runs each of them.
+const maxAll = 128
 
 var (
 	// What stands before a name that a command sets, on its line.
@@ -333,10 +381,11 @@ func ownFind(src string) bool {
 }
 
 // unread notes the first text that could not be read.
-func (p *parser) unread(s string) {
+func (p *parser) unread(s string, at int) {
+	p.partly = p.partly || p.loose > 0
 	if p.failed == nil && p.loose == 0 {
 		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-		p.failed = &UnreadError{Near: s[:min(len(s), 200)]}
+		p.failed = &UnreadError{s[:min(len(s), 200)], at}
 	}
 }
 
@@ -344,6 +393,8 @@ type parser struct {
 	out   []Command
 	vars  map[string]string
 	given map[string][]string // the values that each variable gets
+	all   map[string][]string // the same, but more of them
+	over  map[string]bool     // there are more than all holds
 	sure  map[string]bool     // holds the names for which given is not complete
 	// copies[y] holds x if y=$x while x was empty.
 	copies map[string][]string
@@ -358,8 +409,9 @@ type parser struct {
 	work     int // bytes read, over all nested scripts
 	// failed is set if any part could not be read.
 	failed *UnreadError
-	loose  int // above 0 while reading text that need not be shell
-	at     int // where the outermost command being read starts
+	partly bool // some nested text could not be read
+	loose  int  // above 0 while reading text that need not be shell
+	at     int  // where the outermost command being read starts
 	// Limits on the length of the source and on len(out).
 	input, commands int
 }
@@ -382,6 +434,9 @@ type lexer struct {
 	closed *group
 	from   int // where the current command starts
 	scan   sumScan
+	quoted bool           // in double quotes
+	doc    bool           // or in a here-document, where a quote is a plain character
+	list   int            // where the last x=(...) ends
 	ends   map[string]int // where a line that is one word stands, for inSum
 	empty  []string       // the variables found empty, in order
 }
@@ -407,15 +462,19 @@ func (p *parser) script(src string, depth int, dir string) error {
 // scriptIn reads a script whose standard input is known.
 func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 	p.work += len(src)
-	if depth > maxDepth || p.work > 4*p.input {
-		p.unread(src)
+	if depth > maxDepth || p.work > 8*p.input {
+		p.unread(src, -1)
 		return ErrTooComplex
 	}
 	l := &lexer{p: p, s: src, depth: depth, dir: dir, in: in, pipe: p.newPipe()}
 	err := l.run()
 	if err != nil {
 		at := min(l.i, len(src))
-		p.unread(src[strings.LastIndexByte(src[:at], '\n')+1:])
+		start := -1
+		if depth == 0 {
+			start = p.at
+		}
+		p.unread(src[strings.LastIndexByte(src[:at], '\n')+1:], start)
 		// Keep the command that was being read.
 		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && len(p.out) < p.commands {
 			c := l.cur
@@ -489,7 +548,7 @@ func (l *lexer) run() error {
 			if err := l.end(piped); err != nil {
 				return err
 			}
-		case (c == '<' || c == '>') && !strings.HasPrefix(l.s[l.i+1:], "("):
+		case (c == '<' || c == '>') && !strings.HasPrefix(l.s[l.i+1:], "(") && !reNumbers.MatchString(l.s[l.i:min(len(l.s), l.i+64)]):
 			if err := l.operator(); err != nil {
 				return err
 			}
@@ -528,16 +587,25 @@ func (l *lexer) operator() error {
 		if strip {
 			l.i++
 		}
+		at := l.i
 		w, _, err := l.nextWord()
 		if err != nil || w.Text == "" {
 			return ErrTooComplex
 		}
-		l.docs = append(l.docs, pendingDoc{delim: w.Text, strip: strip, quoted: w.Quoted, cmd: -1})
+		// <<\E quotes as <<'E' does.
+		l.docs = append(l.docs, pendingDoc{delim: w.Text, strip: strip, quoted: w.Quoted || strings.Contains(l.s[at:l.i], "\\"), cmd: -1})
 		return nil
 	}
-	for _, op := range []string{">>", ">|", ">&", "<>", "<&", ">", "<"} {
+	if t := strings.TrimLeft(rest[1:], " \t"); len(t) < len(rest)-1 && strings.HasPrefix(t, "(") && l.isCommandSum() {
+		l.i++ // ((a > (b + 1)))
+		return nil
+	}
+	for _, op := range []string{">>|", ">>", ">|", ">&", "<>", "<&", ">", "<"} {
 		if strings.HasPrefix(rest, op) {
 			l.i += len(op)
+			if op == ">>|" { // zsh
+				op = ">>"
+			}
 			return l.redir(op)
 		}
 	}
@@ -548,15 +616,33 @@ func (l *lexer) operator() error {
 type sumScan struct {
 	at, paren, index int
 	sum              int  // the depth outside a ((, or -1
+	start            int  // where that (( is
 	name             bool // the index is of a name: a[
 }
+
+// isSum reports whether l.i is inside ((...)), $[...] or a[...]=.
+func (l *lexer) isSum() bool {
+	n := len(l.groups)
+	in := n > 1 && l.groups[n-1].paren && l.groups[n-2].paren && l.groups[n-1].at == l.groups[n-2].at+1
+	return l.bracketed() || in
+}
+
+// isCommandSum reports whether l.i is inside a ((...)) that stands where a
+// command starts, and not in a list such as x=((...
+func (l *lexer) isCommandSum() bool {
+	if !l.bracketed() || l.scan.sum < 0 || l.i < l.list {
+		return false
+	}
+	before := strings.TrimRight(l.s[max(0, l.scan.start-64):l.scan.start], " \t")
+	return before == "" || strings.IndexByte("\n;&|!({", before[len(before)-1]) >= 0 || reBeforeSum.MatchString(before)
+}
+
+var reBeforeSum = regexp.MustCompile(`(?:^|[\s;&|(){}])(?:if|elif|while|until|for|then|do|else)$`)
 
 // inSum reports whether the << at l.i is a shift, inside ((...)), $[...] or
 // a[...]=.
 func (l *lexer) inSum() bool {
-	n := len(l.groups)
-	in := n > 1 && l.groups[n-1].paren && l.groups[n-2].paren && l.groups[n-1].at == l.groups[n-2].at+1
-	if in = l.bracketed() || in; !in {
+	if !l.isSum() {
 		return false
 	}
 	rest := strings.TrimLeft(l.s[l.i+2:], " \t")
@@ -601,13 +687,13 @@ func (l *lexer) bracketed() bool {
 			}
 		case '$':
 			if strings.HasPrefix(l.s[t.at:l.i], "${") {
-				if e, err := closingBrace(l.s[t.at+1 : l.i]); err == nil {
+				if e, _, err := closingBrace(l.s[t.at+1:l.i], false, false); err == nil {
 					t.at += 1 + e
 				}
 			}
 		case '(':
 			if t.sum < 0 && t.at+1 < len(l.s) && l.s[t.at+1] == '(' {
-				t.sum = t.paren
+				t.sum, t.start = t.paren, t.at
 			}
 			t.paren++
 		case ')':
@@ -670,7 +756,7 @@ func (l *lexer) skipIndex() {
 			l.cur.Args = nil
 			if l.i < len(l.s) && !strings.ContainsRune(" \t\r\n;&|()", rune(l.s[l.i])) {
 				if _, _, err := l.word(); err != nil {
-					l.p.unread(l.s[l.i:])
+					l.p.unread(l.s[l.i:], -1)
 				}
 			}
 			return
@@ -745,6 +831,10 @@ func (l *lexer) argument() error {
 // array notes the values in the (...) at l.i, which the variable gets.
 func (l *lexer) array(name string) {
 	end, err := closing(l.s, l.i)
+	if l.list = end; err != nil {
+		l.list = len(l.s)
+		l.p.unread(l.s[l.i:], -1)
+	}
 	if err != nil || end-l.i > maxValue {
 		l.p.sure[name] = false
 		return
@@ -756,7 +846,18 @@ func (l *lexer) array(name string) {
 			in.i++
 			continue
 		}
+		if in.s[in.i] == '#' {
+			n := strings.IndexByte(in.s[in.i:], '\n')
+			if n < 0 {
+				break
+			}
+			in.i += n
+			continue
+		}
 		if in.s[in.i] == '(' { // *(N) in zsh
+			if strings.HasPrefix(in.s[in.i:], "((") {
+				l.p.unread(l.s[l.i:], -1)
+			}
 			e, err := closing(in.s, in.i)
 			if err != nil {
 				l.p.sure[name] = false
@@ -767,6 +868,8 @@ func (l *lexer) array(name string) {
 		}
 		w, more, err := in.word()
 		if err != nil {
+			// Bash stops at x=(a > b), and goes on with the next line.
+			l.p.unread(l.s[l.i:], -1)
 			l.p.sure[name] = false
 			break
 		}
@@ -853,6 +956,12 @@ loop:
 		case '(':
 			break loop
 		case '<', '>':
+			if n := reNumbers.FindString(l.s[l.i:min(len(l.s), l.i+64)]); n != "" {
+				n = n[:strings.IndexByte(n, '>')+1]
+				b.WriteString(n)
+				l.i += len(n)
+				continue
+			}
 			if !strings.HasPrefix(l.s[l.i+1:], "(") {
 				break loop
 			}
@@ -862,6 +971,9 @@ loop:
 			v, err := l.substitution()
 			if err != nil {
 				return w, nil, err
+			}
+			if c == '<' {
+				w.From = l.s[at : l.i-1]
 			}
 			if c == '>' {
 				w.into = l.s[at : l.i-1]
@@ -968,6 +1080,8 @@ func splitKeep(v string) []string {
 
 // doubleQuoted reads up to the closing quote; end 0 reads to the end.
 func (l *lexer) doubleQuoted(b *strings.Builder, end byte) error {
+	l.quoted, l.doc = true, end == 0
+	defer func() { l.quoted, l.doc = false, false }()
 	for l.i < len(l.s) {
 		if b.Len() > maxInput {
 			return ErrTooComplex
@@ -1093,9 +1207,12 @@ func (l *lexer) expansion() (string, error) {
 	case strings.HasPrefix(rest, "("):
 		return l.substitution()
 	case strings.HasPrefix(rest, "{"):
-		end, err := closingBrace(rest)
+		end, sure, err := closingBrace(rest, l.quoted, l.doc)
 		if err != nil {
 			return "", err
+		}
+		if !sure {
+			l.p.unread(rest, -1)
 		}
 		body := rest[1:end]
 		l.i += end + 1
@@ -1164,8 +1281,44 @@ func (l *lexer) inner(s string) (string, error) {
 	return b.String(), err
 }
 
-// closingBrace finds the } that ends ${...}; s starts at the {.
-func closingBrace(s string) (int, error) {
+// reNumbers is how zsh writes a range of numbers in a pattern: <1-9>. With such
+// an operator behind it, no shell can read it as redirections. The > must not
+// be the start of >& or >|.
+var reNumbers = regexp.MustCompile(`^<[0-9]{0,9}-[0-9]{0,9}>(?:[ \t]{0,9}[);\n]|[ \t]{1,9}[|&])`)
+
+// closingBrace finds the } that ends ${...}; s starts at the {. One in quotes
+// ends nothing: ${x:-"{a}"}. inQuotes says that the whole of it stands in
+// double quotes. There the shells disagree about the quotes inside, so sure is
+// false if that changes what the rest of the text is. The first end is
+// returned then, so that nothing is taken for a part of the value.
+func closingBrace(s string, inQuotes, doc bool) (end int, sure bool, err error) {
+	plain, err := closingBraceIn(s, false, false)
+	if !inQuotes {
+		if e, err := closingBraceIn(s, true, true); err == nil {
+			return e, true, nil
+		}
+		return plain, true, err
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	sure = true
+	special := "$`\\"
+	if !doc {
+		special += "\"\n"
+	}
+	for _, single := range []bool{false, true} {
+		e, err := closingBraceIn(s, true, single)
+		// A shell that fails there runs nothing. "${x:-'{}'}" is the same
+		// text either way.
+		if err == nil && e > plain && strings.ContainsAny(s[plain+1:e+1], special) {
+			sure = false
+		}
+	}
+	return plain, sure, nil
+}
+
+func closingBraceIn(s string, double, single bool) (int, error) {
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
@@ -1177,6 +1330,28 @@ func closingBrace(s string) (int, error) {
 				return 0, ErrTooComplex
 			}
 			i += n + 1
+		case '\'':
+			if single {
+				n := strings.IndexByte(s[i+1:], '\'')
+				if n < 0 {
+					return 0, ErrTooComplex
+				}
+				i += n + 1
+			}
+		case '"':
+			if double {
+				for i++; i < len(s) && s[i] != '"'; i++ {
+					if s[i] == '\\' {
+						i++
+					} else if strings.HasPrefix(s[i:], "$(") {
+						e, err := closing(s, i+1)
+						if err != nil {
+							return 0, err
+						}
+						i = e
+					}
+				}
+			}
 		case '$':
 			if strings.HasPrefix(s[i:], "$(") {
 				e, err := closing(s, i+1)
@@ -1187,6 +1362,12 @@ func closingBrace(s string) (int, error) {
 			} else if strings.HasPrefix(s[i:], "${") {
 				depth++
 				i++
+			} else if single && strings.HasPrefix(s[i:], "$'") {
+				for i += 2; i < len(s) && s[i] != '\''; i++ {
+					if s[i] == '\\' {
+						i++
+					}
+				}
 			}
 		case '{':
 			if i == 0 {
@@ -1232,11 +1413,28 @@ func (l *lexer) substitution() (string, error) {
 	return l.nested(src)
 }
 
-// closing finds the ) that matches the ( at i.
+// closing finds the ) that matches the ( at i. A quote in a comment opens
+// nothing.
 func closing(s string, i int) (int, error) {
+	comments := !strings.HasPrefix(s[i:], "((") // a sum has none
+	if e, err := closingIn(s, i, comments); err == nil {
+		return e, nil
+	}
+	return closingIn(s, i, !comments)
+}
+
+func closingIn(s string, i int, comments bool) (int, error) {
 	depth, docs := 0, 0
 	for ; i < len(s); i++ {
 		switch s[i] {
+		case '#':
+			if comments && depth > 0 && strings.IndexByte(" \t\n;&|()", s[i-1]) >= 0 {
+				n := strings.IndexByte(s[i:], '\n')
+				if n < 0 {
+					return 0, ErrTooComplex
+				}
+				i += n
+			}
 		case '\\':
 			i++
 		case '\'':
@@ -1250,7 +1448,7 @@ func closing(s string, i int) (int, error) {
 				if s[i] == '\\' {
 					i++
 				} else if strings.HasPrefix(s[i:], "$(") {
-					e, err := closing(s, i+1)
+					e, err := closingIn(s, i+1, comments)
 					if err != nil {
 						return 0, err
 					}
@@ -1463,6 +1661,12 @@ func (l *lexer) nest(words []Word) {
 
 // runAll reads scripts that a command in dir runs.
 func (l *lexer) runAll(dir string, out, loose []string) {
+	if l.p.input == maxScript {
+		// In a script, eval "$1=$2" is text that is half known. What breaks it
+		// is as a rule our guess at a value.
+		l.p.loose++
+		defer func() { l.p.loose-- }()
+	}
 	for _, s := range out {
 		if strings.TrimSpace(s) != "" {
 			_ = l.p.script(s, l.depth+1, dir) // notes a failure itself
@@ -1612,4 +1816,24 @@ func Join(dir, p string) string {
 		return dir
 	}
 	return dir + "/" + p
+}
+
+// Substitutions lists the commands in the $(...) of a word's text. more
+// reports that there are others.
+func Substitutions(text string) (out []string, more bool) {
+	for i := 0; i < len(text); i++ {
+		if len(out) == maxAll {
+			return out, strings.Contains(text[i:], "$(")
+		}
+		if n := strings.Index(text[i:], "$("); n >= 0 {
+			i += n + 1
+			if e, err := closing(text, i); err == nil {
+				out = append(out, text[i+1:e])
+				i = e
+			}
+			continue
+		}
+		break
+	}
+	return out, false
 }

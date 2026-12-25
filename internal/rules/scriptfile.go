@@ -11,7 +11,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -138,3 +142,101 @@ func sha256Hex(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+// maxGlobNames bounds how many names of a folder are compared.
+const maxGlobNames = 1 << 16
+
+// globFiles lists the files that the pattern p names, in order. It gives up
+// after limit, and leaves out folders that skip names. more reports that
+// there may be others.
+func globFiles(p string, skip func(string) bool, limit time.Duration) (files []string, more bool) {
+	select {
+	case scriptReads <- struct{}{}:
+	default:
+		return nil, true
+	}
+	type found struct {
+		files []string
+		more  bool
+	}
+	done := make(chan found, 1)
+	until := time.Now().Add(limit)
+	go func() {
+		defer func() { <-scriptReads }()
+		files, more := globIn(p, skip, until)
+		done <- found{files, more}
+	}()
+	t := time.NewTimer(limit)
+	defer t.Stop()
+	select {
+	case f := <-done:
+		return f.files, f.more
+	case <-t.C:
+		return nil, true
+	}
+}
+
+func globIn(p string, skip func(string) bool, until time.Time) (at []string, more bool) {
+	at = []string{filepath.VolumeName(p) + string(filepath.Separator)}
+	parts := strings.Split(strings.Trim(filepath.ToSlash(p[len(filepath.VolumeName(p)):]), "/"), "/")
+	for i, part := range parts {
+		last := i == len(parts)-1
+		var next []string
+		for _, dir := range at {
+			if time.Now().After(until) {
+				return nil, true
+			}
+			if !strings.ContainsAny(part, "*?[") {
+				if f := filepath.Join(dir, part); !last || fileExists(f) {
+					next = append(next, f)
+				}
+				continue
+			}
+			real, err := filepath.EvalSymlinks(dir)
+			if err != nil || skip != nil && skip(filepath.Join(real, "x")) {
+				continue
+			}
+			d, err := os.Open(real)
+			if err != nil {
+				continue
+			}
+			names, _ := d.Readdirnames(maxGlobNames)
+			d.Close()
+			more = more || len(names) == maxGlobNames
+			pattern := goPattern(part)
+			for _, n := range names {
+				if ok, _ := path.Match(pattern, n); !ok || n[0] == '.' && part[0] != '.' {
+					continue
+				}
+				if f := filepath.Join(dir, n); !last || fileExists(f) {
+					next = append(next, f)
+				}
+				if len(next) > maxGlobNames {
+					return nil, true
+				}
+			}
+		}
+		slices.Sort(next)
+		at = slices.Compact(next)
+	}
+	if len(at) > 2*maxNamedFiles {
+		at, more = at[:2*maxNamedFiles], true
+	}
+	return at, more
+}
+
+// goPattern writes a pattern of the shell as Go does: [!a] is [^a]. What Go
+// has no word for, such as [[:alpha:]], becomes a ? that matches more.
+func goPattern(p string) string {
+	p = reCharClass.ReplaceAllString(p, "?")
+	p = strings.ReplaceAll(p, "[!", "[^")
+	if _, err := path.Match(p, ""); err != nil {
+		p = reBrackets.ReplaceAllString(p, "?")
+	}
+	return p
+}
+
+var (
+	reCharClass = regexp.MustCompile(`\[[!^]?\]?[^\[\]/]*(?:\[[:.=][^\]/]*\][^\[\]/]*)+\]`)
+	reBrackets  = regexp.MustCompile(`\[[!^]?\]?[^\]/]*\]`)
+)
