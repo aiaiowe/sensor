@@ -16,7 +16,7 @@ of a human maintainer; see docs/trust.md.
 The threat-intel feed data that the sensor downloads is not part of this
 source distribution and has its own licence.
 
-internal/help/words.txt is the EFF large word list, by Joseph Bonneau and the
+internal/words/words.txt is the EFF large word list, by Joseph Bonneau and the
 Electronic Frontier Foundation, sorted and without the dice numbers. Licence:
 Creative Commons Attribution 3.0 United States
 (https://creativecommons.org/licenses/by/3.0/us/).

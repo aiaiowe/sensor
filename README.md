@@ -83,6 +83,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
 | `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
+| `internal/words` | Four words to compare instead of a hash: contact cards and genesis IDs ([docs/trust.md](docs/trust.md)) |
 | `internal/rules` | Rules engine and rule registry |
 | `internal/help` | Ask a contact: cards, reports, redaction, sealing ([docs/ask-a-contact.md](docs/ask-a-contact.md)) |
 | `internal/endpoint`, `cmd/endpointscheck` | Anthropic endpoint spoofing checks and the daily manifest check ([docs/endpoints.md](docs/endpoints.md)) |

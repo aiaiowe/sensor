@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/aiaiowe/sensor/internal/trust"
+	"github.com/aiaiowe/sensor/internal/words"
 )
 
 func main() {
@@ -18,11 +19,12 @@ func main() {
 	repo := fs.String("repo", "", "repository directory")
 	genesis := fs.String("genesis", "", "full commit ID of the trust anchor")
 	head := fs.String("head", "HEAD", "ref to verify")
+	four := fs.Bool("words", false, "after a pass, print the four words for the genesis ID")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		os.Exit(1)
 	}
 	if *repo == "" || *genesis == "" || fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: trustcheck -repo DIR -genesis FULL_SHA [-head REF]")
+		fmt.Fprintln(os.Stderr, "usage: trustcheck -repo DIR -genesis FULL_SHA [-head REF] [-words]")
 		os.Exit(1)
 	}
 	n, err := trust.Verify(*repo, *genesis, *head)
@@ -31,4 +33,12 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("trustcheck: OK: %d commits verified\n", n)
+	if *four {
+		w, err := words.Genesis(*genesis)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "trustcheck: FAILED:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("genesis words: %s\n", w)
+	}
 }
