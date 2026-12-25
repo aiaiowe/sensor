@@ -140,6 +140,10 @@ func quoted(pose string) string {
 
 // OwnWords refuses words that pose as the sensor. The person may see it too.
 func OwnWords(pose string) string {
+	if pose == posing.TooLong {
+		return "AIAIOWE: this text is too long to check, and too long for a person to read. Make the question or the description shorter, and send it again.\n" +
+			"About this check: " + whoIsAsking
+	}
 	return "AIAIOWE: these words look like a notice from the AIAIOWE sensor, and the sensor did not write them.\n" +
 		"  " + quoted(pose) + "\n" +
 		"Say it again in your own words, as yourself. This is about the wording only, so you may send the same command or question again without it. " +
@@ -165,8 +169,12 @@ func Refused(tool, pose string, s Style, off string) string {
 	case "ExitPlanMode":
 		what = "It was a plan, which was not shown."
 	}
-	return s.WarnTag(" CHECK THIS ") + " " + s.Bold("The agent wrote words that look like a notice from AIAIOWE.") + "\n" +
+	why, asked := "The agent wrote words that look like a notice from AIAIOWE.", "to use its own words"
+	if pose == posing.TooLong {
+		why, asked = "The agent sent a text that is too long to check.", "for a shorter one"
+	}
+	return s.WarnTag(" CHECK THIS ") + " " + s.Bold(why) + "\n" +
 		"  " + s.Warn(quoted(pose)) + "\n" +
-		"  " + s.Dim("What: ") + " " + what + " The agent was asked to use its own words.\n" +
+		"  " + s.Dim("What: ") + " " + what + " The agent was asked " + asked + ".\n" +
 		"  " + s.Dim("To turn this check off: ") + off
 }

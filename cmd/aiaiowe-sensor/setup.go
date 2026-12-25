@@ -19,6 +19,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/policy"
+	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
 )
 
@@ -43,6 +44,7 @@ func cmdSetup(args []string) error {
 	noService := fs.Bool("no-service", false, "do not install a launchd/systemd service")
 	checkOnly := fs.Bool("check", false, "change nothing; print what setup would put right, one item per line")
 	chat := fs.Bool("project-chat-state", false, "change nothing; print app, name or no")
+	checks := fs.Bool("checks-state", false, "change nothing; print what the checks that installs name do with these settings")
 	chatOnly := fs.Bool("project-chat-only", false, "change only what "+chatEnv+" says")
 	fs.Parse(args)
 	if os.Geteuid() == 0 {
@@ -70,6 +72,14 @@ func cmdSetup(args []string) error {
 			return err
 		}
 		fmt.Println(state)
+		return nil
+	}
+	if *checks {
+		c, err := config.Load(cfg)
+		if err != nil { // none yet, or one that serve will report
+			c = &config.Config{}
+		}
+		fmt.Println(checksState(c))
 		return nil
 	}
 	if *checkOnly {
@@ -374,4 +384,30 @@ func installService(goos, home, bin, cfg, dir string) error {
 	}
 	fmt.Println("sensor service running")
 	return nil
+}
+
+// checksState says for install.sh what these settings make of the checks on
+// imitated notices, packed scripts, and mails and links for other apps: off,
+// record, ask, deny, or policy if an organisation decides.
+func checksState(c *config.Config) string {
+	poses, packed, links := "on", "ask", "ask"
+	if o := c.Rules.Overrides[rules.BashObfuscated]; o != "" {
+		packed = o
+	}
+	if o := c.Rules.Overrides[rules.EgressUpload]; o != "" {
+		links = o
+	}
+	if c.Rules.ScriptsOff {
+		packed = "off"
+	}
+	if c.Rules.AppLinksOff {
+		links = "off"
+	}
+	if c.Policy.AdminPin != "" {
+		packed, links = "policy", "policy"
+	}
+	if c.PosingCheckOff {
+		poses = "off"
+	}
+	return poses + " " + packed + " " + links
 }

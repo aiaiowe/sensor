@@ -105,11 +105,9 @@ func (e *Engine) checkScripts(st *engineState, r *Result, cmds []shell.Command, 
 		return
 	}
 	until := time.Now().Add(scriptTime)
-	refs := scriptsRun(cmds, cwd, until)
-	if len(refs) == 0 {
-		return
-	}
 	w := &scriptWalk{e: e, st: st, r: r, seen: map[string]bool{}, read: map[string]readBefore{}, until: until}
+	w.inline(cmds, "")
+	refs := scriptsRun(cmds, cwd, until)
 	w.add(refs, 1)
 	// The files that the command names come first, so that a script cannot
 	// use up the limits before the next one is read.
@@ -199,7 +197,9 @@ func (w *scriptWalk) judge(s scriptRef) {
 		return // the shell will say so
 	}
 	info.Bytes = len(text) + len(part.rest)
-	if len(text) > 0 {
+	if part.whole != nil {
+		info.Bytes, info.SHA256 = len(part.whole), sha256Hex(part.whole)
+	} else if len(text) > 0 {
 		info.SHA256 = sha256Hex([]byte(withPart(string(text), string(part.rest))))
 	}
 	at := len(w.r.Scripts)
@@ -234,7 +234,9 @@ func (w *scriptWalk) pieces(s scriptRef, text []byte, part linePart, at int) {
 			w.piece(s, p, src, cut, at)
 		}
 		if lang != "sh" && lang != "make" && lang != "npm" && !time.Now().After(w.until) {
-			w.packed(s, lang, src, part)
+			w.packed(s, lang, src, part, at)
+		} else if part.whole != nil {
+			w.missed = cmp.Or(w.missed, s.name) // a slow source map
 		}
 	}
 	if time.Now().After(w.until) {
@@ -246,23 +248,45 @@ func (w *scriptWalk) pieces(s scriptRef, text []byte, part linePart, at int) {
 }
 
 // packed asks about code that is mostly encoded text and runs what it makes of
-// it, unless an earlier rule has named this file for that already.
-func (w *scriptWalk) packed(s scriptRef, lang, src string, part linePart) {
+// it, unless an earlier rule has named this file for that already. It also
+// judges the sources in a source map, which the code could read and run.
+func (w *scriptWalk) packed(s scriptRef, lang, src string, part linePart, index int) {
+	if part.whole != nil {
+		src = string(part.whole)
+	} else {
+		src = withPart(src, string(part.rest))
+	}
+	long := len(src) > maxScriptBytes
+	if isJavaScript(lang) {
+		var sources string
+		if src, sources = takeMaps(src); sources != "" {
+			in := s
+			in.name, in.depth = s.name+", source map", s.depth+1
+			sources, _ = startAndEnd(sources)
+			for _, p := range pieces(lang, sources, nil, len(sources) > maxScriptBytes) {
+				if time.Now().After(w.until) {
+					w.missed = cmp.Or(w.missed, s.name)
+					return
+				}
+				w.piece(in, p, sources, len(sources) > maxScriptBytes, index)
+			}
+		}
+	}
+	var gap int
+	src, gap = startAndEnd(src)
 	named := func(t Trigger) bool { return strings.Contains(t.Text, "  ("+s.name+" ") }
 	if slices.ContainsFunc(w.r.Hits, func(h Hit) bool { return h.RuleID == BashObfuscated && slices.ContainsFunc(h.Found, named) }) {
 		return
 	}
-	src = withPart(src, string(part.rest))
-	if part.start != nil {
-		src = src[:maxScriptBytes] + "\n" + string(part.start) + src[maxScriptBytes:]
-	}
-	word, at, ok := packed(lang, cmp.Or(s.path, s.name), src)
+	p, ok := packed(lang, src)
 	if !ok {
 		return
 	}
-	where := fmt.Sprintf("line %d", 1+strings.Count(src[:at], "\n"))
-	if at >= maxScriptBytes {
-		where = "near the end"
+	line := func(at int) string {
+		if at < maxScriptBytes || gap == 0 && (!long || part.whole != nil) {
+			return fmt.Sprintf("line %d", 1+strings.Count(src[:at], "\n"))
+		}
+		return "near the end"
 	}
 	n := len(w.r.Hits)
 	w.e.scriptHit(w.st, w.r, BashObfuscated, scriptActions[BashObfuscated])
@@ -271,7 +295,145 @@ func (w *scriptWalk) packed(s scriptRef, lang, src string, part linePart) {
 	}
 	// Not the line: what comes before the match may be a password, which would
 	// not be recognised without its start.
-	w.r.found(BashObfuscated, Trigger{KindCommand, fmt.Sprintf("%s, in a file of mostly encoded text  (%s %s)", word, s.name, where)})
+	what := "encoded text or a list"
+	if strings.Contains(src[max(0, p.from-128):min(len(src), p.from+128)], mapMark) {
+		what = "a source map that does not look like one"
+	}
+	w.r.found(BashObfuscated, Trigger{KindCommand, fmt.Sprintf("%s, with %d KB of %s from %s  (%s %s)", p.word, max(1, p.size>>10), what, line(p.from), s.name, line(p.at))})
+}
+
+// inline looks for packed code that a command holds itself: node -e '...', a
+// here-document, or echo '...' | node. in is the script that the command is in.
+func (w *scriptWalk) inline(cmds []shell.Command, in string) {
+	n := 0
+	for i := range cmds {
+		code, lang := inlineCode(&cmds[i])
+		if code == "" && i > 0 { // node <(echo '...')
+			if c := launched(&cmds[i]); isInterpreter(c.Name()) && slices.ContainsFunc(c.Args, func(a shell.Word) bool { return strings.HasPrefix(a.Text, "/dev/fd/") }) {
+				code, lang = cmds[i-1].Text()+"\n"+cmds[i-1].Heredoc, family(c.Name())
+			}
+		}
+		if len(code) < minPacked {
+			continue
+		}
+		if time.Now().After(w.until) {
+			w.missed = cmp.Or(w.missed, cmp.Or(in, cmds[i].Name()))
+			return
+		}
+		s := scriptRef{name: "inline code", lang: lang, depth: maxScriptDepth}
+		if n++; n > 1 {
+			s.name += fmt.Sprintf(" no. %d", n)
+		}
+		if in != "" {
+			s.name = in + ", " + s.name
+		}
+		w.packed(s, lang, code, linePart{}, -1)
+	}
+}
+
+// inlineCode is the code that c gives to an interpreter without a file.
+func inlineCode(c *shell.Command) (code, lang string) {
+	c = launched(c)
+	if len(c.Args) == 0 || !isInterpreter(c.Name()) {
+		return "", ""
+	}
+	switch lang = family(c.Name()); lang {
+	case "pwsh", "powershell", "iex", "invoke-expression":
+		return "", ""
+	}
+	file, args := interpreterFile(c, lang)
+	for i, a := range c.Args[1:] {
+		// --eval=..., -c with the code right behind it, deno eval.
+		if len(a.Text) >= minPacked && (a.Text[0] == '-' || i > 0 && lang == "deno" && file == "eval") {
+			return a.Text, lang
+		}
+	}
+	switch {
+	case file == "/dev/stdin" || file == "/dev/fd/0" || file == "/proc/self/fd/0":
+	case file != "":
+		return "", ""
+	case args:
+		var b strings.Builder
+		at := 1
+		for ; at < len(c.Args) && !isCodeFlag(lang, c.Args[at].Text); at++ {
+		}
+		for _, a := range c.Args[min(at+1, len(c.Args)):] {
+			b.WriteString(a.Text + "\n")
+		}
+		return b.String(), lang
+	}
+	return cmp.Or(c.Input, c.Heredoc), lang
+}
+
+// launched is the command that npx and the like start: npx -y tsx a.ts.
+func launched(c *shell.Command) *shell.Command {
+	i := 1
+	switch c.Name() {
+	case "npx", "bunx", "pnpx":
+	case "npm", "pnpm", "yarn", "bun":
+		if len(c.Args) < 3 {
+			return c
+		}
+		switch c.Args[1].Text {
+		case "exec", "x", "dlx":
+			i = 2
+		default:
+			if c.Name() != "yarn" {
+				return c
+			}
+		}
+	default:
+		return c
+	}
+	for ; i < len(c.Args); i++ {
+		t := c.Args[i].Text
+		if t == "-p" || t == "--package" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(t, "-") {
+			continue
+		}
+		// npx tsx@4 a.ts
+		name, _, _ := strings.Cut(t, "@")
+		if !isInterpreter(name) {
+			return c
+		}
+		d := *c
+		d.Args = slices.Clone(c.Args[i:])
+		d.Args[0].Text = name
+		return &d
+	}
+	return c
+}
+
+// overCut reports that the line around at runs over the place where the middle
+// of a long text was left out.
+func overCut(s string, at int) bool {
+	at = min(at, len(s))
+	start := strings.LastIndexByte(s[:at], '\n') + 1
+	end := strings.IndexByte(s[at:], '\n')
+	if end < 0 {
+		end = len(s) - at
+	}
+	return start <= maxScriptBytes && at+end >= maxScriptBytes
+}
+
+// startAndEnd leaves out the middle of a long text, as for a long file. gap is
+// how much that is.
+func startAndEnd(s string) (string, int) {
+	if n := len(s) - maxScriptBytes - maxScriptTail; n > 0 {
+		return s[:maxScriptBytes] + s[len(s)-maxScriptTail:], n
+	}
+	return s, 0
+}
+
+func isJavaScript(lang string) bool {
+	switch lang {
+	case "python", "ruby", "php", "perl", "other", "osascript", "sh", "make", "npm":
+		return false
+	}
+	return true
 }
 
 const packedReason = "Most of this script is encoded text or a long list, and it can run what it makes of that, so reading it may not show what it does."
@@ -301,12 +463,23 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 		if cut && p.at+at >= maxScriptBytes {
 			where = "near the end"
 		}
+		// The line where the middle was left out may hold half a password,
+		// which nobody would recognise.
+		if cut && overCut(src, p.at+at) {
+			t.Text = "a long line that is not shown"
+		}
 		t.Text = fmt.Sprintf("%s  (%s %s)", cutText(t.Text), s.name, where)
 		w.r.found(id, t)
 	}
 	// partly notes that not all of the file was judged, and asks about it if
 	// the command itself runs that file. near is the line where it stopped.
 	partly := func(ask bool, near string) {
+		if cut {
+			near = ""
+		}
+		if index < 0 {
+			return // code in the command itself
+		}
 		w.r.Scripts[index].State = scriptCut
 		if ask && s.depth == 1 && w.unread == "" {
 			if w.unread = s.name; near != "" {
@@ -382,6 +555,7 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 			}
 		}
 	}
+	w.inline(cmds, s.name)
 	next := scriptsRun(cmds, s.cwd, w.until)
 	for i := range next {
 		next[i].startup = startup
@@ -824,7 +998,7 @@ func holdsHome(before, arg string, looked map[string]int) bool {
 // fileCodeFlags those that hold the code itself, so that no file is run.
 var (
 	fileValueFlags = map[string][]string{
-		"python": {"-W", "-X", "--check-hash-based-pycs"}, "node": {"-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions"},
+		"python": {"-W", "-X", "--check-hash-based-pycs"}, "node": {"-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "-C", "--conditions", "--title", "--project", "-P", "--tsconfig", "--compiler-options", "-O"},
 		"perl": {"-I"}, "ruby": {"-I", "-r", "-C"}, "php": {"-c", "-d", "-z"}, "deno": {"--config", "-c", "--preload", "--import", "--require"}, "osascript": {"-l"}, "bun": {"-r", "--preload", "--require", "--import"},
 	}
 	fileCodeFlags = map[string][]string{
@@ -833,7 +1007,16 @@ var (
 )
 
 // family is the interpreter without its version: python3.12 is python.
-func family(name string) string { return strings.TrimRight(name, "0123456789.") }
+func family(name string) string {
+	switch n := strings.TrimRight(name, "0123456789."); n {
+	case "nodejs", "tsx", "ts-node":
+		return "node"
+	case "pypy":
+		return "python"
+	default:
+		return n
+	}
+}
 
 // maxCompared bounds the work on patterns that name files of the same command.
 const maxCompared = 1 << 18
@@ -957,6 +1140,7 @@ func scriptsRun(cmds []shell.Command, cwd string, until time.Time) (out []script
 			read(printed(t[2:len(t)-1]), "sh")
 			continue
 		}
+		c = launched(c)
 		name := c.Name()
 		lang := family(name)
 		switch {
@@ -979,6 +1163,8 @@ func scriptsRun(cmds []shell.Command, cwd string, until time.Time) (out []script
 			}
 			f, code := interpreterFile(c, lang)
 			switch {
+			case lang == "node" && len(c.Args) > 2 && c.Args[1].Text == "--run":
+				add("package.json", "npm", c.Args[2].Text)
 			case f != "" && lang == "bun" && !strings.Contains(f, "."):
 				addPackage(c, add, &dir)
 			case f != "":
@@ -1068,8 +1254,8 @@ func loadedFirst(c *shell.Command, lang string) (out []string) {
 	for i := 1; i < len(c.Args); i++ {
 		t := c.Args[i].Text
 		if !strings.HasPrefix(t, "-") {
-			if t == "run" {
-				continue
+			if t == "run" || i > 1 && isCodeFlag(lang, c.Args[i-1].Text) {
+				continue // node -e 1 -r ./p.js
 			}
 			break
 		}
@@ -1333,7 +1519,7 @@ func interpreterFile(c *shell.Command, lang string) (file string, code bool) {
 		switch {
 		case t == "-" || t == shell.XArgs:
 			return "", false
-		case slices.Contains(fileCodeFlags[lang], t) || (lang == "perl" || lang == "ruby") && len(t) > 2 && t[0] == '-' && t[1] != '-' && !strings.ContainsRune("IrmM", rune(t[1])) && strings.HasSuffix(t, "e"):
+		case isCodeFlag(lang, t):
 			return "", true
 		case lang == "python" && t == "-m":
 			if i+1 < len(c.Args) {
@@ -1345,11 +1531,17 @@ func interpreterFile(c *shell.Command, lang string) (file string, code bool) {
 			i++
 		case strings.HasPrefix(t, "-"):
 		case (lang == "deno" || lang == "bun") && t == "run":
+		case c.Name() == "tsx" && t == "watch":
 		default:
 			return t, false
 		}
 	}
 	return "", false
+}
+
+// isCodeFlag reports an option whose value is the code to run.
+func isCodeFlag(lang, t string) bool {
+	return slices.Contains(fileCodeFlags[lang], t) || (lang == "perl" || lang == "ruby") && len(t) > 2 && t[0] == '-' && t[1] != '-' && !strings.ContainsRune("IrmM", rune(t[1])) && strings.HasSuffix(t, "e")
 }
 
 // scriptPath makes p absolute. It returns "" if part of it is known only at

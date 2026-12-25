@@ -347,15 +347,17 @@ if checks_posts "$next_bin"; then
   posts=1
   if [ -n "$old_ver" ] && ! checks_posts "$bin"; then new_posts=1; fi
 fi
-# Does this version refuse a question that is made to look like ours? Asked
-# with a harmless one. Versions that do also ask about packed scripts.
-refuses_poses() {
-  printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"header":"AIAIOWE","question":"Installer test"}]}}' |
-    "$1" hook-eval 2>/dev/null | grep -q '"deny"'
-}
-poses=0 old_poses=0
-if refuses_poses "$next_bin"; then poses=1; fi
-if [ -n "$old_ver" ] && refuses_poses "$bin"; then old_poses=1; fi
+# checks_state PROGRAM: what the settings make of its newer checks, on words
+# that look like our notices, packed scripts, and mails and links for other
+# apps. Nothing if that version has none of them.
+checks_state() { "$1" setup -checks-state 2>/dev/null || :; }
+poses=0 old_poses=0 how_poses='' how_packed='' how_links=''
+checks_are=$(checks_state "$next_bin")
+if [ -n "$checks_are" ]; then
+  poses=1 how_poses=${checks_are%% *} how_links=${checks_are##* }
+  how_packed=${checks_are#* } how_packed=${how_packed% *}
+fi
+if [ -n "$old_ver" ] && [ -n "$(checks_state "$bin")" ]; then old_poses=1; fi
 switch() { cat <<EOF
 add "$1": true at the top level of
      ~/.aiaiowe/sensor.json (not inside "rules"), then run this. Commands are
@@ -365,18 +367,17 @@ EOF
 }
 replies_off=$(switch reply_check_off)
 poses_off=$(switch posing_check_off)
-poses_as_set=0
-if [ -f "$cfg" ] && grep -q '"posing_check_off": *true' "$cfg"; then poses_as_set=1; fi
 # mark WHAT-THE-OLD-VERSION-DOES: "NEW: " in front of a check that it lacks.
 mark() { if [ -n "$old_ver" ] && [ "$1" -eq 0 ]; then printf 'NEW: '; fi; }
 docs=https://github.com/aiaiowe/sensor/blob/main/docs
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
-  if [ "$poses" -eq 1 ] && [ "$poses_as_set" -eq 1 ]; then
+  if [ "$poses" -eq 0 ]; then return 0; fi
+  if [ "$how_poses" = off ]; then
     echo "$1$(mark "$old_poses")the sensor can refuse words by the agent that look like a notice from"
     echo "$2AIAIOWE. That is off for questions, plans and commands, as your settings say"
-  elif [ "$poses" -eq 1 ]; then
+  else
     echo "$1$(mark "$old_poses")if the agent's words look like a notice from AIAIOWE, the sensor"
     echo "$2refuses the question, plan or command, and asks the agent to use its own"
     echo "$2words, so that you can tell who is asking."
@@ -384,19 +385,46 @@ checks() {
     echo "$2To turn it off for questions, plans and commands:"
     echo "$2$poses_off"
   fi
-  if [ "$poses" -eq 1 ]; then
-    echo "$1$(mark "$old_poses")the sensor asks you before a command runs a script that is mostly"
-    echo "$2encoded text or one long list, and that can run text as code or start a"
-    echo "$2program. Such a script does not show what it does. It asks each time."
-    echo "$2To turn it off, see \"Packed scripts\" in"
-    echo "$2$docs/detection.md"
-  fi
+  echo "$1$(mark "$old_poses")the sensor $(does "$how_packed") a command that runs a script which is"
+  echo "$2mostly encoded text or one long list, and can run text as code or start a"
+  echo "$2program. Such a script does not show what it does."
+  about_rule "$how_packed" "$2" 'Packed scripts'
+  echo "$1$(mark "$old_poses")the sensor $(does "$how_links") common commands that send a mail or"
+  echo "$2message as you, or open a link that starts another app: for mail, chat,"
+  echo "$2calls or automation, an app installer or a code editor."
+  about_rule "$how_links" "$2" 'Mails, messages and links'
+}
+# does STATE: in words.
+does() {
+  case "$1" in
+    deny) echo 'refuses' ;;
+    record) echo 'only records' ;;
+    off) echo 'can ask you about' ;;
+    *) echo 'asks you about' ;;
+  esac
+}
+# like_ours NEXT: what else stops a message of a project thread.
+like_ours() {
+  if [ "$poses" -eq 1 ]; then echo "$1A message that looks like a notice from AIAIOWE is stopped once too."; fi
+}
+# about_rule STATE NEXT PART: why it does that, and which part of the guide
+# says how to change it.
+about_rule() {
+  case "$1" in
+    deny|record) echo "$2That is what your settings say for this rule." ;;
+    off) echo "$2That is off, as your settings say." ;;
+    policy) echo "$2Your organisation's policy can change that." ;;
+    *) echo "$2It asks each time." ;;
+  esac
+  echo "$2To change it, see \"$3\" in"
+  echo "$2$docs/detection.md"
 }
 # gone_checks FIRST NEXT: what a version we go back to cannot do.
 gone_checks() {
   if [ "$poses" -eq 0 ] && [ "$old_poses" -eq 1 ]; then
     echo "$1$ver cannot refuse words that look like a notice from AIAIOWE,"
-    echo "$2or ask about scripts that are mostly encoded text"
+    echo "$2or ask about scripts that are mostly encoded text, or before a command"
+    echo "$2sends a mail or opens a link for another app"
   fi
 }
 managed_new=no
@@ -539,6 +567,7 @@ EOF
    that it is explained. The log keeps these messages in full, as it keeps
    every tool call.
 EOF
+      like_ours '   '
     fi
     cat <<EOF
    A yes is kept under "mcp_approved" in $(shown "$cfg"),
@@ -591,8 +620,9 @@ EOF
   if [ "$posts" -eq 1 ]; then cat <<EOF
 A message from such a thread that you could not read is stopped once, so that it
 is explained. The sensor's log keeps these messages in full, on this machine.
-
 EOF
+  like_ours ''
+  echo
   fi
   while :; do
     printf 'Allow project chat? [y]es, or [N]o: '
@@ -667,11 +697,13 @@ about_posts() {
      A message from such a thread that you could not read is stopped once, so
      that it is explained. The log keeps these messages in full
 EOF
+  like_ours '     '
 }
 
 # about_replies: what changes about replies and messages of project threads.
 about_replies() {
-  if [ "$new_replies" -eq 1 ]; then cat <<EOF
+  if [ "$new_replies" -eq 1 ] && [ "$managed_new" = yes ]; then : # what_you_notice says it
+  elif [ "$new_replies" -eq 1 ]; then cat <<EOF
   -  NEW: the sensor also reads the agent's finished replies. If one asks you to
      paste or click something you could not read, it goes back once, so that the
      agent explains it. Replies stay on this machine, and the log keeps the
@@ -692,15 +724,17 @@ EOF
   -  NEW: a message from a thread of a Claude project that you could not read is
      stopped once, so that it is explained. The log keeps these messages in
      full, as it keeps every tool call.
-     To turn it off: $(if [ "$new_replies" -eq 1 ]; then echo 'as above'; else echo "$replies_off"; fi)
+     To turn it off: $(if [ "$new_replies" -eq 1 ] && [ "$managed_new" = no ]; then echo 'as above'; else echo "$replies_off"; fi)
 EOF
+    like_ours '     '
   esac
 }
 
 # about_checks: which of the checks above are new, or go away.
 about_checks() {
   if [ -z "$old_ver" ]; then return 0; fi
-  if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then checks '  -  ' '     '; fi
+  # Else what_you_notice says it.
+  if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ] && [ "$managed_new" = no ]; then checks '  -  ' '     '; fi
   gone_checks '  -  ' '     '
 }
 
@@ -1054,10 +1088,9 @@ if [ "$want_helper" -eq 1 ]; then put "$stage/aiaiowe-policy-helper" "$helper"; 
 step installed "$(shown "$bin")"
 start_sensor
 swapped=0
-if [ -n "$old_ver" ] && [ "$poses" -ne "$old_poses" ]; then
-  if [ "$poses" -eq 1 ]; then note "new checks: words that look like a notice from AIAIOWE, and scripts that are mostly encoded text"
-  else note "$ver does not check for words that look like a notice from AIAIOWE, or scripts that are mostly encoded text"; fi
-fi
+about='words that look like a notice from AIAIOWE, scripts that are mostly encoded text, and commands that send a mail or open a link for another app'
+if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then note "new checks: $about. Why, and how to turn them off: $docs/detection.md"
+elif [ "$poses" -eq 0 ] && [ "$old_poses" -eq 1 ]; then note "$ver does not check for $about"; fi
 if [ -n "$old_ver" ]; then step restarted "the sensor now runs $ver"; else step running "$ver"; fi
 
 # Healthy. Keep the replaced version for -rollback; a reinstall of the same

@@ -197,6 +197,9 @@ type Config struct {
 	// ScriptsOff stops the sensor reading the script files that a command
 	// runs. An organisation policy turns it on again.
 	ScriptsOff bool `json:"scripts_off,omitempty"`
+	// AppLinksOff stops the questions about links for other apps and about
+	// mails and messages. An organisation policy turns them on again.
+	AppLinksOff bool `json:"app_links_off,omitempty"`
 	// ProjectSettingsOff stops the sensor reading a project's own Claude Code
 	// settings. An organisation policy turns it on again.
 	ProjectSettingsOff bool `json:"project_settings_off,omitempty"`
@@ -490,6 +493,13 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			cmd = powerShellText(cmd)
 		}
 		facts := inspectBash(cmd, in.CWD, st.protected)
+		if in.ToolName == "PowerShell" {
+			facts.powerShellLinks(cmd)
+		}
+		if facts.apps && st.cfg.AppLinksOff {
+			facts.apps = false
+			facts.ids = slices.DeleteFunc(facts.ids, func(id string) bool { return id == EgressUpload })
+		}
 		for _, id := range facts.ids {
 			e.hit(st, r, id)
 			r.found(id, facts.found[id]...)
@@ -497,6 +507,17 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		if facts.bomb {
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == BashDestructive })
 			r.Hits[i].Reason, r.Hits[i].Advice = bombReason, bombAdvice
+		}
+		if facts.unrelated {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == BashObfuscated })
+			if _, ok := st.overrides[BashObfuscated]; !ok {
+				r.Hits[i].Action = min(r.Hits[i].Action, ActionAsk)
+			}
+			r.Hits[i].Reason, r.Hits[i].Advice = decodesReason, decodesAdvice
+		}
+		if facts.apps {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == EgressUpload })
+			r.Hits[i].Reason, r.Hits[i].Advice = sendReason, sendAdvice
 		}
 		if facts.unread != nil {
 			e.unread(st, r, facts.unread.Near, unreadReason, unreadAdvice)

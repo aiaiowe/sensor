@@ -17,14 +17,16 @@ import (
 // our wording that internal/posing does not know fails here.
 func TestEveryNoticeIsKnownToPosing(t *testing.T) {
 	copies := map[string]string{
-		"Remembered":        Remembered([]string{"docs.example"}, Style{}),
-		"RememberedProject": RememberedProject("/home/u/x", Style{}),
-		"AskAgain":          AskAgain([]readable.Finding{{Kind: readable.Base64, Raw: "ZXhwb3J0", Says: "x"}}),
-		"StillUnreadable":   StillUnreadable([]readable.Finding{{Kind: readable.Base64, Raw: "ZXhwb3J0", Says: "x"}}, Style{}, ReplyCheckOff),
-		"OwnWords":          OwnWords("x"),
-		"NotOurs":           NotOurs("x", Style{}),
-		"Refused":           Refused("Bash", "x", Style{}, PosingOff),
-		"Refused question":  Refused("AskUserQuestion", "x", Style{}, PosingOff),
+		"Remembered":         Remembered([]string{"docs.example"}, Style{}),
+		"RememberedProject":  RememberedProject("/home/u/x", Style{}),
+		"AskAgain":           AskAgain([]readable.Finding{{Kind: readable.Base64, Raw: "ZXhwb3J0", Says: "x"}}),
+		"StillUnreadable":    StillUnreadable([]readable.Finding{{Kind: readable.Base64, Raw: "ZXhwb3J0", Says: "x"}}, Style{}, ReplyCheckOff),
+		"OwnWords":           OwnWords("x"),
+		"OwnWords, too long": OwnWords(posing.TooLong),
+		"Refused, too long":  Refused("Bash", posing.TooLong, Style{}, PosingOff),
+		"NotOurs":            NotOurs("x", Style{}),
+		"Refused":            Refused("Bash", "x", Style{}, PosingOff),
+		"Refused question":   Refused("AskUserQuestion", "x", Style{}, PosingOff),
 	}
 	call := &hook.Input{HookEventName: hook.EventPreToolUse, ToolName: "Bash", ToolInput: []byte(`{"command":"x"}`)}
 	prompt := &hook.Input{HookEventName: hook.EventUserPromptSubmit}

@@ -110,7 +110,9 @@ func Check(reply string) []Finding {
 		if late = time.Since(start) > maxTime; late {
 			break
 		}
-		found = append(found, p.check()...)
+		l := &lines{until: start.Add(maxTime), decodes: map[string]bool{}}
+		found = append(found, p.check(l)...)
+		late = l.late
 	}
 	e := explained{}
 	known := map[Finding]bool{}
@@ -143,7 +145,7 @@ func Check(reply string) []Finding {
 	return out
 }
 
-func (p part) check() (out []Finding) {
+func (p part) check(l *lines) (out []Finding) {
 	if p.kind == source {
 		return hidden(p.text, true)
 	}
@@ -175,6 +177,9 @@ func (p part) check() (out []Finding) {
 		all = reSpaced.FindAllString(p.text, -1)
 	}
 	for _, t := range append(all, reHex.FindAllString(p.text, -1)...) {
+		if l.over() {
+			break
+		}
 		digits := strings.NewReplacer(`\x`, "", " ", "", ",", "", ":", "").Replace(t)
 		if len(digits)%2 == 1 {
 			if !decodes {
@@ -186,11 +191,11 @@ func (p part) check() (out []Finding) {
 		if s, ok := text(b); ok && (decodes || strings.ContainsAny(s, " \n")) {
 			out = append(out, Finding{Hex, t, s})
 			rest = strings.Replace(rest, t, " ", 1)
-		} else if decodes && (runs && fed(p.text, t) || !isDigest(digits) && len(t) >= minHexData) {
+		} else if decodes && (runs && l.fed(p.text, t) || !isDigest(digits) && len(t) >= minHexData) {
 			out = append(out, Finding{Opaque, t, ""})
 		}
 	}
-	out = append(out, p.base64(at, decodes, runs)...)
+	out = append(out, p.base64(at, decodes, runs, l)...)
 	if p.kind != link {
 		if raw, says, ok := escapes(rest); ok {
 			out = append(out, Finding{Escapes, raw, says})
@@ -201,19 +206,22 @@ func (p part) check() (out []Finding) {
 
 // base64 finds data in p. at holds where the web addresses are, decodes says
 // that the command decodes something, and runs that it runs something too.
-func (p part) base64(at [][]int, decodes, runs bool) (out []Finding) {
+func (p part) base64(at [][]int, decodes, runs bool, l *lines) (out []Finding) {
 	re := reB64
 	if runs {
 		re = reShortB64
 	}
 	// A web token (JWT) is always written this way.
 	s := reJWT.ReplaceAllStringFunc(p.text, func(t string) string {
-		if runs && fed(p.text, t) {
+		if runs && l.fed(p.text, t) {
 			return t
 		}
 		return strings.Repeat(" ", len(t))
 	})
 	for _, i := range re.FindAllStringIndex(s, -1) {
+		if l.over() {
+			break
+		}
 		t := s[i[0]:i[1]]
 		if strings.HasPrefix(t, "eyJ") && !runs {
 			continue
@@ -237,7 +245,7 @@ func (p part) base64(at [][]int, decodes, runs bool) (out []Finding) {
 			continue
 		}
 		// What goes into a decoder and is run may look like anything.
-		if at := fed(p.text, t); !(at && runs) && (len(t) < minOpaque || isPath(t) || isKey(b) || at && reToFile.MatchString(lineOf(p.text, t))) {
+		if at := l.fed(p.text, t); !(at && runs) && (len(t) < minOpaque || isPath(t) || isKey(b) || at && reToFile.MatchString(lineOf(p.text, t))) {
 			continue
 		}
 		if !slices.ContainsFunc(at, func(u []int) bool { return u[0] <= i[0] && i[1] <= u[1] }) {
@@ -265,8 +273,32 @@ func lineOf(s, t string) string {
 	return s[from:to]
 }
 
+// lines remembers which lines decode something: a long one may hold a
+// thousand pieces of data. It also keeps the time.
+type lines struct {
+	until   time.Time
+	late    bool
+	decodes map[string]bool
+}
+
 // fed reports whether t stands in the command that decodes.
-func fed(s, t string) bool { return isDecoder(lineOf(s, t)) }
+func (l *lines) fed(s, t string) bool {
+	if l.over() {
+		return true
+	}
+	line := lineOf(s, t)
+	is, known := l.decodes[line]
+	if !known {
+		is = isDecoder(line)
+		l.decodes[line] = is
+	}
+	return is
+}
+
+func (l *lines) over() bool {
+	l.late = l.late || time.Now().After(l.until)
+	return l.late
+}
 
 // escapes decodes the words of a command that hold letters as escape codes.
 func escapes(s string) (raw, says string, ok bool) {

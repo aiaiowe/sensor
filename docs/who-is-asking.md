@@ -26,10 +26,11 @@ It looks for close copies of its own notices, such as the label `BLOCKED` follow
 
 | Where | What happens |
 | :- | :- |
-| A question by the agent, or one of its choices, that copies a notice or says "Approved by AIAIOWE", and any question with our name as its header | Refused before you see it. The agent is told to ask in its own words |
+| A question by the agent, or one of its choices, that copies a notice or says "Approved by AIAIOWE", and any question whose header is our name, alone or with a word such as "sensor", "asks" or "warning" | Refused before you see it. The agent is told to ask in its own words |
 | A plan, or the preview of a choice, that copies a notice | The same |
 | A question, a choice or a description that copies the reason from our dialog, with the rule at its end: "... `[aiw.mcp.unapproved_server]`" | The same |
 | The description of a command or a subagent that copies a notice, or that says as a sentence of its own that AIAIOWE approved it | The call is refused, and the agent is told why |
+| A question or a description of over 2 MiB, which nobody could read | Refused as too long |
 | A reply that copies a notice | Goes back once. If the next one does it too, you get a warning. This is part of the [reply check](replies.md) and is turned off with it |
 
 You get a message each time, which says what was refused. The agent may send the same command again with another description.
@@ -42,9 +43,27 @@ An agent may still talk about the sensor. "AIAIOWE stopped this push, shall I tr
 * **You may have seen a reply before it goes back.** Claude Code shows the text first.
 * **It does not read** comments inside a command, or questions that an MCP server asks.
 * **A real notice that the agent repeats** outside a code block looks like a copy, so it goes back too.
-* **Of a reply over 2 MiB** it reads the first and the last 1 MiB. `hook-eval` does not read replies over 1 MiB.
-* **A reply may repeat a reason** such as "Access to credential files is blocked by AIAIOWE policy. `[aiw.secret.path_access]`". Agents do that to report a block. With the `FILE:` line above it, it counts as a copy.
+* **A text that lists our labels and their wording,** as this page does, can look like a copy. Put the wording in quotation marks or, in a reply, a plan or a preview, in a code block. The alt text of a picture counts as well. In a question, name a rule inside the sentence, not on a line of its own.
+* **Letters from other alphabets** are matched from a list, which is not complete.
 * **Claude Code draws the dialog.** We cannot put our name on it in a way that nobody else can copy.
+
+### Known gaps that we left open
+
+We know of these two and decided to leave them, because closing them would cost more than it gains.
+
+**A reply that repeats only the reason from a notice**
+
+* What gets past: a reply, a plan or a preview that holds the sentence in which we give a reason, and none of the rest of the notice.
+* Why we left it: agents repeat that sentence honestly when they report a block. Each such report would go back, and you would be warned about true statements.
+* What else helps: a reply is not a dialog, so it can approve nothing. The same words in a question, a choice or a description are refused if the rule ID stands at their end. `aiaiowe-sensor check` lists what was really blocked.
+
+**The middle of a reply over 2 MiB**
+
+* What gets past: a copy that is neither in the first nor in the last 1 MiB. This also goes for a plan. You are not told that the middle was not read.
+* Why we left it: the sensor has five seconds for a reply, and after that Claude Code shows it unchecked. Reading 16 MiB took 5 to 14 seconds in our test, so trying to read everything could mean that nothing is checked.
+* What else helps: the end, which is what you see first in a terminal, is read. 2 MiB is hundreds of pages of text, far more than an agent normally writes. Treat a reply of that size with suspicion in any case.
+
+`hook-eval` takes 1 MiB of input in all, so it does not check a longer reply.
 
 ## What is kept
 

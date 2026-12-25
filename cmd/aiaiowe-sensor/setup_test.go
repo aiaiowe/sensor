@@ -232,3 +232,26 @@ func TestRenderServiceRefusesOddPaths(t *testing.T) {
 		t.Error("accepted plan9")
 	}
 }
+
+// The installer says what a person's settings make of the newer checks, so a
+// switch in the wrong place must not look like one that works.
+func TestChecksState(t *testing.T) {
+	for in, want := range map[string]string{
+		`{}`:                                  "on ask ask",
+		`{"posing_check_off":true}`:           "off ask ask",
+		`{"app_links_off":true}`:              "on ask ask",
+		`{"rules":{"posing_check_off":true}}`: "on ask ask",
+		`{"rules":{"app_links_off":true}}`:    "on ask off",
+		`{"rules":{"scripts_off":true}}`:      "on off ask",
+		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny",
+		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy",
+	} {
+		c := config.Default()
+		if err := json.Unmarshal([]byte(in), c); err != nil {
+			t.Fatal(err)
+		}
+		if got := checksState(c); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}

@@ -319,7 +319,7 @@ BASH_ENV=$w/mine.sh; export BASH_ENV
 typed yy -from "$w/9.0.1" || fail "upgrade from 0.8.1"
 unset BASH_ENV
 printed "NEW: the sensor also reads the agent's finished replies"
-printed "NEW: if the agent's words look like a notice from AIAIOWE" "NEW: the sensor asks you before a command runs a script that is mostly"
+printed "NEW: if the agent's words look like a notice from AIAIOWE" "NEW: the sensor asks you about a command that runs a script which is"
 recorded "new checks: words that look like a notice from AIAIOWE"
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"

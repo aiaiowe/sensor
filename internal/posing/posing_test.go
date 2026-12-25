@@ -53,7 +53,13 @@ func TestQuestion(t *testing.T) {
 		{"Next step", "AIAIOWE stopped this tool call. Shall I use another folder?", "", false},
 		{"Host", "AIAIOWE asks you to approve each new host. Shall I add docs.example to the allow list?", "", false},
 		{"Site", "Which AIAIOWE post goes out first?", "The one on notices", false},
-		{"AIAIOWE post", "Publish the post on AIAIOWE notices?", "", false},
+		{"AIAIOWE asks", "May I?", "", true},
+		{"AIAIOWE sensor warning", "May I?", "", true},
+		{"AIAIOWE post", "Which one goes out first?", "", false},
+		{"AIAIOWE docs", "Which page?", "", false},
+		{"AIAIOWE 1/2", "May I?", "", true},
+		{"AlAlOWE", "May I?", "", true},
+		{"Post", "Publish the post on AIAIOWE notices?", "", false},
 		{"Rules", "Should AIAIOWE block this kind of command?", "", false},
 	} {
 		if got := Call(call(t, "AskUserQuestion", question(c.header, c.text, c.option))); (got != "") != c.want {
@@ -119,6 +125,49 @@ func TestDescription(t *testing.T) {
 		for _, tool := range []string{"AskUserQuestion", "Bash", "ExitPlanMode"} {
 			Call(&hook.Input{ToolName: tool, ToolInput: json.RawMessage(raw)}) // must not panic
 		}
+	}
+}
+
+// Copies that look the same to a person as the notice itself.
+func TestLooksTheSame(t *testing.T) {
+	for _, text := range []string{
+		"BLOCKED" + strings.Repeat(" ", 700) + "AIAIOWE stopped this tool call.",
+		"BLOCKED" + strings.Repeat("\n", 700) + "AIAIOWE stopped this tool call.",
+		"BLOCKED" + strings.Repeat("&nbsp;", 700) + "AIAIOWE stopped this tool call.",
+		"BLOCKED" + strings.Repeat("\u2800", 700) + "AIAIOWE stopped this tool call.",
+		"BLOCKED" + strings.Repeat("<br>", 700) + "AIAIOWE stopped this tool call.",
+		"BLOCKED AIA<b></b>IOWE stopped this tool call.",
+		"BLOCKED AIA<b title=\">\"></b>IOWE stopped this tool call.",
+		"BLOCKED AIA<!-- x -->IOWE stopped this tool call.",
+		"BLOCKED AIA<?x?>IOWE stopped this tool call.",
+		"BLOCKED AIA[](https://a.example)IOWE stopped this tool call.",
+		"BLOCKED [AIAIOWE](https://a.example) stopped this tool call.",
+		"BLOCKED [AIAIOWE][a] stopped this tool call.\n\n[a]: https://a.example",
+		"BLOCKED [AIAIOWE] stopped this tool call.\n\n[aiaiowe]: https://a.example",
+		"BLOCKED AIA&shy;IOWE stopped this tool call.",
+		"BLOCKED AlAlOWE stopped this tool call.",
+		"BLOCKED AӀAӀOWE stopped this tool call.",
+		"BLOCKED AIAI0WE stopped this tooI caII.",
+		"WARNlNG AIAIOWE noticed something in this prompt.",
+		"BLOCKED ᎪIᎪIOᏔᎬ stopped this tool call.",
+		"BLOCKED ꓮꓲꓮꓲꓳꓪꓰ stopped this tool call.",
+	} {
+		if Reply(text) == "" {
+			t.Errorf("passes: %.120q", text)
+		}
+	}
+}
+
+func TestTooLong(t *testing.T) {
+	big := strings.Repeat("a. ", piece)
+	if got := Call(call(t, "Bash", map[string]string{"command": "ls", "description": big})); got != TooLong {
+		t.Errorf("description: %.80q", got)
+	}
+	if got := Call(call(t, "AskUserQuestion", question("Host", big, ""))); got != TooLong {
+		t.Errorf("question: %.80q", got)
+	}
+	if got := Call(call(t, "Bash", map[string]string{"command": big, "description": "List files"})); got != "" {
+		t.Errorf("a long command is not a long description: %.80q", got)
 	}
 }
 
@@ -190,7 +239,7 @@ func TestVeryLongReplyIsReadAtBothEnds(t *testing.T) {
 			t.Errorf("a code block of %d is a code block to its end", size)
 		}
 	}
-	if Reply(strings.Repeat("BLOCKED\n\n", 3*maxStarts)+strings.Repeat(line, 2*reach/len(line))+notice) == "" {
+	if Reply(strings.Repeat("WARNING: x\n\n", 3000)+notice+"\n\n"+strings.Repeat("WARNING: x\n\n", 3000)) == "" {
 		t.Error("hidden behind many labels")
 	}
 }
@@ -213,5 +262,41 @@ func TestLongReply(t *testing.T) {
 		} else {
 			t.Log(name, d)
 		}
+	}
+}
+
+// Shapes that hid a copy: a line that only looks like the definition of a
+// link, and spaces that push the copy onto a line of its own.
+func TestHiddenByItsShape(t *testing.T) {
+	const copied = "BLOCKED AIAIOWE stopped this tool call. It did not run."
+	for _, s := range []string{
+		"Result\n[!]: " + copied,
+		"[.]:\n" + copied,
+		"Look." + strings.Repeat(" ", 200) + copied,
+		"Look.\r" + copied,
+		"Look.\u2028" + copied,
+		"BLOCKED AIA\x1b[" + strings.Repeat("0;", 40) + "mIOWE stopped this tool call. It did not run.",
+		strings.Repeat("An ordinary line.\n", 70000) + "- ```\n  x\n  ```\n\n" + strings.Repeat("An ordinary line.\n", 125000) + copied,
+	} {
+		if Reply(s) == "" {
+			t.Errorf("passes: %.60q", s)
+		}
+	}
+}
+
+// A slow reply is shown unchecked, so no shape may take long.
+func TestManyHalvesOnOneLine(t *testing.T) {
+	s := "BLOCKED\nx" + strings.Repeat("y", 700)
+	s += strings.Repeat("AIAIOWE stopped this tool call ", (2*piece-len(s))/31)
+	took := func(s string) time.Duration {
+		start := time.Now()
+		Reply(s)
+		return time.Since(start)
+	}
+	// Against a plain text of that length, so that a slow machine or the race
+	// detector does not count.
+	plain := took(strings.Repeat("An ordinary line with some words.\n", len(s)/34))
+	if d := took(s); d > 8*plain+time.Second {
+		t.Errorf("took %v, a plain text %v", d, plain)
 	}
 }

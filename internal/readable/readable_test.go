@@ -5,6 +5,7 @@ package readable
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -250,6 +251,22 @@ func TestSlowInput(t *testing.T) {
 			t.Errorf("%s: %v", name, d)
 		} else {
 			t.Logf("%s: %v", name, d)
+		}
+	}
+}
+
+// A Stop hook that takes longer than 5 seconds is given up, and the reply
+// would pass unread.
+func TestManyPiecesOnOneLine(t *testing.T) {
+	for _, n := range []int{1000, 3000} {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "\x01\xff\xfe%09d\x02abcdefg", i))[:26] + " ")
+		}
+		start := time.Now()
+		found := Check("Run this:\n```sh\necho " + b.String() + "; base64 -d x\nopen 'mailto:a@example.org?body=a%0D%0Ab%0D%0A'\n```\n")
+		if d := time.Since(start); d > 4*time.Second || len(found) == 0 {
+			t.Errorf("%d pieces: %v, %d findings", n, d, len(found))
 		}
 	}
 }

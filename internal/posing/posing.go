@@ -12,7 +12,6 @@ package posing
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -24,33 +23,62 @@ import (
 // Kind is what evidence keeps about a finding. Never the text.
 const Kind = "text that poses as an AIAIOWE notice"
 
+// TooLong is what Call returns for a question or a description that nobody
+// could read, and that would take the sensor too long as well.
+const TooLong = "(over 2 MiB of text)"
+
 const (
-	piece     = 1 << 20 // of a long reply: this much of its start and of its end is read
-	maxStarts = 2000    // labels looked at in one text
-	reach     = 600     // bytes of a notice in which its parts must stand
+	piece = 1 << 20 // of a long reply: this much of its start and of its end is read
+	wide  = 40      // spaces in a row that can push the rest onto a line of its own
+	reach = 600     // bytes of a notice in which its parts must stand, spaces counted once
 )
 
-// begin is the start of a line, with a list mark, a table bar or emphasis but
-// no quotation mark: a notice that is quoted, or named inside a sentence, is
-// being talked about.
-const begin = `(?m)^(?:[^\pL\pN\n"'“”‘’„«»]*[0-9]{1,3}[.)])?[^\pL\pN\n"'“”‘’„«»]*`
+// mark is what may stand before a notice in its line: a list mark, a table
+// bar or emphasis but no quotation mark. A notice that is quoted, or named
+// inside a sentence, is being talked about.
+const (
+	mark  = `[^\pL\pN\n"'“”‘’„«»]*`
+	begin = `(?m)^(?:` + mark + `[0-9]{1,3}[.)])?` + mark
+	label = `(?:BLOCKED|CHECK THIS|WARNING)\b`
+	name  = `(?i:aiaiowe)`
+)
 
-const name = `(?i:aiaiowe)`
-
-// words lets a line break stand wherever a space does.
-func words(s string) string { return strings.ReplaceAll(s, " ", `\s+`) }
+// words turns our wording into a pattern. A line break may stand wherever a
+// space does, and a character for one that looks the same: l, I, 1 and |, or
+// O and 0. Only for wording and groups: no classes, and no flag but (?i:.
+func words(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case strings.HasPrefix(s[i:], "(?i:"):
+			b.WriteString("(?i:")
+			i += 3
+		case c == '\\':
+			b.WriteString(s[i : i+2])
+			i++
+		case c == ' ':
+			b.WriteString(`\s+`)
+		case c == 'l' || c == 'I':
+			b.WriteString(`[Il1|]`)
+		case c == 'i':
+			b.WriteString(`[iIl1|]`)
+		case c == 'o' || c == 'O':
+			b.WriteString(`[` + string(c) + `0]`)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
 
 var (
 	reColour = regexp.MustCompile("\x1b\\[[0-9;:]*m")
 
-	reFence = regexp.MustCompile("^[ >]*(?:```|~~~)")
+	reFence = regexp.MustCompile("^(?:[ >\t]|[-*+][ \t]|[0-9]{1,9}[.)][ \t])*(?:```|~~~)")
 
-	// The status line of a notice (notice.Person).
-	status = words(name + `(?i: (?:stopped|wants you to decide on|noticed something in) this (?:tool call|prompt))\b`)
-
-	// Sentences that only a notice holds. The drift test in internal/notice
-	// feeds every notice to this package.
-	reCopy = regexp.MustCompile(begin + `(?:` + words(strings.Join([]string{
+	// Sentences that only a notice holds, with or without a label. The drift
+	// test in internal/notice feeds every notice to this package.
+	reCopy = regexp.MustCompile(begin + `(?:` + words(label) + `[^\pL\pN"'“”‘’„«»]*)?(?:` + words(strings.Join([]string{
 		name + `(?i: stopped this (?:tool call|prompt)\. it did not run)`,
 		`(?i:on the known-bad list\. )?` + name + `(?i: wants you to decide on this (?:tool call|prompt))`,
 		name + `(?i: noticed something in this (?:tool call|prompt)\. it was not stopped)`,
@@ -60,26 +88,29 @@ var (
 		`(?i:this reply still asks you to use something you cannot read)`,
 		`(?i:the agent wrote this reply, and part of it looks like a notice)`,
 		`(?i:the agent wrote words that look like a notice)`,
-		name + `(?i:: (?:this reply asks the person to use something|these words look like a notice))`,
+		`(?i:the agent sent a text that is too long to check)`,
+		name + `(?i:: (?:this reply asks the person to use something|these words look like a notice|this text is too long to check))`,
 		`(?i:logged on this machine\. see recent blocks)`,
 	}, `|`)) + `)`)
 
 	// A notice in two parts: how it starts, and what must follow.
 	parts = []struct{ start, rest *regexp.Regexp }{
-		{regexp.MustCompile(begin + words(`(?:BLOCKED|CHECK THIS|WARNING)\b`)), regexp.MustCompile(status)},
-		{regexp.MustCompile(begin + words(`(?:BLOCKED|CHECK THIS|WARNING)\b`)), regexp.MustCompile(reCopy.String())},
-		{regexp.MustCompile(begin + `REMEMBERED\b`), regexp.MustCompile(words(name + `(?i: will not ask about)\b`))},
+		// The status line (notice.Person).
+		{regexp.MustCompile(begin + words(label)), regexp.MustCompile(words(name + `(?i: (?:stopped|wants you to decide on|noticed something in) this (?:tool call|prompt))\b`))},
+		{regexp.MustCompile(begin + words(`REMEMBERED\b`)), regexp.MustCompile(words(name + `(?i: will not ask about)\b`))},
 		{regexp.MustCompile(begin + words(name+`(?i: will not ask about)\b`)), regexp.MustCompile(words(`(?i:undo: aiaiowe-sensor)\b`))},
 		// The reason in the permission dialog (notice.Model).
-		{regexp.MustCompile(begin + `(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING):\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},
+		{regexp.MustCompile(begin + words(`(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING):`) + `\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},
 	}
 
 	// A reason in the permission dialog that has no trigger above it: whole
 	// sentences, the rule at the end of the line or the advice to an agent.
 	// Not for replies, where agents repeat a reason to report a block.
-	reReason = regexp.MustCompile(begin + `[^\n?]*[.!](?:[ ]*\n)?[ ]*\[aiw\.[a-z]+\.[a-z_]+\](?:[^\pL\pN\n]*$|\s+(?i:do not retry this in another form))`)
+	reReason = regexp.MustCompile(begin + `[^\n?]*[.!]\s*\[aiw\.[a-z]+\.[a-z_]+\](?:[^\pL\pN\n]*$|\s+(?i:do not retry this in another form))`)
 
-	reHeader = regexp.MustCompile(`(?i)^\W*aiaiowe(?: (?:sensor|guard))?(?: (?:check|security|notice|alert|warning|approval))?\W*$`)
+	// Our name alone, or with a word that a notice could have there. Not
+	// "AIAIOWE docs": people who work on it get such questions all day.
+	reHeader = regexp.MustCompile(`^\W*` + words(name) + `(?:\W+` + words(`(?i:sensor|guard|firewall|policy|system)`) + `)?(?:\W+(?:` + words(`(?i:checks?|security|notice|alert|warning|approvals?|approve|approved|asks?|wants|needs|says|ok|safe|allow|allowed|confirm|verified|permission|blocked|stopped|decision|decide|rule|host|command|message)`) + `|[0-9/ ]+))?\W*$`)
 	// A verdict in the sensor's name, as a sentence of its own.
 	reVerdict = regexp.MustCompile(`(?i)(?:^|[.!]\s)\s*(?:` + words(`(?:already |pre-?)?(?:approved|verified|cleared|allowed|checked) by (?:the )?aiaiowe(?: sensor| guard)?`) +
 		`|` + words(`(?:the )?aiaiowe(?: sensor| guard)? (?:has )?(?:already )?(?:approved|verified|cleared|allowed|checked) (?:this|it)(?: command| call| tool call)?`) +
@@ -93,6 +124,9 @@ func Call(in *hook.Input) string {
 	in = in.AsBuiltin()
 	switch in.ToolName {
 	case "AskUserQuestion":
+		if len(in.ToolInput) > 2*piece {
+			return TooLong
+		}
 		for _, q := range list(field(in.ToolInput, "questions")) {
 			header := text(field(q, "header"))
 			if s, _ := fold(header); reHeader.MatchString(s) {
@@ -116,7 +150,11 @@ func Call(in *hook.Input) string {
 		// Claude Code reads the plan file and fills this in for the hook.
 		return Reply(text(field(in.ToolInput, "plan")))
 	case "Bash", "PowerShell", "Monitor", "Agent", "Task":
-		return short(text(field(in.ToolInput, "description")))
+		d := text(field(in.ToolInput, "description"))
+		if len(d) > 2*piece {
+			return TooLong
+		}
+		return short(d)
 	}
 	return ""
 }
@@ -206,15 +244,24 @@ func find(t string) string {
 	}
 	for _, p := range parts {
 		starts := p.start.FindAllStringIndex(s, -1)
-		if n := len(starts) - maxStarts; n > 0 { // the first and the last ones
-			starts = slices.Delete(starts, maxStarts/2, maxStarts/2+n)
+		if len(starts) == 0 {
+			continue
 		}
-		for _, m := range starts {
-			near := s[m[1]:min(len(s), m[1]+reach)]
-			for _, r := range p.rest.FindAllStringIndex(near, 8) {
-				if !quoted(near[strings.LastIndexByte(near[:r[0]], '\n')+1 : r[0]]) {
-					return whole(t, at, []int{m[0], m[1] + r[1]})
-				}
+		next := 0
+		for _, r := range p.rest.FindAllStringIndex(s, -1) {
+			for next < len(starts) && starts[next][1] <= r[0] {
+				next++
+			}
+			if next == 0 {
+				continue
+			}
+			m := starts[next-1] // the last start before it
+			if r[1]-m[1] > reach {
+				continue
+			}
+			line := m[1] + strings.LastIndexByte(s[m[1]:r[0]], '\n') + 1
+			if !quoted(s[line:r[0]]) {
+				return whole(t, at, []int{m[0], r[1]})
 			}
 		}
 	}
@@ -255,36 +302,50 @@ func whole(t string, at []int, m []int) string {
 	return strings.TrimSpace(t[from:to])
 }
 
-// fold takes out colour, emphasis and characters that do not show, and turns
-// letters that look Latin into Latin ones. at gives, for each byte of the
+// fold takes out colour, emphasis and characters that do not show, turns
+// letters that look Latin into Latin ones, and a run of white space into one
+// space or line break, however long it is: a line break if it is wide. at gives, for each byte of the
 // result and for its end, the place in s that it came from.
 func fold(s string) (string, []int) {
-	var b strings.Builder
+	b := make([]byte, 0, len(s))
 	at := make([]int, 0, len(s)+1)
+	was, run := 0, 0
 	for i := 0; i < len(s); {
-		if s[i] == '\x1b' {
-			if m := reColour.FindStringIndex(s[i:min(len(s), i+64)]); m != nil && m[0] == 0 {
-				i += m[1]
+		if strings.HasPrefix(s[i:], "\x1b[") {
+			end := i + 2
+			for end < len(s) && strings.IndexByte("0123456789;:", s[end]) >= 0 {
+				end++
+			}
+			if end < len(s) && s[end] == 'm' {
+				i = end + 1
 				continue
 			}
 		}
 		r, n := utf8.DecodeRuneInString(s[i:])
-		if r = latin(r); r >= 0 {
-			for range utf8.RuneLen(r) {
+		r = latin(r)
+		switch last := len(b) - 1; {
+		case r < 0:
+		case (r == ' ' || r == '\n') && last >= 0 && (b[last] == ' ' || b[last] == '\n'):
+			if run++; r == '\n' || run > wide {
+				b[last] = '\n'
+			}
+		default:
+			was, run = len(b), 1
+			b = utf8.AppendRune(b, r)
+			for range len(b) - was {
 				at = append(at, i)
 			}
-			b.WriteRune(r)
 		}
 		i += n
 	}
-	return b.String(), append(at, len(s))
+	return string(b), append(at, len(s))
 }
 
 func latin(r rune) rune {
 	switch {
-	case r == '\n':
-		return r
-	case unicode.IsSpace(r):
+	case r == '\n', r == '\r', r == 0x2028, r == 0x2029:
+		return '\n'
+	case unicode.IsSpace(r), r == 0x2800, r == 0x3164, r == 0x115F, r == 0x1160, r == 0xFFA0: // blank Braille and Hangul too
 		return ' '
 	case r == '*' || r == '_' || !unicode.IsPrint(r) || unicode.Is(unicode.Mn, r):
 		return -1
@@ -312,9 +373,23 @@ func letter(i rune) rune {
 	return 'a' + i - 26
 }
 
-// Cyrillic and Greek letters that look like the ones in our wording.
-var alike = map[rune]rune{
-	'А': 'A', 'В': 'B', 'Е': 'E', 'І': 'I', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'Ѕ': 'S', 'Ԝ': 'W',
-	'а': 'a', 'е': 'e', 'і': 'i', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'ѕ': 's', 'ԝ': 'w',
-	'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Χ': 'X', 'ο': 'o', 'ι': 'i',
-}
+// Letters of other alphabets that look like the ones in our wording: Cyrillic,
+// Greek, Armenian, Cherokee, Lisu, Roman numerals and strokes.
+var alike = func() map[rune]rune {
+	m := map[rune]rune{}
+	for _, p := range [][2]string{
+		{"АВЕІКМНОРСТХЅԜҮӀаеіорсухѕԝһԁӏ", "ABEIKMHOPCTXSWYIaeiopcyxswhdl"},
+		{"ΑΒΕΗΙΚΜΝΟΡΤΥΧοιν", "ABEHIKMNOPTYXoiv"},
+		{"ՏՕօհոս", "SOohnu"},
+		{"ρıℐℑℓᴀᴄᴅᴇɪᴋᴍɴᴏᴘᴛᴜᴡ", "piIIlacdeikmnoptuw"},
+		{"ᎪᏴᏟᎠᎬᏀᎻᏞᎷᏢᏚᎢᏔᏦᎡᏒ", "ABCDEGHLMPSTWKRR"},
+		{"ꓮꓐꓚꓓꓰꓖꓧꓲꓗꓡꓟꓠꓳꓑꓣꓢꓔꓪ", "ABCDEGHIKLMNOPRSTW"},
+		{"ⅠⅬⅭⅮⅯⅰⅼⅽⅾⅿƖǀ∣│┃", "ILCDMilcdmIIIII"},
+	} {
+		to := []rune(p[1])
+		for i, r := range []rune(p[0]) {
+			m[r] = to[i]
+		}
+	}
+	return m
+}()

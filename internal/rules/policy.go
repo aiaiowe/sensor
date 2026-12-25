@@ -58,7 +58,7 @@ func CheckPolicy(p *orgpolicy.Policy) error {
 //   - egress_allow comes from the policy alone (a local entry would widen it);
 //   - protected branches are the union of both;
 //   - a local override applies only if it is stricter than the policy's;
-//   - scripts_off is ignored;
+//   - scripts_off and app_links_off are ignored;
 //   - when the policy speaks about MCP, local mcp_approved names are ignored.
 func (e *Engine) SetPolicy(c *orgpolicy.Compiled) error {
 	if c == nil {

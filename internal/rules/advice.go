@@ -43,6 +43,8 @@ const (
 	bombAdvice    = "To write about one in a file, have the agent use its Edit or Write tool."
 	scriptAdvice  = "This is in a file that the command runs, not in the command. Open the file at that line, and say no unless you know it and want it to run."
 	scriptDenied  = "This is in a file that the command runs, not in the command. Open the file at that line."
+	decodesReason = "This inline script decodes a text and also starts a program. The two may have nothing to do with each other, but AIAIOWE cannot rule out that it runs what it decodes."
+	decodesAdvice = "Say yes if you can see what it decodes and which program it starts. If not, say no and ask the agent."
 	scriptsReason = "This command runs more script files than AIAIOWE reads for one call, or they took too long to read, so not all of them were checked."
 	partReason    = "AIAIOWE could not read all of this script file: a part of it is broken or unusual, or it holds more commands than are read. The rest was not checked."
 	partAdvice    = "Open the file and look at it before you say yes."

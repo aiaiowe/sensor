@@ -62,6 +62,10 @@ back if it asks you to use something you could not read
 a plan or a command if the agent's words for it look like a notice from the sensor
 ([who is asking, and how to turn this off](who-is-asking.md)).
 
+It asks you before a command runs a script that is mostly encoded text, sends a
+mail or message as you, or opens a link that starts another app
+([which, and how to change it](detection.md)).
+
 ### Or with Homebrew (macOS)
 
 ```sh

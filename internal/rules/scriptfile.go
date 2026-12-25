@@ -80,7 +80,7 @@ func readFile(p string, named bool, skip func(string) bool) ([]byte, string) {
 // linePart is a line of a long file that starts before the end that is read.
 type linePart struct {
 	rest  []byte // what the end holds of it, if another line follows
-	start []byte // its first bytes, if it is a source map that starts in the part that is not read
+	whole []byte // the whole file, if it seems to hold a source map that is not all in the two parts
 }
 
 // readParts reads the start and the end of the file at p. The end may start
@@ -122,8 +122,12 @@ func readParts(p string, named bool, skip func(string) bool) (text []byte, part 
 		if err != nil {
 			return nil, part, scriptUnreadable
 		}
-		if at := size - maxScriptTail; at > maxScriptBytes { // starts inside a line
-			part.start = sourceMapStart(f, at, tail)
+		if size <= maxMapFile && (bytes.Contains(b, []byte(mapMark)) || bytes.Contains(tail, []byte(mapMark)) || endsInMap(tail)) {
+			if part.whole, err = io.ReadAll(io.LimitReader(io.NewSectionReader(f, 0, maxMapFile), maxMapFile)); err != nil {
+				return nil, part, scriptUnreadable
+			}
+		}
+		if size-maxScriptTail > maxScriptBytes { // starts inside a line
 			if i := bytes.IndexByte(tail, '\n'); i >= 0 {
 				part.rest, tail = tail[:i+1], tail[i+1:]
 			}
@@ -133,37 +137,22 @@ func readParts(p string, named bool, skip func(string) bool) (text []byte, part 
 	return b, part, scriptJudged
 }
 
-// sourceMapStart returns the first bytes of the last line of f, if that line is
-// a source map which starts after what is read of the start of the file. tail
-// is the end of the file, from at on.
-func sourceMapStart(f io.ReaderAt, at int64, tail []byte) []byte {
-	const (
-		block = 64 << 10
-		most  = 16 << 20 // read back at most this far
-	)
-	for _, c := range bytes.TrimRight(tail, " \t\r\n") {
+// maxMapFile is the longest file that is read whole to look into a source map.
+const maxMapFile = 16 << 20
+
+// endsInMap reports that the end of a file may be the end of a source map:
+// encoded text without a break, but for a comment that some tools add.
+func endsInMap(tail []byte) bool {
+	tail = bytes.TrimRight(tail, " \t\r\n")
+	if i := bytes.LastIndexByte(tail, '\n'); i >= 0 && bytes.HasPrefix(tail[i+1:], []byte("//# sourceURL=")) {
+		tail = bytes.TrimRight(tail[:i], " \t\r\n")
+	}
+	for _, c := range tail {
 		if !inEncoded[c] {
-			return nil
+			return false
 		}
 	}
-	b := make([]byte, block)
-	for low := max(maxScriptBytes, at-most); at > low; {
-		n := min(block, at-low)
-		at -= n
-		if _, err := f.ReadAt(b[:n], at); err != nil {
-			return nil
-		}
-		i := bytes.LastIndexByte(b[:n], '\n')
-		if i < 0 {
-			continue
-		}
-		start := make([]byte, 128)
-		if _, err := f.ReadAt(start, at+int64(i)+1); err != nil || !bytes.HasPrefix(start[1:], []byte("/# sourceMappingURL=")) {
-			return nil
-		}
-		return start
-	}
-	return nil
+	return true
 }
 
 // isProgram reports a file that no script reader takes. A zero byte is not

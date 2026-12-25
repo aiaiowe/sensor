@@ -34,6 +34,13 @@ type bashFacts struct {
 	visible string
 	// bomb is set when a fork bomb is the only reason for BashDestructive.
 	bomb bool
+	// apps is set when a link for another app, or a message to somebody,
+	// is the only reason for EgressUpload.
+	apps bool
+	// unrelated is set when a script that decodes text and starts a program,
+	// but does not seem to run that text, is the only reason for
+	// BashObfuscated.
+	unrelated bool
 }
 
 // add records a match caused by the command being judged.
@@ -43,6 +50,9 @@ func (f *bashFacts) add(id string) { f.addFound(id, KindCommand, f.now) }
 func (f *bashFacts) addFound(id, kind, text string) {
 	if id == BashDestructive {
 		f.bomb = false // addBomb sets it again
+	}
+	if id == BashObfuscated {
+		f.unrelated = false
 	}
 	if !slices.Contains(f.ids, id) {
 		f.ids = append(f.ids, id)
@@ -94,6 +104,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		in.identity()
 		in.credentialCommands()
 		in.uploads()
+		in.apps()
 		in.gitPush(protected)
 		words := in.visibleWords()
 		program := jqProgram(c)
@@ -783,7 +794,7 @@ func isDecoder(c *shell.Command) bool {
 }
 
 // interpreters run their standard input when given no script or -c/-e code.
-var interpreters = []string{"python", "python2", "python3", "node", "deno", "bun", "perl", "ruby", "php", "osascript", "pwsh", "powershell", "iex", "invoke-expression"}
+var interpreters = []string{"python", "python2", "python3", "node", "deno", "bun", "perl", "ruby", "php", "osascript", "pwsh", "powershell", "iex", "invoke-expression", "nodejs", "tsx", "ts-node", "pypy", "pypy3"}
 
 func isInterpreter(name string) bool {
 	return slices.Contains(interpreters, name) || strings.HasPrefix(name, "python3.")
@@ -833,7 +844,10 @@ func (j *judge) runsUnknownCode() {
 	if isInterpreter(name) {
 		code := c.Text() + "\n" + c.Heredoc
 		if reDecode.MatchString(code) && reExec.MatchString(code) {
+			first := !slices.Contains(j.f.ids, BashObfuscated) || j.f.unrelated
 			j.f.add(BashObfuscated)
+			own, lang := inlineCode(c)
+			j.f.unrelated = first && lang == "python" && reDecode.MatchString(own) && reExec.MatchString(own) && !pyRunsDecoded(own)
 		}
 		if name == "pwsh" || name == "powershell" {
 			for _, a := range c.Args[1:] {
@@ -1198,7 +1212,7 @@ func gitSub(c *shell.Command) (string, []string) {
 				return "-c", a[i+1:]
 			}
 			i++
-		case a[i] == "-C" || a[i] == "--git-dir" || a[i] == "--work-tree":
+		case slices.Contains([]string{"-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"}, a[i]):
 			i++
 		case strings.HasPrefix(a[i], "-"):
 		default:
@@ -1420,6 +1434,7 @@ func (j *judge) uploads() {
 	}
 	if hit && !allLoopback(commandHosts(c, texts(c.Args))) {
 		j.f.add(EgressUpload)
+		j.f.apps = false
 	}
 }
 

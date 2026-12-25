@@ -114,6 +114,11 @@ root-owned `/usr/local/libexec/aiaiowe/previous`. It works offline. Running it
 again goes forward. Only one earlier version is kept; for an older one, use
 `-version vX.Y.Z -allow-downgrade`.
 
+An older version does not have the newer checks, and the installer says which
+ones go. If you also turn the feed or project chat on or off while going back,
+the older version writes `sensor.json` anew and drops switches that it does not
+know, such as `app_links_off`. Look at them after the next upgrade.
+
 ## Limits
 
 * The kernel layer on macOS needs Full Disk Access, which macOS ties to the
