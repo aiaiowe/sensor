@@ -43,77 +43,86 @@ var scriptReads = make(chan struct{}, 8)
 
 // readScript returns the start of the file at p and what became of it. It
 // gives up after limit: a file system may hang, and the decision may not.
-// named says that an interpreter was told to run the file.
-func readScript(p string, named bool, skip func(string) bool, limit time.Duration) ([]byte, string) {
+// named says that an interpreter was told to run the file. part is as in
+// readParts.
+func readScript(p string, named bool, skip func(string) bool, limit time.Duration) (text, part []byte, state string) {
 	type result struct {
-		b     []byte
-		state string
+		b, part []byte
+		state   string
 	}
 	select {
 	case scriptReads <- struct{}{}:
 	default:
-		return nil, scriptUnreadable
+		return nil, nil, scriptUnreadable
 	}
 	done := make(chan result, 1)
 	go func() {
 		defer func() { <-scriptReads }()
-		b, state := readFile(p, named, skip)
-		done <- result{b, state}
+		b, part, state := readParts(p, named, skip)
+		done <- result{b, part, state}
 	}()
 	t := time.NewTimer(limit)
 	defer t.Stop()
 	select {
 	case r := <-done:
-		return r.b, r.state
+		return r.b, r.part, r.state
 	case <-t.C:
-		return nil, scriptUnreadable
+		return nil, nil, scriptUnreadable
 	}
 }
 
 func readFile(p string, named bool, skip func(string) bool) ([]byte, string) {
+	b, _, state := readParts(p, named, skip)
+	return b, state
+}
+
+// readParts reads the start and the end of the file at p. The end may start
+// inside a line. That part of a line is not in text, because it does not read
+// as shell or code; it is returned as part.
+func readParts(p string, named bool, skip func(string) bool) (text, part []byte, state string) {
 	real, err := filepath.EvalSymlinks(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, scriptMissing
+		return nil, nil, scriptMissing
 	} else if err != nil {
-		return nil, scriptUnreadable
+		return nil, nil, scriptUnreadable
 	}
 	if skip != nil && skip(real) {
-		return nil, scriptSkipped
+		return nil, nil, scriptSkipped
 	}
 	// Not a pipe or a device, which could block or never end.
 	i, err := os.Stat(real)
 	if err == nil && i.IsDir() {
-		return nil, scriptMissing // nothing runs a folder
+		return nil, nil, scriptMissing // nothing runs a folder
 	} else if err != nil || !i.Mode().IsRegular() {
-		return nil, scriptUnreadable
+		return nil, nil, scriptUnreadable
 	}
 	size := i.Size()
 	f, err := os.Open(real)
 	if err != nil {
-		return nil, scriptUnreadable
+		return nil, nil, scriptUnreadable
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxScriptBytes+1))
 	if err != nil {
-		return nil, scriptUnreadable
+		return nil, nil, scriptUnreadable
 	}
 	if isProgram(b, named) {
-		return nil, scriptBinary
+		return nil, nil, scriptBinary
 	}
 	if len(b) > maxScriptBytes {
 		b = b[:maxScriptBytes]
 		tail, err := io.ReadAll(io.LimitReader(io.NewSectionReader(f, max(maxScriptBytes, size-maxScriptTail), maxScriptTail), maxScriptTail))
 		if err != nil {
-			return nil, scriptUnreadable
+			return nil, nil, scriptUnreadable
 		}
 		if size-maxScriptTail > maxScriptBytes { // starts inside a line
 			if i := bytes.IndexByte(tail, '\n'); i >= 0 {
-				tail = tail[i+1:]
+				part, tail = tail[:i+1], tail[i+1:]
 			}
 		}
-		return append(b, tail...), scriptCut
+		return append(b, tail...), part, scriptCut
 	}
-	return b, scriptJudged
+	return b, nil, scriptJudged
 }
 
 // isProgram reports a file that no script reader takes. A zero byte is not

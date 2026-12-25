@@ -766,7 +766,7 @@ func (e *Engine) checkPreview(st *engineState, in *hook.Input, v any, r *Result)
 	hosts := slices.Clone(r.DestHosts)
 	for _, dir := range dirs {
 		p := filepath.Join(dir, ".claude", "launch.json")
-		b, state := readScript(p, true, e.SkipScript, time.Until(until))
+		b, _, state := readScript(p, true, e.SkipScript, time.Until(until))
 		switch state {
 		case scriptMissing:
 		case scriptSkipped:

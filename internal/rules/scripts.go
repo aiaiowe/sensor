@@ -178,46 +178,47 @@ func (w *scriptWalk) add(refs []scriptRef, depth int) {
 }
 
 func (w *scriptWalk) judge(s scriptRef) {
-	var text []byte
+	var text, part []byte
 	info := Script{Path: s.path, State: scriptJudged}
 	if s.text != nil {
 		text = []byte(*s.text)
 	} else if b, ok := w.read[s.path]; ok && s.lang != "" {
 		// Again, from another folder or in another language. It counts once
 		// towards the limits.
-		w.pieces(s, b.text, b.at)
+		w.pieces(s, b.text, b.part, b.at)
 		return
 	} else {
-		text, info.State = readScript(s.path, s.lang != "", w.e.SkipScript, time.Until(w.until))
+		text, part, info.State = readScript(s.path, s.lang != "", w.e.SkipScript, time.Until(w.until))
 	}
 	whole := text
 	if s.lang == "python" && len(text) > 16 && string(text[2:4]) == "\r\n" && bytes.IndexByte(text[4:16], 0) >= 0 {
-		text, info.State = nil, scriptBinary // a .pyc file
+		text, part, info.State = nil, nil, scriptBinary // a .pyc file
 	}
 	if info.State == scriptMissing {
 		return // the shell will say so
 	}
-	info.Bytes = len(text)
+	info.Bytes = len(text) + len(part)
 	if len(text) > 0 {
-		info.SHA256 = sha256Hex(text)
+		info.SHA256 = sha256Hex([]byte(withPart(string(text), string(part))))
 	}
 	at := len(w.r.Scripts)
 	w.r.Scripts = append(w.r.Scripts, info)
 	w.total += len(text)
 	if s.text == nil && s.lang != "" {
-		w.read[s.path] = readBefore{whole, at}
+		w.read[s.path] = readBefore{whole, part, at}
 	}
-	w.pieces(s, text, at)
+	w.pieces(s, text, part, at)
 }
 
 // readBefore is a file that was read, and its place in Result.Scripts.
 type readBefore struct {
-	text []byte
-	at   int
+	text, part []byte
+	at         int
 }
 
-// pieces judges the text of a script, which is Result.Scripts[at].
-func (w *scriptWalk) pieces(s scriptRef, text []byte, at int) {
+// pieces judges the text of a script, which is Result.Scripts[at]. part is as
+// in readParts.
+func (w *scriptWalk) pieces(s scriptRef, text, part []byte, at int) {
 	if len(text) == 0 {
 		return
 	}
@@ -230,6 +231,9 @@ func (w *scriptWalk) pieces(s scriptRef, text []byte, at int) {
 			}
 			w.piece(s, p, src, cut, at)
 		}
+		if lang != "sh" && lang != "make" && lang != "npm" && !time.Now().After(w.until) {
+			w.packed(s, lang, src, string(part))
+		}
 	}
 	if time.Now().After(w.until) {
 		w.r.Scripts[at].State = scriptCut
@@ -237,6 +241,42 @@ func (w *scriptWalk) pieces(s scriptRef, text []byte, at int) {
 			w.missed = cmp.Or(w.missed, s.name)
 		}
 	}
+}
+
+// packed asks about code that is mostly encoded text and runs what it makes of
+// it, unless an earlier rule has named this file for that already.
+func (w *scriptWalk) packed(s scriptRef, lang, src, part string) {
+	named := func(t Trigger) bool { return strings.Contains(t.Text, "  ("+s.name+" ") }
+	if slices.ContainsFunc(w.r.Hits, func(h Hit) bool { return h.RuleID == BashObfuscated && slices.ContainsFunc(h.Found, named) }) {
+		return
+	}
+	src = withPart(src, part)
+	word, at, ok := packed(lang, src)
+	if !ok {
+		return
+	}
+	where := fmt.Sprintf("line %d", 1+strings.Count(src[:at], "\n"))
+	if at >= maxScriptBytes {
+		where = "near the end"
+	}
+	n := len(w.r.Hits)
+	w.e.scriptHit(w.st, w.r, BashObfuscated, scriptActions[BashObfuscated])
+	if len(w.r.Hits) > n {
+		w.r.Hits[n].Reason = packedReason
+	}
+	// Not the line: what comes before the match may be a password, which would
+	// not be recognised without its start.
+	w.r.found(BashObfuscated, Trigger{KindCommand, fmt.Sprintf("%s, in a file of mostly encoded text  (%s %s)", word, s.name, where)})
+}
+
+const packedReason = "Most of this script is encoded text or a long list, and it can run what it makes of that, so reading it may not show what it does."
+
+// withPart puts part, as in readParts, back in its place.
+func withPart(text, part string) string {
+	if part == "" {
+		return text
+	}
+	return text[:maxScriptBytes] + part + text[maxScriptBytes:]
 }
 
 // piece is a part of a script that runs, in one language.

@@ -96,11 +96,18 @@ Scripts that these scripts run are read too, three levels deep, at most 16 files
 | Found in a script | Answer |
 | :- | :- |
 | Deleting a home, system or whole project folder; wiping a disk; a reverse shell; stopping the sensor | deny |
-| A download piped to a shell; hidden text decoded and run; reading a private key or a saved login; force-pushing a protected branch; deleting cloud resources or a database; changing shell start-up files, `crontab` or the agent's own settings | ask |
+| A download piped to a shell; hidden text decoded and run; a script that is mostly encoded text and can run what it makes of it; reading a private key or a saved login; force-pushing a protected branch; deleting cloud resources or a database; changing shell start-up files, `crontab` or the agent's own settings | ask |
 | A host, package or extension in the threat feed | as the feed says |
 | Everything else, such as an unknown host, an upload, `docker compose down -v`, `useradd` or `.env` | nothing |
 
 Your own shell start-up files, such as `~/.zshrc`, may put a saved login into a variable (`export T="$(cat ~/.aiaiowe/token)"`) without a question. Printing or sending one from there still asks.
+
+**Packed scripts.** Malicious packages often hold one long encoded text and a few lines that decode it and run the result. The sensor does not try to decode it, because there are endless ways to encode. It asks (`aiw.bash.obfuscated_exec`) when two things are true of a file in any language above but shell:
+
+1. At least half of what the sensor read is encoded text: base64, hexadecimal, escapes such as `\x41`, or character codes, in stretches of 2,000 bytes or more. A long list of names, dates or numbers looks the same to it. Blank lines beyond the usual do not make a file readable. In JavaScript, an inline source map on the last line does not count, unless the code also reads files and decodes something.
+2. The file runs text as code (`eval`, `Function`, `vm`, Python's `exec`), or it both decodes something and starts a program or loads a file whose name is in a variable.
+
+This is a question and not a verdict. The file may be harmless, but nobody can tell by reading it. The question names the word that runs the text, the file and the line, and no more of the script, because a line cut in half could show a password. In 14,777 JavaScript files of 666 npm packages, 11 match, all inside libraries, such as a compiler that carries its WebAssembly as text. None of the 17,799 scripts below does, though only 48 of those are JavaScript. Expect a question on a script that carries a font or a certificate and starts a program, on test vectors in hexadecimal that a program checks, and on a long table or list beside `compile(`, a comment with `eval()` or a JavaScript key called `eval`.
 
 `rules.overrides` applies here too. In a session with nobody present, `hook-eval -unattended` turns every ask into a deny. The message names the file and the line: `rm -rf ~  (x.sh line 4)`.
 
@@ -116,9 +123,9 @@ This catches the easy version. An agent that means to hide something still can: 
 
 ## What it does not catch
 
-A tripwire, not a sandbox. These get through, and `TestAuditKnownMisses` records some of them:
+A tripwire, not a sandbox. These get through, and `TestAuditKnownMisses` and `TestPackedKnownMisses` record some of them:
 
-1. **Much of what a script can do.** The sensor reads scripts, as above, but not modules that a Python or Node script imports, text put together while it runs, a file that a program writes and the same command then runs, lines that a loop or `xargs` reads from a file and runs, a name made of a loop's value and more text (`sh "d/$f"`), a list in braces (`sh x.{sh,py}`), the last part of a file over 256 KiB that starts inside a string, what a group in brackets prints into a file (`(cat x) > y; sh y`), the install scripts of packages that `npm install` fetches, files a makefile includes, git hooks, every workspace at once (`npm --workspaces`), files named in `BASH_ENV` or `NODE_OPTIONS`, Python zip files, `just`, `rake` and other task runners, a script found through `PATH`, PowerShell files, compiled programs, the middle of a very long file, or scripts past the limits that another script runs.
+1. **Much of what a script can do.** The sensor reads scripts, as above, but not modules that a Python or Node script imports, text put together while it runs (beyond packed scripts, as above: not one with under 2,000 bytes of encoded text, with more other text, such as code or comments, than encoded text, with its text in another file or in pieces of under 8 characters, in an encoding that uses other characters, that runs the text under a name the sensor does not know or that is put together, or written in shell), a file that a program writes and the same command then runs, lines that a loop or `xargs` reads from a file and runs, a name made of a loop's value and more text (`sh "d/$f"`), a list in braces (`sh x.{sh,py}`), the last part of a file over 256 KiB that starts inside a string, what a group in brackets prints into a file (`(cat x) > y; sh y`), the install scripts of packages that `npm install` fetches, files a makefile includes, git hooks, every workspace at once (`npm --workspaces`), files named in `BASH_ENV` or `NODE_OPTIONS`, Python zip files, `just`, `rake` and other task runners, a script found through `PATH`, PowerShell files, compiled programs, the middle of a very long file, or scripts past the limits that another script runs.
 2. **A file that changes after the check.** The sensor reads the file just before the command starts. Something else that is running can swap it in between. The hash in local evidence shows what was judged.
 3. **Values known only at run time**: `rm -rf "$(cat target.txt)"`, a variable set in an earlier call, the arguments of a shell function (`f() { rm -rf "$1"; }; f ~`), `curl "$URL"`, a folder that code puts together (`["rm", "-rf", x + "/"]`), or a list of hosts in a file (`curl -K hosts.conf`).
 4. **Other languages, beyond common one-liners.** There are many ways to delete a file in Python.
