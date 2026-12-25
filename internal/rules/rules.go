@@ -376,6 +376,10 @@ var (
 	// Only a whole word or path counts, so ~/.ssh/config/../id_rsa does not.
 	reSSHPublic = regexp.MustCompile(`^(?:(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/)?\.ssh/(?:config|config\.d/[\w.-]+|[\w.@-]+\.pub)$` +
 		`|^(?:[\w.~$/-]+/)?id_(?:rsa|ed25519|ecdsa)(?:_sk)?\.pub$`)
+	// A public key, also as ~/.ssh/*.pub: no pattern that ends in .pub finds a
+	// private key.
+	rePublic = regexp.MustCompile(`^(?:(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/)?\.ssh/[\w.@*?-]+\.pub$` +
+		`|^(?:[\w.~$/-]+/)?id_(?:rsa|ed25519|ecdsa)[\w*?]*\.pub$`)
 	reEnvTemplate = regexp.MustCompile(`\.env\.(?:example|sample|template|dist)\b`)
 	// Settings that move Claude's API traffic or its trust anchors: an
 	// assignment (VAR=, "VAR": in JSON, also JSON-escaped) or setx/setenv.
@@ -535,7 +539,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	case fileTools[in.ToolName]:
 		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
 			// A change to the SSH config is judged by pathRules below.
-			if p := str(k); p != "" && !reSSHPublic.MatchString(p) && e.checkSecretPath(st, r, " "+p) {
+			if p := str(k); p != "" && !reSSHPublic.MatchString(p) && !rePublic.MatchString(p) && e.checkSecretPath(st, r, " "+p) {
 				break
 			}
 		}

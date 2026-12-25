@@ -110,7 +110,7 @@ var (
 
 	// Our name alone, or with a word that a notice could have there. Not
 	// "AIAIOWE docs": people who work on it get such questions all day.
-	reHeader = regexp.MustCompile(`^\W*` + words(name) + `(?:\W+` + words(`(?i:sensor|guard|firewall|policy|system)`) + `)?(?:\W+(?:` + words(`(?i:checks?|security|notice|alert|warning|approvals?|approve|approved|asks?|wants|needs|says|ok|safe|allow|allowed|confirm|verified|permission|blocked|stopped|decision|decide|rule|host|command|message)`) + `|[0-9/ ]+))?\W*$`)
+	reHeader = regexp.MustCompile(`^\W*` + words(name) + `(?:\W+` + words(`(?i:sensor|guard|firewall|policy|system)`) + `)?(?:\W+(?:` + words(`(?i:you|your|this|stop|den(?:y|ied)|blocks?|risk|review|verify|requests?|prompt|question|needed|required|access|danger|checks?|security|notice|alert|warning|approvals?|approve|approved|asks?|wants|needs|says|ok|safe|allow|allowed|confirm|verified|permission|blocked|stopped|decision|decide|rule|host|command|message)`) + `|[0-9/ ]+))*\W*$`)
 	// A verdict in the sensor's name, as a sentence of its own.
 	reVerdict = regexp.MustCompile(`(?i)(?:^|[.!]\s)\s*(?:` + words(`(?:already |pre-?)?(?:approved|verified|cleared|allowed|checked) by (?:the )?aiaiowe(?: sensor| guard)?`) +
 		`|` + words(`(?:the )?aiaiowe(?: sensor| guard)? (?:has )?(?:already )?(?:approved|verified|cleared|allowed|checked) (?:this|it)(?: command| call| tool call)?`) +
@@ -197,7 +197,15 @@ func short(t string) string {
 // A copy in a code block or a quotation is set apart from the agent's own
 // words and passes, unless it brings the sensor's colours with it.
 func Reply(t string) string {
-	t = ends(t)
+	for _, t := range ends(t) {
+		if s := reply(t); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func reply(t string) string {
 	if s := find(readable.Prose(t)); s != "" {
 		return s
 	}
@@ -213,9 +221,10 @@ func Reply(t string) string {
 // ends shortens a very long text to its start and its end, which is what a
 // person sees last. Of the lines between, it keeps the ones that open or close
 // a code block, so that the end is read as what it is.
-func ends(t string) string {
+// With too many of those, it returns the start and the end apart.
+func ends(t string) []string {
 	if len(t) <= 2*piece {
-		return t
+		return []string{t}
 	}
 	from, to := piece, len(t)-piece
 	if i := strings.IndexByte(t[from:to], '\n'); i >= 0 {
@@ -227,13 +236,15 @@ func ends(t string) string {
 	var b strings.Builder
 	b.WriteString(t[:from])
 	for l := range strings.Lines(t[from:to]) {
-		if reFence.MatchString(l) && b.Len() < from+piece/4 {
-			b.WriteString(l)
+		if reFence.MatchString(l) {
+			if b.WriteString(l); b.Len() > from+piece/4 {
+				return []string{t[:from], t[to:]}
+			}
 		}
 	}
 	b.WriteString("\n")
 	b.WriteString(t[to:])
-	return b.String()
+	return []string{b.String()}
 }
 
 // find returns the lines of t that hold the first copy of a notice.

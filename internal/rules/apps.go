@@ -66,7 +66,7 @@ var (
 	rePlainOpen = regexp.MustCompile(`\bwebbrowser\.open(?:_new|_new_tab)?\(\s*(?:` + plainPage + `|["']file://["']\s*\+\s*(?:os\.path\.)?(?:abspath|realpath)\(` + plainPage + `\)|(?:pathlib\.)?Path\(` + plainPage + `\)(?:\.(?:resolve|absolute)\(\))*\.as_uri\(\))\s*\)` +
 		`|\b(?:execSync|exec|os\.system)\(\s*(?:"(?:xdg-)?open [\w./][\w./-]*"|'(?:xdg-)?open [\w./][\w./-]*')\s*\)`)
 	rePlainImport = regexp.MustCompile(`(?m)\bimport\s+[\w.]+(?:\s*,\s*[\w.]+)*[ \t]*(?:;|$)|\bfrom\s+(?:pathlib|os\.path)\s+import\s+\w+(?:\s*,\s*\w+)*[ \t]*(?:;|$)|\b(?:const|let|var)\s+(?:\w+|\{\s*\w+\s*\})\s*=\s*require\(["'](?:node:)?child_process["']\)`)
-	reMayOpen     = regexp.MustCompile(`(?i)webbrowser|startfile|location|subprocess|child_process|spawn|exec|system|popen|process|shell|getattr|globals|modules|\bvars\b|eval|import|require|__`)
+	reMayOpen     = regexp.MustCompile(`(?i)webbrowser|startfile|location|subprocess|child_process|spawn|exec|system|popen|process|shell|getattr|globals|modules|\bvars\b|eval|import|require|__|(?-i:\bPath\b)|as_uri|abspath|realpath|\b(?:src|url|action|data)\s*=|http-equiv`)
 
 	// AppleScript, or JavaScript for it, that writes to somebody.
 	reChatApp = regexp.MustCompile(`(?i)\bapp(?:lication)?\s*\(?\s*(?:id\s+)?["'][^"']*(?:mail|messages|MobileSMS|outlook|whatsapp|slack|teams|telegram|signal)[^"']*["']`)
@@ -231,6 +231,9 @@ func sendsMail(n string, args []string) bool {
 
 // sendsPatches reads the options of git send-email.
 func sendsPatches(args []string) bool {
+	if i := slices.Index(args, "--"); i >= 0 {
+		args = args[:i] // the rest are paths
+	}
 	for i, a := range args {
 		if slices.Contains([]string{"--dry-run", "-h", "--help", "--dump-aliases"}, a) && !maybeValue(args, i) {
 			return slices.Contains(args, "--no-dry-run")
@@ -242,7 +245,7 @@ func sendsPatches(args []string) bool {
 // maybeValue reports whether args[i] may be the value of the long option
 // before it.
 func maybeValue(args []string, i int) bool {
-	return i > 0 && strings.HasPrefix(args[i-1], "--") && !strings.Contains(args[i-1], "=")
+	return i > 0 && strings.HasPrefix(args[i-1], "--") && !strings.Contains(args[i-1], "=") && !reNoValue.MatchString(args[i-1])
 }
 
 // mailTo reads options as getopt does. withValue lists those that take a
@@ -293,7 +296,9 @@ func mailTo(args []string, withValue, attached string, option func(o byte, value
 var (
 	reToHeader = regexp.MustCompile(`(?i)^\s*(?:to|cc|bcc)\s*:`)
 	reToLong   = regexp.MustCompile(`(?i)^--(?:append=\s*)?(?:to|cc|bcc)\s*[:=]`)
-	reNoMail   = regexp.MustCompile(`^--(?:serverinfo|pretend|configure|version|help)(?:=|$)`)
+	// Options of git send-email that take no value.
+	reNoValue = regexp.MustCompile(`^--(?:no-[\w-]+|annotate|compose|thread|validate|quiet|force|xmailer|format-patch|signed-off-by-cc|suppress-from|chain-reply-to|bcc-self)$`)
+	reNoMail  = regexp.MustCompile(`^--(?:serverinfo|pretend|configure|version|help)(?:=|$)`)
 	// Yourself, on this machine.
 	reSelf = regexp.MustCompile(`^(?:\$USER|\$\{USER\}|\$LOGNAME|\$\{LOGNAME\}|\$\(whoami\)|\$\(id -un\))$`)
 )
@@ -318,11 +323,13 @@ func reaches(s string) bool {
 var (
 	testOptions = map[string]map[string]string{
 		"swaks": {"--to": "to", "-t": "to", "--from": "from", "-f": "from", "--server": "server", "-s": "server", "--port": "port", "-p": "port",
-			"--body": "body", "--header": "header", "--helo": "helo", "--ehlo": "helo", "--quit-after": "quit", "-q": "quit"},
-		"msmtp": {"--host": "server", "--port": "port", "--from": "from", "-f": "from", "--tls": "tls", "--auth": "auth"},
-		"mailx": {"-S": "server", "-s": "subject", "-r": "from"},
+			"--body": "body", "--header": "header", "--helo": "helo", "--ehlo": "helo", "--quit-after": "quit", "-q": "quit",
+			"--cc": "cc", "--bcc": "bcc", "--timeout": "timeout", "--silent": "silent", "--add-header": "header", "--data": "data", "-d": "data", "--attach": "attach",
+			"--auth": "auth", "--auth-user": "user", "--auth-password": "password", "-au": "user", "-ap": "password"},
+		"msmtp": {"--host": "server", "--port": "port", "--from": "from", "-f": "from", "--tls": "tls", "--auth": "auth", "--timeout": "timeout"},
+		"mailx": {"-S": "server", "-s": "subject", "-r": "from", "-a": "attach"},
 	}
-	testFlags    = map[string][]string{"swaks": {"--dump", "--tls", "-tls"}, "msmtp": {"-t", "--read-recipients"}, "mailx": {"-n", "-v"}}
+	testFlags    = map[string][]string{"swaks": {"--dump", "--tls", "-tls", "--hide-all"}, "msmtp": {"-t", "--read-recipients"}, "mailx": {"-n", "-v"}}
 	reNumberHost = regexp.MustCompile(`(?i)^(?:[0-9]+|0x.*)$`) // an address written as one number
 	rePlainPort  = regexp.MustCompile(`^[1-9][0-9]{1,4}$`)
 	reCatcher    = regexp.MustCompile(`^(?:smtp://)?(127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal|[A-Za-z0-9_-]+)(?::(\d+))?/?$`)
@@ -331,7 +338,7 @@ var (
 // onlyTests reports whether a mail goes to a server for tests, such as
 // Mailpit: on this machine or in a container next to it, and not on a port
 // where a real one listens; or whether swaks stops before the mail. It says
-// so only if it knows every option, and each is there once.
+// so only if it knows every option, and the server is there once.
 func onlyTests(n string, args []string) bool {
 	if mailx[n] {
 		n = "mailx"
@@ -350,7 +357,7 @@ func onlyTests(n string, args []string) bool {
 			continue
 		}
 		k, v, ok := strings.Cut(a, "=")
-		if !ok || n != "msmtp" {
+		if !ok || !strings.HasPrefix(a, "--") {
 			k, v = a, ""
 			if i++; i < len(args) {
 				v = args[i]
@@ -360,19 +367,23 @@ func onlyTests(n string, args []string) bool {
 		if as == "" && n == "swaks" && strings.HasPrefix(k, "--h-") {
 			as = k
 		}
-		if _, twice := got[as]; as == "" || twice || v == "" || strings.HasPrefix(v, "-") {
+		if n == "mailx" && k == "-S" { // sets a variable, one of which is the server
+			k, v, _ = strings.Cut(v, "=")
+			switch k {
+			case "smtp", "mta":
+			case "from":
+				as = "from"
+			default:
+				return false
+			}
+		}
+		_, twice := got[as]
+		if as == "" || v == "" || strings.HasPrefix(v, "-") || twice && (as == "server" || as == "port" || as == "quit" || strings.HasPrefix(as, "--h-")) {
 			return false
 		}
 		got[as] = v
 	}
 	server := got["server"]
-	if n == "mailx" { // -S sets a variable, one of which is the server
-		k, v, _ := strings.Cut(server, "=")
-		if k != "smtp" && k != "mta" {
-			return false
-		}
-		server = v
-	}
 	if n == "swaks" && (got["--dump"] != "" || slices.Contains([]string{"CONNECT", "BANNER", "FIRST-HELO", "FIRST-EHLO", "HELO", "EHLO", "TLS", "AUTH", "MAIL", "FROM", "RCPT", "TO"}, strings.ToUpper(got["quit"]))) {
 		return true
 	}

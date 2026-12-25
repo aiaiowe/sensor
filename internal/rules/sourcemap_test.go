@@ -76,7 +76,7 @@ func FuzzReadMap(f *testing.F) {
 	f.Add(realMap(honest, ""))
 	f.Add("eyJ2ZXJzaW9uIjozfQ==")
 	f.Fuzz(func(t *testing.T, s string) {
-		readMap(s, 100, 0)
-		realMappings(s, [][]int{{3, 1}}, 1, 100)
+		readMap(s, 0, &mapSums{code: 100})
+		realMappings(s, [][]int{{3, 1}}, 1, &mapSums{code: 100})
 	})
 }

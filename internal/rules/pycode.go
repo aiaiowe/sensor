@@ -113,6 +113,7 @@ var (
 	rePyInto    = regexp.MustCompile(`([A-Za-z_]\w*)\s*\.\s*(?:append|extend|insert|add|update|setdefault)\s*\(`)
 	rePyDecodes = regexp.MustCompile(`\bb64decode\b|\bfromhex\b|\bunhexlify\b|\bdecode64\b|\bmarshal\s*\.\s*loads\b|\bzlib\s*\.\s*decompress\b`)
 	rePyShell   = regexp.MustCompile(`["'](?:[\w./]*/)?(?:sh|bash|zsh|dash|ksh|fish|python[\d.]*|node|perl|ruby|php|osascript|pwsh|env|sudo|xargs|ssh)["']`)
+	rePyQuoted  = regexp.MustCompile(`^[a-zA-Z]{0,2}["']`)
 	rePyWord    = regexp.MustCompile(`[A-Za-z_]\w*`)
 	rePyWalrus  = regexp.MustCompile(`([A-Za-z_]\w*)\s*:=`)
 	rePyAs      = regexp.MustCompile(`\bas\s+([A-Za-z_]\w*)`)
@@ -192,6 +193,9 @@ func pyRunsDecoded(src string) bool {
 		}
 	}
 	for _, m := range rePyStarts.FindAllStringIndex(code, -1) {
+		if strings.HasSuffix(code[:m[0]], "asyncio.") {
+			continue // runs a coroutine, not a program
+		}
 		in := inBrackets(code, m[1]-1)
 		if left -= len(in); left < 0 {
 			return true
@@ -202,7 +206,11 @@ func pyRunsDecoded(src string) bool {
 		// A decoded word may be an argument of a program that is named here:
 		// run(["curl", "-H", token]).
 		l := strings.TrimSpace(in)
-		if !strings.HasPrefix(l, "[") || holds(firstOf(l[1:])) || rePyShell.MatchString(src[m[1]:min(len(src), m[1]+len(in))]) {
+		if !strings.HasPrefix(l, "[") {
+			return true
+		}
+		first := strings.TrimSpace(firstOf(l[1:]))
+		if holds(first) || !rePyQuoted.MatchString(first) && rePyShell.MatchString(src) || rePyShell.MatchString(src[m[1]:min(len(src), m[1]+len(in))]) {
 			return true
 		}
 	}

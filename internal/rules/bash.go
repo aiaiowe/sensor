@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/aiaiowe/sensor/internal/shell"
 )
@@ -90,9 +91,10 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	var vis strings.Builder
 	var imports jqFiles
 	runs := slices.ContainsFunc(cmds, func(c shell.Command) bool { return runsShellText(&c) })
+	line := newKeyLine(cmd, cmds)
 	for i := range cmds {
 		c := &cmds[i]
-		in := judge{f: &f, c: c, cwd: cwd, pipes: byPipe, runsShell: runs}
+		in := judge{f: &f, c: c, line: line, cwd: cwd, pipes: byPipe, runsShell: runs}
 		f.now = c.Text()
 		in.destructive()
 		in.disk()
@@ -270,6 +272,9 @@ var (
 type judge struct {
 	f     *bashFacts
 	c     *shell.Command
+	line  *keyLine
+	wrote []string      // writes, once harmlessSSH has asked
+	keyOK map[bool]bool // what harmlessSSH found, true: for a name without * and ?
 	cwd   string
 	pipes map[int][]*shell.Command
 	// runsShell: something on the line runs shell text that another
@@ -1489,18 +1494,178 @@ var readers = []string{"cat", "bat", "head", "tail", "less", "more", "sed", "gse
 // the config is left to pathRules, which asks. Anything else that names one,
 // such as an upload or code in another language, stays a credential access.
 func (j *judge) harmlessSSH(w string) bool {
-	if !reSSHPublic.MatchString(w) {
+	public := rePublic.MatchString(w)
+	if !public && !reSSHPublic.MatchString(w) {
 		return false
 	}
 	p, _ := normal(w, j.c.Dir, j.cwd)
-	if slices.Contains(j.writes(), p) {
+	if j.wrote == nil {
+		j.wrote = append([]string{}, j.writes()...)
+	}
+	if slices.Contains(j.wrote, p) {
 		return true
 	}
 	if j.c.Name() == "ssh" && slices.ContainsFunc(j.c.Redirs, func(r shell.Redir) bool { return strings.Contains(r.Op, "<") }) {
 		return false // ssh host < file sends it
 	}
-	return (j.isSearch() || slices.Contains(readers, j.c.Name())) && !anyCmd(j.after(), sendsOut)
+	if public && j.line.cutsNames() {
+		return false // cat ~/.ssh/x.pub; cat ${_%.pub}
+	}
+	if anyCmd(j.after(), sendsOut) {
+		return false
+	}
+	reads := j.isSearch() || slices.Contains(readers, j.c.Name())
+	if !public {
+		return reads
+	}
+	one := reSSHPublic.MatchString(w) // a name without * and ?
+	ok, known := j.keyOK[one]
+	if !known {
+		switch {
+		case !reads:
+			ok = j.readsPublic()
+		case one:
+			// Names kept in a file can be cut later in the line.
+			ok = !j.printsNames(false) || j.keepsNames() && !(j.keepsOutput() && j.line.usesNames())
+		default:
+			ok = j.namesStay()
+		}
+		if j.keyOK == nil {
+			j.keyOK = map[bool]bool{}
+		}
+		j.keyOK[one] = ok
+	}
+	return ok
 }
+
+// readsPublic reports a command that a public key may be given to. The name
+// of the private key is the same without its end, so nothing in the line may
+// make a name from what this command prints. Not code in another language,
+// for the same reason.
+func (j *judge) readsPublic() bool {
+	args := texts(j.c.Args[1:])
+	switch n := j.c.Name(); n {
+	case "ssh-keygen": // prints the comment, not the name
+		return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") && strings.Contains(a, "l") }) &&
+			!slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") && !reKeygenShows.MatchString(a) }) && j.viewed()
+	case "awk", "gawk", "mawk", "nawk":
+		return !slices.ContainsFunc(args, reAwkOpens.MatchString) && j.viewed()
+	case "git":
+		sub, _ := gitSub(j.c)
+		return sub == "config" && j.namesStay()
+	case "for":
+		// Only loops that show the files under the names they have.
+		return j.line.loopShows() && !j.line.usesNames() && j.keepsNames()
+	default:
+		return slices.Contains(publicReaders, n) && j.namesStay()
+	}
+}
+
+// viewed reports that the later stages only show what this command prints.
+func (j *judge) viewed() bool {
+	return !anyCmd(j.after(), func(c *shell.Command) bool {
+		args := texts(c.Args[1:])
+		switch c.Name() {
+		case "awk":
+			return slices.ContainsFunc(args, reAwkOpens.MatchString)
+		case "sed":
+			return slices.ContainsFunc(args, func(a string) bool { return !reSedShows.MatchString(a) })
+		case "sort", "wc":
+			return hasPrefix(c, "--f")
+		}
+		return !slices.Contains(viewers, c.Name())
+	})
+}
+
+// keepsNames reports that the later stages leave the names whole that this
+// command prints: the private key's name is the public one's, cut.
+func (j *judge) keepsNames() bool {
+	return !anyCmd(j.after(), func(c *shell.Command) bool {
+		args := texts(c.Args[1:])
+		switch c.Name() {
+		case "cat", "nl", "uniq", "less", "more":
+			return false
+		case "sort", "wc":
+			return hasPrefix(c, "--f")
+		case "head", "tail":
+			return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") && !reLines.MatchString(a) })
+		case "grep":
+			return shortFlag(c, "o") || hasPrefix(c, "--o")
+		case "cut": // the first word is the sum or the whole name
+			return !reCutWords.MatchString(strings.Join(args, "|"))
+		case "tr": // only spaces and line ends
+			return !reTrSpaces.MatchString(strings.Join(args, "|"))
+		case "awk":
+			return len(args) != 1 || !reAwkWords.MatchString(args[0])
+		}
+		return true
+	})
+}
+
+// keepsOutput reports that a stage of this pipeline writes to a file.
+func (j *judge) keepsOutput() bool {
+	return slices.ContainsFunc(j.pipes[j.c.Pipe], func(c *shell.Command) bool {
+		return slices.ContainsFunc(c.Redirs, func(r shell.Redir) bool {
+			return strings.Contains(r.Op, ">") && !copiesStream(r) && r.Target.Text != "/dev/null"
+		})
+	})
+}
+
+// printsNames reports a command that may print the names of its files. Some
+// do so only for more than one file.
+func (j *judge) printsNames(many bool) bool {
+	switch j.c.Name() {
+	case "cat", "cut", "base64", "tr", "od", "hexdump", "fold", "tac", "nl", "uniq", "comm", "paste", "column", "sort":
+		return false
+	case "head", "tail":
+		return many || shortFlag(j.c, "v") || hasPrefix(j.c, "--v")
+	case "grep":
+		return many || shortFlag(j.c, "HlLr") || hasPrefix(j.c, "--")
+	case "sed":
+		return slices.ContainsFunc(texts(j.c.Args[1:]), func(a string) bool { return !rePublic.MatchString(a) && !reSedShows.MatchString(a) })
+	}
+	return true
+}
+
+// namesStay reports that nothing in the line may use what this command
+// prints as a name.
+func (j *judge) namesStay() bool {
+	return !j.line.usesNames() && (!j.printsNames(true) && j.viewed() || j.keepsNames())
+}
+
+// keyLine is what a whole line does with names, for the commands that read a
+// public key. Each answer is worked out once, as a line can name many keys.
+type keyLine struct{ cutsNames, usesNames, loopShows func() bool }
+
+func newKeyLine(cmd string, cmds []shell.Command) *keyLine {
+	// r\ead and "read" are read.
+	bare := sync.OnceValue(func() string { return strings.NewReplacer("\\\n", "", `\`, "", `"`, "", "'", "").Replace(cmd) })
+	return &keyLine{
+		cutsNames: sync.OnceValue(func() bool { return reCutsName.MatchString(cmd) || reCutsName.MatchString(bare()) }),
+		usesNames: sync.OnceValue(func() bool { return reUsesNames.MatchString(cmd) || reUsesNames.MatchString(bare()) }),
+		loopShows: sync.OnceValue(func() bool {
+			return !reAssigns.MatchString(cmd) && !slices.ContainsFunc(cmds, func(c shell.Command) bool { return !slices.Contains(loopReaders, c.Name()) })
+		}),
+	}
+}
+
+var (
+	publicReaders = []string{"shasum", "sha1sum", "sha256sum", "sha512sum", "md5", "md5sum", "cksum", "b2sum", "base64", "od", "hexdump", "tr", "nl", "uniq", "comm", "paste", "column", "fold", "tac",
+		"pbcopy", "xclip", "xsel", "wl-copy"}
+	viewers       = []string{"cat", "grep", "head", "tail", "sort", "uniq", "wc", "cut", "awk", "sed", "tr", "column", "less", "more", "pbcopy", "xclip", "xsel", "wl-copy", "shasum", "sha256sum", "md5", "md5sum", "base64"}
+	loopReaders   = []string{"", "for", "echo", "cat", "head", "tail", "wc", "ls", "stat", "file", "test", "[", "ssh-keygen", "shasum", "sha256sum", "md5", "md5sum"}
+	reKeygenShows = regexp.MustCompile(`^-(?:[lvq]+f?|f|E|lE)$`)
+	reAwkOpens    = regexp.MustCompile(`^-(?:[^Fv]|$)|getline|system|ARG[VC]|FILENAME|ENVIRON|PROCINFO|SYMTAB|FUNCTAB|/inet|@|>|[^|]\|[^|]|^\$|^` + "`" + `|\$\((?:[^N]|N[^F])|\$\{`)
+	reAwkWords    = regexp.MustCompile(`^\s*\{\s*print(?:\s+\$\d+(?:\s*,\s*\$\d+)*)?\s*;?\s*\}\s*$`)
+	reSedShows    = regexp.MustCompile(`^(?:-[nEru]+|[\d,$]*[pdq]|/[^/;]*/[pd]|s/[^/;\n]*/[^/;\n]*/[gpI\d]*|s\|[^|;\n]*\|[^|;\n]*\|[gpI\d]*)$`)
+	reLines       = regexp.MustCompile(`^-(?:\d+|n\d*)$`)
+	reCutWords    = regexp.MustCompile(`^-d\|?[ :]\|-f\|?\d+$`)
+	reTrSpaces    = regexp.MustCompile(`^-[ds]\|(?: |\\n|\[:space:\])+$`)
+	// ${f%.pub}, ${f:0:-4}, ${(M)f#x}, and $f:r, $f[1,-5] and *.pub(:r) in zsh.
+	reCutsName  = regexp.MustCompile(`\$\{(?:[^\w}]|\w+[^\w}]|_)|\$\w+(?::[A-Za-z&]|\[)|\$_\b|\bIFS\b|\.pub\(|\$\w+\(:`)
+	reUsesNames = regexp.MustCompile("[$<>]\\(|`|\\b(?:while|until|read|readarray|mapfile|xargs|parallel|eval|source|exec|find)\\b|(?:^|[;&|\\s])\\.\\s")
+	reAssigns   = regexp.MustCompile(`(?:^|[;&|\s])\w+\+?=|\b(?:set|declare|typeset|local|export|printf)\b`)
+)
 
 // after returns the later stages of this command's pipeline.
 func (j *judge) after() []*shell.Command {

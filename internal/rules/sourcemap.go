@@ -33,11 +33,15 @@ const maxMapPerCode = 3
 
 // takeMaps returns src without the maps that hide nothing, and the sources in
 // them. The line breaks of src stay.
-func takeMaps(src string) (rest, sources string) { return takeMapsIn(src, 0) }
+func takeMaps(src string) (rest, sources string) { return takeMapsIn(src, 0, &mapSums{}) }
 
 const maxMapsInMaps = 2
 
-func takeMapsIn(src string, deep int) (rest, sources string) {
+// mapSums adds up over all maps of a script what each is allowed a little of,
+// so that many small maps do not hide what one large map cannot.
+type mapSums struct{ code, extra, mappings, places, width int }
+
+func takeMapsIn(src string, deep int, sums *mapSums) (rest, sources string) {
 	if !strings.Contains(src, mapMark) {
 		return src, ""
 	}
@@ -52,14 +56,18 @@ func takeMapsIn(src string, deep int) (rest, sources string) {
 		for last = m[1]; last < len(src) && inBase64[src[last]]; last++ {
 		}
 	}
-	code += solid(src[last:])
+	sums.code += code + solid(src[last:])
 	from := 0
 	for _, m := range places {
 		start, end := m[1], m[1]
 		for end < len(src) && inBase64[src[end]] {
 			end++
 		}
-		if text, ok := readMap(src[start:end], code, deep); ok {
+		was := *sums
+		text, ok := readMap(src[start:end], deep, sums)
+		if !ok {
+			*sums = was
+		} else {
 			out.WriteString(src[from:start])
 			from = end
 			all.WriteString(text)
@@ -71,8 +79,7 @@ func takeMapsIn(src string, deep int) (rest, sources string) {
 
 // readMap decodes a source map and returns the sources in it. ok is false if
 // it is not a map as build tools write it, or could hide something.
-// code is the length of the code around it.
-func readMap(b64 string, code, deep int) (sources string, ok bool) {
+func readMap(b64 string, deep int, sums *mapSums) (sources string, ok bool) {
 	b, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(b64, "="))
 	if err != nil {
 		return "", false
@@ -141,7 +148,7 @@ func readMap(b64 string, code, deep int) (sources string, ok bool) {
 	sources = all.String()
 	if deep < maxMapsInMaps {
 		inner := ""
-		sources, inner = takeMapsIn(sources, deep+1)
+		sources, inner = takeMapsIn(sources, deep+1, sums)
 		sources += inner
 	}
 	for _, p := range paths {
@@ -164,7 +171,9 @@ func readMap(b64 string, code, deep int) (sources string, ok bool) {
 			extra += len(n)
 		}
 	}
-	if extra > max(maxMapExtra, code/2) || len(mappings) > maxMapPerCode*code+maxMapExtra || !realMappings(mappings, lines, len(names), code) || mostlyEncoded(sources) {
+	sums.extra += extra
+	sums.mappings += len(mappings)
+	if sums.extra > max(maxMapExtra, sums.code/2) || sums.mappings > maxMapPerCode*sums.code+maxMapExtra || !realMappings(mappings, lines, len(names), sums) || mostlyEncoded(sources) {
 		return "", false
 	}
 	return sources, true
@@ -194,9 +203,9 @@ func lineLengths(s string) (out []int) {
 // realMappings reports that s maps places in code to places in the sources.
 // lines holds the length of each line of each source, or nil if the map comes
 // without the source. Another text in the same letters soon names a place that
-// is not there. code is how much code the map is for: a map has no more places
-// than that, and they are in the order of the code.
-func realMappings(s string, lines [][]int, names, code int) bool {
+// is not there. sums.code is how much code there is: the maps have no more
+// places than that, and they are in the order of the code.
+func realMappings(s string, lines [][]int, names int, sums *mapSums) bool {
 	var field [5]int // column, source, line, column there, name
 	alone, all, width := 0, 0, 0
 	for line := range strings.SplitSeq(s, ";") {
@@ -252,7 +261,9 @@ func realMappings(s string, lines [][]int, names, code int) bool {
 		}
 	}
 	width += field[0]
-	return alone*2 <= all+100 && all <= code+100 && width <= 2*code+maxMapExtra
+	sums.places += all
+	sums.width += width
+	return alone*2 <= all+100 && sums.places <= sums.code+100 && sums.width <= 2*sums.code+maxMapExtra
 }
 
 const maxMapPlace = 1 << 24

@@ -206,7 +206,7 @@ var (
 	// Ruby and PHP.
 	reEval = regexp.MustCompile(`(?:^|[^-.\w"'\x60]|\b(?:instance|class|module)_|(?i:\bkernel|binding)(?:\(\))?\s*\.\s*)eval\b|-eval\s*\(|\bInstructionSequence\b|\bcreate_function\b`)
 	// In Python the strings and comments are blanked for the first.
-	rePythonRuns = regexp.MustCompile(`(?:^|[^.\w])(?:eval|exec)\s*(?:$|[^\s=\w]|\n|==|\s(?:if|else|and|or|for|in|is|not|as)\b)|\bFunctionType\b|\.__code__\s*=[^=]|\bbuiltins\s*(?:\.\s*(?:eval|exec|__dict__)\b|\bas\b)|\b__builtins__\b`)
+	rePythonRuns = regexp.MustCompile(`(?:^|[^.\w])(?:eval|exec)\s*(?:$|[^\s=\w:]|\n|==|\s(?:if|else|and|or|for|in|is|not|as)\b)|\bFunctionType\b|\.__code__\s*=[^=]|\bbuiltins\s*(?:\.\s*(?:eval|exec|__dict__)\b|\bas\b)|\b__builtins__\b`)
 	rePythonText = regexp.MustCompile(`\bcompile\s*\([^\n]*["'](?:exec|eval|single)["']|\b__import__\s*\(\s*["']builtins["']|\[\s*["'](?:eval|exec)["']\s*\]\s*\(|\bgetattr\s*\([^\n]*,\s*["'](?:eval|exec)["']\s*\)|\bgetattr\s*\(\s*(?:__)?builtins\b`)
 	// In Perl, eval { ... } only catches errors.
 	rePerlRuns = regexp.MustCompile(`(?:^|[^-.\w$@%])eval\s*[^{\s]|\bdo\s*\\|[/}\])>|!#][msixpodualngcr]*ee[msixpodualngcr]*\s*[;})]`)
@@ -216,7 +216,9 @@ var (
 	// const {eval: e} = globalThis, or the same for an argument.
 	reEvalOut = regexp.MustCompile(`\{[^{}\n]*\beval\s*:\s*[\w$]+[^{}\n]*\}\s*(?:=[^=]|\)\s*(?:=>|\{))`)
 	// What is said about Function without using it to make one.
-	reFunctionIs = regexp.MustCompile(`\binstanceof\s+Function\b|[!=]==?\s*Function\b|@\w+\s+\{[^}\n]*\}|["']Function["']|\[object Function\]`)
+	reFunctionIs = regexp.MustCompile(`\binstanceof\s+Function\b|[!=]==?\s*Function\b|@\w+\s+\{[^}\n]*\}|["']Function["']|\[object Function\]` +
+		// A type in TypeScript, or in a list of types.
+		`|(?:[^?:]:|[^|]\|)\s*Function(?:\[\])*\s*(?:[,;)}=\n]|\|[^|]|$)|\bFunction\s*\|[^|]|\b(?:String|Number|Object|Boolean|Array|Symbol|Date)\s*,\s*Function\b|\bFunction\s*,\s*(?:String|Number|Object|Boolean|Array|Symbol|Date)\b|[*/]\s*Function\s*:`)
 	// A letter of a name as an escape, as JavaScript allows.
 	reLetterEsc = regexp.MustCompile(`\\u(?:00([4-7][0-9a-fA-F])|\{0*([4-7][0-9a-fA-F])\})`)
 	rePythonDef = regexp.MustCompile(`\b(?:def|class)\s+(?:eval|exec)\b`)
@@ -449,7 +451,7 @@ func wordFor(match string) string {
 	for _, w := range []string{
 		"child_process", "worker_threads", "create_subprocess", "subprocess", "compileFunction", "runInContext", "runInNewContext", "runInThisContext", "vm.Script", "_compile", "Function", "constructor", "data:text/javascript", "data:application/javascript",
 		"builtins", "pickle", "marshal", "runpy", "pty.spawn", "Bun", "bun", "Deno.Command", "shell_exec", "passthru", "proc_open", "pcntl_exec", "from os import", "os.system", "os.popen", "os.exec", "os.spawn", "os.posix_spawn",
-		"InstructionSequence", "FunctionType", "__code__", "globalThis", "window", "global", "self", "getattr", "compile", "eval", "exec", "system", "popen", "qx", "%x", "require", "include", "import", "load",
+		"InstructionSequence", "FunctionType", "__code__", "globalThis", "window", "global", "self", "getattr", "compile", "eval", "exec", "system", "popen", "qx", "%x", "require", "include", "import", "load", "vm",
 	} {
 		if strings.Contains(match, w) {
 			return w

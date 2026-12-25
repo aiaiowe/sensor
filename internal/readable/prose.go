@@ -25,7 +25,7 @@ var (
 // agent's own words. Code blocks, quotations and longer pieces of code in a
 // line are left out. Paragraphs are separated by an empty line.
 func Prose(reply string) string {
-	lines := strings.Split(strings.ReplaceAll(reply, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(reply), "\n")
 	for i, l := range lines {
 		if strings.HasPrefix(strings.TrimLeft(l, " \t"), ">") {
 			lines[i] = "" // in a code block it does not count either
