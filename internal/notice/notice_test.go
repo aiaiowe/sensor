@@ -86,3 +86,36 @@ func TestModelShowsTheWholeCall(t *testing.T) {
 		}
 	}
 }
+
+// A question about something on the known-bad list is red, and says in words
+// that it is a question. One about an unknown host stays amber.
+func TestKnownBadQuestionIsRed(t *testing.T) {
+	const red, amber = "\x1b[1;37;41m CHECK THIS \x1b[0m", "\x1b[1;30;43m CHECK THIS \x1b[0m"
+	in := &hook.Input{HookEventName: hook.EventPreToolUse, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"x"}`)}
+	hit := func(id, kind, text string) rules.Hit {
+		d := rules.Registry[id]
+		return rules.Hit{RuleID: id, Action: rules.ActionAsk, Severity: d.Severity, Reason: d.Reason, Found: []rules.Trigger{{Kind: kind, Text: text}}}
+	}
+	host := hit(rules.IntelDest, rules.KindHost, "bad.example")
+	pkg := hit(rules.IntelPackage, rules.KindPackage, "npm badpkg")
+	unknown := hit(rules.EgressUnknownHost, rules.KindHost, "new.example")
+	for _, c := range []struct {
+		hits []rules.Hit
+		tag  string
+		red  string // painted red in the headline
+	}{
+		{[]rules.Hit{host}, red, "bad.example"},
+		{[]rules.Hit{pkg}, red, "npm badpkg"},
+		{[]rules.Hit{unknown, host}, red, "bad.example"},
+		{[]rules.Hit{unknown}, amber, ""},
+	} {
+		res := rules.Result{Action: rules.ActionAsk, Hits: c.hits}
+		colour, plain := Person(in, res, "ask", Style{Colour: true}), Person(in, res, "ask", Style{})
+		if !strings.HasPrefix(colour, c.tag) || c.red != "" && !strings.Contains(colour, "\x1b[1;31m"+c.red+"\x1b[0m") || strings.Contains(colour, "\x1b[1;31mnew.example") {
+			t.Errorf("%s: %q", c.hits[0].RuleID, colour)
+		}
+		if !strings.Contains(plain, "wants you to decide") || strings.Contains(plain, "BLOCKED") || strings.Contains(plain, "known-bad list") != (c.red != "") {
+			t.Errorf("%s in plain text: %q", c.hits[0].RuleID, plain)
+		}
+	}
+}

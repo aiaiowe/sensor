@@ -9,6 +9,7 @@ package notice
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -72,6 +73,9 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 	}
 	// The thing to look at comes first, then what happened to it.
 	hits := shown(res)
+	if decision == "ask" && slices.ContainsFunc(hits, knownBad) {
+		tag, status = s.BadTag(" CHECK THIS "), "On the known-bad list. AIAIOWE wants you to decide on this "+what+"."
+	}
 	first := ""
 	if len(hits) > 0 {
 		first = headline(hits[0], s)
@@ -108,10 +112,16 @@ func headline(h rules.Hit, s Style) string {
 	if t == "" {
 		return ""
 	}
-	if h.Action == rules.ActionDeny {
+	if h.Action == rules.ActionDeny || knownBad(h) {
 		return kind + "  " + s.Bad(t)
 	}
 	return kind + "  " + s.Warn(t)
+}
+
+// knownBad hits match the threat-intelligence list. A question about one is
+// red like a block; one about something merely unknown stays amber.
+func knownBad(h rules.Hit) bool {
+	return h.RuleID == rules.IntelDest || h.RuleID == rules.IntelPackage
 }
 
 // NoRetry tells the agent not to look for a way round a block.
