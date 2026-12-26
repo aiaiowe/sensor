@@ -522,6 +522,8 @@ func (e *Engine) checkBrowser(st *engineState, in *hook.Input, name string, v an
 			if p, _ := normal(s, "", in.CWD); pathRules(p) != "" {
 				e.hit(st, r, pathRules(p))
 				r.found(pathRules(p), Trigger{KindFile, s})
+			} else if startFileAt(p) != nil {
+				e.startHit(st, r, s+unseen)
 			}
 		}
 	case strings.HasSuffix(name, "file_upload"):

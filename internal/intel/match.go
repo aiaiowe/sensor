@@ -32,6 +32,10 @@ type Set struct {
 	packages  map[string][]*Indicator // "eco:name" or hashed key; extensions too, under their marketplace
 	Unmatched int                     // indicators of types this version does not match
 	Active    int
+	system    map[string][]systemEntry // by package name
+	fixed     map[string][]string      // "ubuntu:26.10 anacron": repaired versions
+	oldImages map[string]bool          // "ubuntu:20.04"
+	newImages map[string][]string
 }
 
 type cidrIndicator struct {
@@ -42,7 +46,8 @@ type cidrIndicator struct {
 // NewSet indexes a validated feed. Revoked and expired indicators are left out.
 func NewSet(f *Feed, now time.Time) *Set {
 	s := &Set{Serial: f.Serial, Tier: f.Tier, salt: f.Salt, hosts: map[string]*Indicator{},
-		ips: map[string]*Indicator{}, packages: map[string][]*Indicator{}}
+		ips: map[string]*Indicator{}, packages: map[string][]*Indicator{},
+		system: map[string][]systemEntry{}, fixed: map[string][]string{}, oldImages: map[string]bool{}, newImages: map[string][]string{}}
 	for i := range f.Indicators {
 		in := &f.Indicators[i]
 		if in.Revoked || (!in.Expires.IsZero() && !now.Before(in.Expires)) {
@@ -67,6 +72,11 @@ func NewSet(f *Feed, now time.Time) *Set {
 		case in.Type == TypePackage || in.Type == TypeExtension:
 			k := in.Match.Ecosystem + ":" + in.Match.Name
 			s.packages[k] = append(s.packages[k], in)
+		case in.Type == TypeSystemPackage || in.Type == TypeSystemPackageFixed || in.Type == TypeBaseImageOld || in.Type == TypeBaseImageCurrent:
+			if !s.addSystem(in) {
+				s.Unmatched++
+				continue
+			}
 		default:
 			s.Unmatched++
 			continue

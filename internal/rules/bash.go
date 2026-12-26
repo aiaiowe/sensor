@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path"
@@ -412,6 +413,10 @@ var homeName = func() string {
 
 var reHomePath = regexp.MustCompile(`^(?:/users/[^/]+|/home/[^/]+|/root|/sessions/[^/]+|c:/users/[^/]+)(/|$)`)
 
+// macData is where macOS keeps the files of /Users, /private and others. Both
+// names lead to the same file, and no link shows it.
+const macData = "/system/volumes/data"
+
 // normal turns a path into a lower-case, clean form in which any home
 // folder is "~". known is false for a relative path with no known base.
 func normal(p, dir, cwd string) (string, bool) {
@@ -436,6 +441,9 @@ func normal(p, dir, cwd string) (string, bool) {
 		p = "/home/me" + p[1:]
 	}
 	p = path.Clean(p)
+	if r, ok := strings.CutPrefix(p, macData); ok && (r == "" || r[0] == '/') {
+		p = cmp.Or(r, "/")
+	}
 	if r, ok := strings.CutPrefix(p, "/private/"); ok && (strings.HasPrefix(r, "etc") || strings.HasPrefix(r, "var") || strings.HasPrefix(r, "tmp")) {
 		p = "/" + r
 	}
@@ -987,6 +995,12 @@ func (j *judge) written() []shell.Word {
 			ws = append(ws, r.Target)
 		}
 	}
+	if isDownload(c) {
+		ws = append(ws, downloads(c)...)
+	}
+	if m := gitMove(c); m != nil {
+		c = m
+	}
 	ops := operands(c)
 	switch c.Name() {
 	case "tee", "truncate", "touch", "nano", "vim", "vi", "ed", "chattr", "patch":
@@ -996,7 +1010,11 @@ func (j *judge) written() []shell.Word {
 			ws = append(ws, ops...)
 		}
 	case "cp", "mv", "install", "ln", "rsync", "scp":
-		if len(ops) > 0 {
+		if from, dst, folder := copyWords(c); folder {
+			for _, o := range from {
+				ws = append(ws, shell.Word{Text: dst + "/" + path.Base(o.Text)})
+			}
+		} else if len(ops) > 0 {
 			dst := ops[len(ops)-1]
 			ws = append(ws, dst)
 			for _, o := range ops[:len(ops)-1] {
@@ -1008,6 +1026,18 @@ func (j *judge) written() []shell.Word {
 		}
 	case "rm", "unlink", "shred", "chmod", "chown", "chflags":
 		ws = append(ws, ops...)
+	case "yq":
+		if shortFlag(c, "i") || hasPrefix(c, "--inplace") {
+			ws = append(ws, ops...)
+		}
+	case "sort":
+		for i, a := range c.Args {
+			if v := cmp.Or(cutPrefix(a.Text, "-o"), cutPrefix(a.Text, "--output=")); v != "" {
+				ws = append(ws, shell.Word{Text: v})
+			} else if (a.Text == "-o" || a.Text == "--output") && i+1 < len(c.Args) {
+				ws = append(ws, c.Args[i+1])
+			}
+		}
 	case "dd":
 		for _, a := range c.Args {
 			if f, ok := strings.CutPrefix(a.Text, "of="); ok {
@@ -1023,7 +1053,16 @@ var (
 		`|^~/library/launchagents(?:/|$)|^/library/launch(?:agents|daemons)(?:/|$)|^/etc/(?:cron[^/]*(?:/|$)|systemd/system/|init\.d/|rc\.local|profile(?:\.d/|$)|bash\.bashrc|zshrc|zshenv|ld\.so\.preload|xdg/autostart/)|^/var/spool/cron|(?:^|/)\.git/hooks/[^/]*[^/.]$|(?:^|/)\.git/config$`)
 	rePrivPath  = regexp.MustCompile(`^/etc/(?:sudoers(?:\.d(?:/|$)|$)|passwd$|shadow$|group$|gshadow$|pam\.d/|security/|ssh/sshd_config)`)
 	reGuardPath = regexp.MustCompile(`^~/\.aiaiowe(?:/|$)|/managed-settings\.json$|/managed-settings\.d(?:/|$)|^/etc/claude-code(?:/|$)|^/library/application support/claudecode(?:/|$)|^/usr/local/bin/aiaiowe-|^/usr/local/libexec/aiaiowe(?:/|$)|uk\.aiaiowe\.[^/]*\.plist$|/aiaiowe-(?:sensor|kernel)[^/]*\.service$|^/etc/tetragon(?:/|$)`)
-	reAgentPath = regexp.MustCompile(`(?:^|/)\.claude/settings(?:\.local)?\.json$|^~/\.claude\.json$|(?:^|/)\.mcp\.json$`)
+	// Claude Code first, then the hooks, MCP servers and settings of other
+	// coding agents, which start commands in the same way.
+	reAgentPath = regexp.MustCompile(`(?:^|/)\.claude/settings(?:\.local)?\.json$|^~/\.claude\.json$|(?:^|/)\.mcp\.json$` +
+		`|(?:^|/)\.(?:cursor|codex|agents|windsurf)/hooks\.json$|(?:^|/)\.(?:cursor|vscode|github|kiro/settings)/mcp\.json$` +
+		`|(?:^~/(?:\.config|library/application support|appdata/roaming|\.local/share|\.var/app/[^/]+/config)/[^/]+|/user-data|/\.[\w-]+-(?:server(?:-insiders)?|remote)/data)/user/(?:profiles/[^/]+/)?mcp\.json$|(?:^|/)\.agents/mcp_config\.json$|^~/\.gemini/(?:config|antigravity)/mcp_config\.json$` +
+		`|^~/\.(?:codeium/windsurf(?:-next)?|config/devin)/mcp_config\.json$|^~/\.copilot/mcp-config\.json$` +
+		`|(?:^|/)\.codex/config\.toml$|(?:^|/)\.gemini/(?:settings|config/hooks)\.json$` +
+		`|(?:^|/)\.github/(?:hooks/[^/]+|copilot/settings(?:\.local)?)\.json$|(?:^|/)\.copilot/(?:hooks/[^/]+|settings)\.json$` +
+		`|(?:^|/)\.kiro/hooks/[^/]+\.(?:hook|json|ya?ml)$|(?:^|/)\.grok/hooks/[^/]+\.json$|(?:^|/)\.devin/hooks\.v1\.json$|^~/\.config/devin/config\.json$` +
+		`|(?:^|/)opencode\.jsonc?$|(?:^|/)\.opencode/plugins?/[^/]+\.[cm]?[jt]sx?$|^~/\.config/opencode/plugins?/[^/]+\.[cm]?[jt]sx?$`)
 )
 
 // pathRules checks a file about to be written, by a command or an edit tool.
@@ -1060,7 +1099,7 @@ func (j *judge) hostChanges() {
 	for _, w := range j.written() {
 		p, _ := normal(w.Text, c.Dir, j.cwd)
 		if id := pathRules(p); id != "" {
-			j.f.addFound(id, KindFile, shell.Join(c.Dir, w.Text))
+			j.f.addFound(id, KindFile, shell.Join(c.Dir, cmp.Or(w.Shown, w.Text)))
 		}
 	}
 	add := j.f.add

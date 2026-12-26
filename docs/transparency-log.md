@@ -8,7 +8,11 @@ Tenants act as each other's witnesses.
 
 The log holds **hashes only**. An anchor is a sensor's evidence-chain head
 (a hash of a salted record) and its record count. Nobody, including us,
-can learn anything about your evidence from it. Only leaf hashes are
+can read your evidence from it. The count alone says how much there is: a
+yes to a new host or to a project's settings has a record of its own, so
+with the metrics events we could guess that you gave one, and for which
+kind of question, tool and session. Of a host we see only a keyed hash,
+never its name. Only leaf hashes are
 public; an anchor's content stays with the sensor that wrote it.
 
 ## What it proves

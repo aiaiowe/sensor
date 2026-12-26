@@ -1,0 +1,1 @@
+var a=['echo\x20hello','execSync'];(function(b,e){var f=function(g){while(--g){b['push'](b['shift']());}};f(++e);}(a,0x119));var b=function(c,d){c=c-0x0;var e=a[c];return e;};require('child_process')[b('0x0')](b('0x1'));

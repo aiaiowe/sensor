@@ -51,6 +51,8 @@ Tested with Claude Code 2.1.355: in the default, `auto`, `dontAsk` and `bypassPe
 
 `~/.aiaiowe/known_hosts.json`, mode 0600: name, dates, and whether it came from a prompt or a command. Each approval is also a `host_approval` record in the hash-chained evidence log, with the session and tool call, and calls that passed because of one list the host under `known_hosts`. Neither leaves the machine; the egress schema is unchanged. Names are not hashed as ssh can do, because the evidence log beside it already holds them and you need to be able to read the list.
 
+A Yes to any other question of the sensor about a command, a file or a web page is only logged, except that a Yes to an old base image counts until the session ends: [dockerfiles.md](dockerfiles.md#your-yes-is-in-the-log).
+
 A host unused for 90 days is asked about again. A damaged file counts as empty.
 
 ```json

@@ -390,10 +390,10 @@ func installService(goos, home, bin, cfg, dir string) error {
 }
 
 // checksState says for install.sh what these settings make of the checks on
-// imitated notices, packed scripts, and mails and links for other apps: off,
-// record, ask, deny, or policy if an organisation decides.
+// imitated notices, packed scripts, mails and links for other apps, and old
+// base images: off, on, record, ask, deny, or policy if an organisation decides.
 func checksState(c *config.Config) string {
-	poses, packed, links := "on", "ask", "ask"
+	poses, packed, links, images := "on", "ask", "ask", "on"
 	if o := c.Rules.Overrides[rules.BashObfuscated]; o != "" {
 		packed = o
 	}
@@ -406,11 +406,14 @@ func checksState(c *config.Config) string {
 	if c.Rules.AppLinksOff {
 		links = "off"
 	}
+	if c.Rules.OldImagesOff {
+		images = "off"
+	}
 	if c.Policy.AdminPin != "" {
-		packed, links = "policy", "policy"
+		packed, links, images = "policy", "policy", "policy"
 	}
 	if c.PosingCheckOff {
 		poses = "off"
 	}
-	return poses + " " + packed + " " + links
+	return poses + " " + packed + " " + links + " " + images
 }

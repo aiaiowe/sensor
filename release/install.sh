@@ -338,6 +338,12 @@ if reads "$current" || { names_helper "$current" && [ "$had_helper" -eq 1 ] && r
 if [ "$managed_change" = no ]; then after=$current; else after=${new:-}; fi
 if reads "$after" || { names_helper "$after" && [ "$want_helper" -eq 1 ] && reads "$("$next_bin" policy-helper 2>/dev/null)"; }; then then_reads=1
 elif [ "$managed_change" != no ] && [ -z "$after" ] && [ "$rollback" -eq 0 ]; then then_reads=1; fi # no settings to ask about yet
+# hears: whether Claude Code reports what became of a question about a file.
+hears=0 now_hears=0
+hears_files() { case "$1" in *'"Edit|MultiEdit|Write|NotebookEdit"'*) return 0 ;; *) return 1 ;; esac; }
+if hears_files "$current" || { names_helper "$current" && [ "$had_helper" -eq 1 ] && hears_files "$("$helper" 2>/dev/null)"; }; then now_hears=1; fi
+if hears_files "$after" || { names_helper "$after" && [ "$want_helper" -eq 1 ] && hears_files "$("$next_bin" policy-helper 2>/dev/null)"; }; then hears=1
+elif [ "$managed_change" != no ] && [ -z "$after" ] && [ "$rollback" -eq 0 ]; then hears=1; fi
 # Does each check start the sensor's program (hook-send), or does Claude Code
 # call the sensor itself, before and after?
 sends() { case "$1" in *hook-send*) echo program ;; */v0/hook/*) echo itself ;; esac; }
@@ -395,16 +401,24 @@ if checks_posts "$next_bin"; then
   if [ -n "$old_ver" ] && ! checks_posts "$bin"; then new_posts=1; fi
 fi
 # checks_state PROGRAM: what the settings make of its newer checks, on words
-# that look like our notices, packed scripts, and mails and links for other
-# apps. Nothing if that version has none of them.
+# that look like our notices, packed scripts, mails and links for other apps,
+# and base images. Nothing if that version has none of them; three words if it
+# lacks the last.
 checks_state() { "$1" setup -checks-state 2>/dev/null || :; }
 poses=0 old_poses=0 how_poses='' how_packed='' how_links=''
+images=0 old_images=0 how_images=''
 checks_are=$(checks_state "$next_bin")
 if [ -n "$checks_are" ]; then
-  poses=1 how_poses=${checks_are%% *} how_links=${checks_are##* }
-  how_packed=${checks_are#* } how_packed=${how_packed% *}
+  # shellcheck disable=SC2086 # split into its words
+  set -- $checks_are
+  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-}
+  if [ -n "$how_images" ]; then images=1; fi
 fi
-if [ -n "$old_ver" ] && [ -n "$(checks_state "$bin")" ]; then old_poses=1; fi
+if [ -n "$old_ver" ]; then case "$(checks_state "$bin")" in
+  '') ;;
+  *' '*' '*' '*) old_poses=1 old_images=1 ;;
+  *) old_poses=1 ;;
+esac; fi
 switch() { cat <<EOF
 add "$1": true at the top level of
      ~/.aiaiowe/sensor.json (not inside "rules"), then run this. Commands are
@@ -420,7 +434,117 @@ docs=https://github.com/aiaiowe/sensor/blob/main/docs
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
-  if [ "$poses" -eq 0 ]; then return 0; fi
+  if [ "$poses" -eq 1 ]; then older_checks "$1" "$2"; fi
+  if [ "$images" -eq 1 ]; then image_checks "$1" "$2"; fi
+}
+# image_news FIRST NEXT: the same in short, for a person who upgrades.
+image_news() {
+  if [ "$feed_off" -eq 1 ]; then
+    echo "$1NEW: checks of Dockerfiles and of Linux packages. They need the list of"
+    echo "$2known-bad hosts and packages, which is off. A list that was downloaded"
+    echo "$2earlier is still used"
+  else
+    if [ "$how_images" = off ]; then echo "$1NEW: the sensor compares Dockerfiles that the agent writes with the list"
+      echo "$2of known-bad packages. The check of old base images is off, as you set it"
+    else echo "$1NEW: the sensor reads the Dockerfiles that the agent writes. A base image"
+      echo "$2without security fixes goes back to the agent once, then you decide"
+    fi
+    echo "$1NEW: it checks the packages in a Dockerfile, and Linux packages that a"
+    echo "$2command installs, for known backdoors, and the addresses in a Dockerfile."
+    echo "$2You are asked about a bad one, or it is refused if the list says so"
+  fi
+  echo "$1NEW: it $(does "$how_packed") JavaScript that an obfuscator has"
+  echo "$2scrambled, before a command runs it"
+  echo "$1NEW: it asks before the agent writes a file that starts a command when a"
+  echo "$2project is opened, or the hooks or settings of another coding agent. It"
+  echo "$2also asks if it cannot see what goes into such a file, as with a download"
+  echo "$2or a link. If your settings change this rule, that counts"
+  echo "$1NEW: a file that curl, wget or a similar tool saves counts as written by"
+  echo "$2the agent, for every rule about files. If a path leads through a link,"
+  echo "$2the file behind the link counts"
+  echo "$1Where nobody can answer, as with claude -p, each of these questions is a"
+  echo "$2refusal. Only an old base image passes then"
+  if [ "$hears" -eq 1 ]; then
+    echo "$1NEW: the log on this machine shows which questions you said yes to. For"
+    echo "$2that, Claude Code tells the sensor about every change that the agent makes"
+    echo "$2to a file, with the text of the whole file before the change"
+  else
+    echo "$1NEW: the log on this machine shows which questions about a command you"
+    echo "$2said yes to, if Claude Code reports them"
+  fi
+  if [ "$yes" -eq 0 ]; then echo "$1For the details of these, and how to change them, choose w below"
+  else
+    echo "$1The details, and how to change them: $docs/dockerfiles.md"
+    echo "$2for Dockerfiles, packages and the log, $docs/detection.md for the rest"
+  fi
+}
+# image_checks FIRST NEXT: what a release adds, with the reasons.
+image_checks() {
+  if [ "$feed_off" -eq 1 ]; then
+    echo "$1$(mark "$old_images")the sensor can check Dockerfiles that the agent writes, and Linux"
+    echo "$2packages that a command installs. For that it needs the list of"
+    echo "$2known-bad hosts and packages, which is off. Only a list that was"
+    echo "$2downloaded earlier is still used. See $docs/dockerfiles.md"
+  else feed_checks "$1" "$2"; fi
+  echo "$1$(mark "$old_images")the sensor $(does "$how_packed") JavaScript that an obfuscator has"
+  echo "$2scrambled, before a command runs it. Nobody can tell by reading it what"
+  echo "$2it does."
+  about_rule "$how_packed" "$2" 'Scrambled code'
+  echo "$1$(mark "$old_images")the sensor asks you before the agent writes a file that starts a command"
+  echo "$2when a project is opened in an editor, or that sets the hooks, MCP servers"
+  echo "$2or settings of another coding agent, such as Cursor or Codex. It also asks"
+  echo "$2if it cannot see what goes into such a file, as with a download or a link."
+  echo "$2It counts a file that curl, wget or a similar tool downloads as written,"
+  echo "$2and the file behind a link as the one that is written, for every rule"
+  echo "$2about files."
+  echo "$2If your settings change these rules, they count here too. To change it,"
+  echo "$2see \"Files that start something when a project is opened\" in"
+  echo "$2$docs/detection.md"
+  answer_log "$1" "$2" "$old_images"
+}
+# feed_checks FIRST NEXT: those of them that compare with the list.
+feed_checks() {
+  echo "$1$(mark "$old_images")the sensor reads a Dockerfile that the agent writes. If a base image"
+  echo "$2gets no more security fixes, the file goes back to the agent once. If it"
+  echo "$2still wants that image, you see its reason and decide. Where nobody can"
+  echo "$2answer, it passes then."
+  case "$how_images" in
+    off) echo "$2That is off, as your settings say." ;;
+    policy) echo "$2Your organisation's policy keeps that on." ;;
+    *) echo "$2To turn it off, see $docs/dockerfiles.md" ;;
+  esac
+  echo "$1$(mark "$old_images")the sensor compares packages and addresses in such a file, and Linux"
+  echo "$2packages that a command installs, with the list of known-bad ones. It"
+  echo "$2asks you about a bad one, or refuses it if the list says so. For Linux"
+  echo "$2packages it only asks. Where nobody can answer, such a file or command"
+  echo "$2is refused. It also finds a package behind another command, such as"
+  echo "$2timeout, and asks if a file is too long to read in full. If only the"
+  echo "$2package list is out of date, the command goes back to the agent, to fetch"
+  echo "$2the list first. If it tries again without that, you are asked, and where"
+  echo "$2nobody can answer it is refused. To change this:"
+  echo "$2$docs/dockerfiles.md"
+}
+# answer_log FIRST NEXT OLD: what the log says about your answers. OLD is 1 if
+# that is not new.
+answer_log() {
+  if [ "$hears" -eq 1 ]; then
+    echo "$1$(mark "$3")the log on this machine shows which of the sensor's questions about a"
+    echo "$2command, a file or a web page you said yes to. For that, Claude Code also"
+    echo "$2tells the sensor when it asks you about a file, and reports every change"
+    echo "$2that the agent makes to a file, with the text of the whole file before"
+    echo "$2the change. From this report the sensor keeps only your yes. The log"
+    echo "$2already holds what the agent writes, as it holds every tool call."
+  else
+    echo "$1$(mark "$3")the log on this machine shows which of the sensor's questions about a"
+    echo "$2command you said yes to, if Claude Code reports them. Your Claude Code"
+    echo "$2settings do not report a yes about a file, so it is not logged, and you"
+    echo "$2can be asked about the same base image again. To change that, merge"
+    echo "$2~/.aiaiowe/managed-settings.json into them."
+  fi
+  echo "$2The log is ~/.aiaiowe/evidence.jsonl. It stays on this machine and lets"
+  echo "$2you see later what you allowed. This part has no switch of its own."
+}
+older_checks() {
   if [ "$how_poses" = off ]; then
     echo "$1$(mark "$old_poses")the sensor can refuse words by the agent that look like a notice from"
     echo "$2AIAIOWE. That is off for questions, plans and commands, as your settings say"
@@ -472,6 +596,16 @@ gone_checks() {
     echo "$1$ver cannot refuse words that look like a notice from AIAIOWE,"
     echo "$2or ask about scripts that are mostly encoded text, or before a command"
     echo "$2sends a mail or opens a link for another app"
+  fi
+  if [ "$images" -eq 0 ] && [ "$old_images" -eq 1 ]; then
+    echo "$1$ver does not read Dockerfiles or compare Linux packages with the"
+    echo "$2list, and its log does not show which questions you said yes to,"
+    echo "$2except for new hosts and project settings"
+    echo "$1$ver does not ask about scrambled JavaScript, or about files that"
+    echo "$2start a command when a project is opened, and settings of other coding"
+    echo "$2agents. It does not count a file that curl or wget downloads as written,"
+    echo "$2judge the file behind a link, or find a package behind another command,"
+    echo "$2such as timeout"
   fi
 }
 # about_vars FIRST NEXT: variables that could stop or bend that program.
@@ -615,7 +749,7 @@ EOF
      $(shown "$managed_path")
        $managed_plan
    Why: this file sends each tool call and prompt to the sensor, and usage
-   figures too.
+   figures too.$(if [ "$managed_change" != no ]; then printf '\n   Restart open Claude Code sessions afterwards: they read it when they start.'; fi)
 EOF
   if [ "$then_reads" -eq 1 ]; then cat <<EOF
    Replies: Claude Code also sends each finished reply. The sensor looks for
@@ -773,6 +907,7 @@ EOF
   else cat <<EOF
   5  connect Claude Code to it, in ~/.claude/settings.json and
      $(shown "$managed_path")
+     Restart open Claude Code sessions afterwards
 EOF
   fi
   if [ -n "$code" ]; then cat <<EOF
@@ -846,7 +981,11 @@ EOF
 about_checks() {
   if [ -z "$old_ver" ]; then return 0; fi
   # Else what_you_notice says it.
-  if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ] && [ "$managed_new" = no ]; then checks '  -  ' '     '; fi
+  if [ "$managed_new" = no ]; then
+    if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi
+    if [ "$images" -eq 1 ] && [ "$old_images" -eq 0 ]; then image_news '  -  ' '     '
+    elif [ "$images" -eq 1 ] && [ "$hears" -eq 1 ] && [ "$now_hears" -eq 0 ]; then answer_log '  -  ' '     ' 0; fi
+  fi
   gone_checks '  -  ' '     '
 }
 
@@ -863,9 +1002,11 @@ EOF
     no:edited) echo "  -  Claude Code's settings: left alone, because you edited them" ;;
     no:foreign) echo "  -  Claude Code's settings: left alone, because AIAIOWE did not write them" ;;
     no:*) if [ "$no_managed" -eq 1 ]; then echo "  -  Claude Code's settings: left alone (-no-managed)"; else echo "  -  Claude Code's settings: no change"; fi ;;
-    maybe:*) echo "  -  Claude Code's settings: updated if this version needs it; the old file is kept" ;;
+    maybe:*) echo "  -  Claude Code's settings: updated if this version needs it; the old file is kept."
+       echo "     If they change, restart open Claude Code sessions afterwards" ;;
     *) echo "  -  Claude Code's settings: updated, and the old file is kept:"
-       echo "     $(shown "$managed_path")" ;;
+       echo "     $(shown "$managed_path")"
+       echo "     Restart open Claude Code sessions afterwards" ;;
   esac; fi
   if [ "$new_pins" -eq 1 ]; then cat <<EOF
   -  NEW: a project's own settings can no longer choose the shell for every
@@ -902,6 +1043,7 @@ short_repair() {
     echo "$ver is installed already, and nothing looks wrong. This will put every file back."
   fi
   echo "The sensor restarts: $restart_costs."
+  if [ "$managed_change" != no ]; then echo "Restart open Claude Code sessions afterwards."; fi
   about_sends '  -  ' '     '
   about_replies
   about_checks
@@ -1235,6 +1377,19 @@ swapped=0
 about='words that look like a notice from AIAIOWE, scripts that are mostly encoded text, and commands that send a mail or open a link for another app'
 if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then note "new checks: $about. Why, and how to turn them off: $docs/detection.md"
 elif [ "$poses" -eq 0 ] && [ "$old_poses" -eq 1 ]; then note "$ver does not check for $about"; fi
+about='base images without security fixes in Dockerfiles that the agent writes, and known-bad packages in them and among Linux packages'
+more='JavaScript that an obfuscator has scrambled, files that start a command when a project is opened, and hooks and settings of other coding agents'
+if [ "$images" -eq 1 ] && [ "$old_images" -eq 0 ]; then
+  note "new checks: $about$([ "$feed_off" -eq 0 ] || echo ' (only with a list of known-bad hosts and packages, which is off)'). Why, and how to turn the first off: $docs/dockerfiles.md"
+  note "new checks: $more. Why, and how to change them: $docs/detection.md"
+  note "the log on this machine now shows which of the sensor's questions about a command you said yes to"
+elif [ "$images" -eq 0 ] && [ "$old_images" -eq 1 ]; then 
+  note "$ver does not check for $about, and logs a yes only for new hosts and project settings"
+  note "$ver does not check for $more"
+fi
+if [ "$images" -eq 1 ] && [ "$hears" -eq 1 ] && [ "$now_hears" -eq 0 ]; then
+  note "Claude Code now also reports to the sensor when it asks you about a file, and every change that the agent makes to a file, with the text of the whole file before the change, so that your yes is in the log on this machine"
+fi
 note_vars() {
   note "Claude Code gets GOMAXPROCS, GOMEMLIMIT and GODEBUG from its managed settings, so a project cannot set them; yours are under pinned_env in $(shown "$cfg")"
   if [ "$goos" = darwin ]; then note "Claude Code gets the macOS variables that load a library into a program (DYLD_...) as empty"; fi

@@ -100,7 +100,8 @@ type Match struct {
 	SHA256    string   `json:"sha256,omitempty"`   // hashed form, or a content hash
 }
 
-// Indicator types. This sensor version matches dest, package and extension.
+// Indicator types. This sensor version matches dest, package and extension,
+// and the types in system.go.
 const (
 	TypeDest        = "dest"
 	TypePackage     = "package"
@@ -113,7 +114,8 @@ const (
 )
 
 var knownTypes = map[string]bool{TypeDest: true, TypePackage: true, TypeExtension: true, TypeMCPServer: true,
-	TypeAgentConfig: true, TypeInjection: true, TypeSequence: true, TypeUsage: true}
+	TypeAgentConfig: true, TypeInjection: true, TypeSequence: true, TypeUsage: true,
+	TypeSystemPackage: true, TypeSystemPackageFixed: true, TypeBaseImageOld: true, TypeBaseImageCurrent: true}
 
 // Ecosystems whose install commands the sensor recognises.
 var Ecosystems = map[string]bool{"npm": true, "pypi": true, "go": true, "cargo": true, "rubygems": true}
@@ -193,6 +195,13 @@ func (in *Indicator) validate(haveSalt bool) error {
 		return nil // a newer type: kept, counted, not matched
 	}
 	m := in.Match
+	switch in.Type {
+	case TypeSystemPackage, TypeSystemPackageFixed, TypeBaseImageOld, TypeBaseImageCurrent:
+		if why := validSystem(in); why != "" {
+			return errors.New(in.Type + " " + why)
+		}
+		return nil
+	}
 	switch in.MatchForm {
 	case "hashed":
 		if !haveSalt {

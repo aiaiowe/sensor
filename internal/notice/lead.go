@@ -6,9 +6,11 @@ package notice
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiaiowe/sensor/internal/rules"
 )
@@ -22,6 +24,7 @@ const maxShown = 8
 // lead is the first line for a hit: what set the rule off, by kind.
 func lead(h rules.Hit) (kind, text string) {
 	var out []string
+	sep, room := ", ", maxLetter
 	for i, t := range h.Found {
 		if i == 0 {
 			kind = t.Kind
@@ -33,9 +36,63 @@ func lead(h rules.Hit) (kind, text string) {
 			out = append(out, fmt.Sprintf("and %d more", len(h.Found)-i))
 			break
 		}
+		if n := utf8.RuneCountInString(t.Text); h.RuleID == rules.EgressUpload && reLink.MatchString(t.Text) && n > maxLine && room > 0 {
+			out = append(out, letter(t.Text, room))
+			sep, room = "\n", room-n
+			continue
+		}
 		out = append(out, Exact(t.Kind, t.Text))
 	}
-	return kind, strings.Join(out, ", ")
+	return kind, strings.Join(out, sep)
+}
+
+const (
+	maxLine   = 120  // runes of agent-written text that are shown on one line
+	maxLetter = 2400 // runes of the links in one question
+	maxWhole  = 8000 // bytes: the rules may have cut a longer text
+)
+
+// reLink is a link for another app, decoded. It can hold a whole letter.
+var reLink = regexp.MustCompile(`^[A-Za-z][\w.+-]*:\S`)
+
+// letter shows a long link in full, since the person is asked to read it. If
+// it is too long for that, a line of ours says how much is missing.
+func letter(s string, room int) string {
+	r := []rune(s)
+	if len(r) <= room {
+		return "\n" + strings.Join(Quote(atSpaces(s)), "\n")
+	}
+	head, tail := r[:room*2/3], r[len(r)-room/3:]
+	left := fmt.Sprintf("%d characters are", len(r)-len(head)-len(tail))
+	if len(s) >= maxWhole {
+		head, tail, left = r[:room], nil, "The rest is"
+	}
+	out := append(Quote(atSpaces(string(head))), "NOT SHOWN: "+left+" missing here. Say no, or read the whole link first.")
+	if tail != nil {
+		out = append(out, Quote(atSpaces(string(tail)))...)
+	}
+	return "\n" + strings.Join(out, "\n")
+}
+
+// atSpaces breaks lines between words where Quote would break inside one.
+func atSpaces(s string) string {
+	var b strings.Builder
+	width := 0
+	for i, w := range strings.Split(s, " ") {
+		n := utf8.RuneCountInString(w)
+		switch {
+		case i == 0:
+		case width+1+n > quoteWidth:
+			b.WriteByte('\n')
+			width = 0
+		default:
+			b.WriteByte(' ')
+			width++
+		}
+		b.WriteString(w)
+		width += n
+	}
+	return b.String()
 }
 
 // Exact shows agent-written text on one line without letting it mislead.
@@ -61,7 +118,7 @@ func Exact(kind, s string) string {
 		t, o := spell(w, func(r rune) bool { return unicode.IsPrint(r) && !(mixed && lookAlike(r)) })
 		words[i], odd = t, odd || o
 	}
-	t := middle(strings.Join(words, " "), 120, 50)
+	t := middle(strings.Join(words, " "), maxLine, 50)
 	if odd {
 		t += " (look-alike or hidden characters)"
 	}

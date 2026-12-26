@@ -27,9 +27,13 @@ const (
 	maxAsks = 1024
 )
 
-// approval is the evidence of one remembered Yes.
+// approval is the evidence of a person's Yes.
 type approval struct {
-	Hosts []string `json:"hosts,omitempty"`
+	At time.Time `json:"at,omitzero"`
+	// Rules and Challenges are what the question was about.
+	Rules      []string          `json:"rules,omitempty"`
+	Challenges []rules.Challenge `json:"challenges,omitempty"`
+	Hosts      []string          `json:"hosts,omitempty"`
 	// Projects are the settings accepted (kind "project_approval").
 	Projects   []rules.ProjectSettings `json:"projects,omitempty"`
 	SessionID  string                  `json:"session_id"`
@@ -39,14 +43,16 @@ type approval struct {
 	Entrypoint string                  `json:"entrypoint"`
 }
 
-// ask is one open question whose Yes is worth keeping: about hosts, or about
-// a project's settings.
+// ask is one open question. A Yes about hosts or a project's settings is
+// remembered; any other is only logged.
 type ask struct {
 	id      string // tool_use_id
 	session string
 	call    [32]byte
 	hosts   []string
 	proj    []rules.ProjectSettings
+	rules   []string
+	chal    []rules.Challenge
 	at      time.Time
 	shown   bool // Claude Code put a permission dialog up for it
 }
@@ -70,7 +76,24 @@ func callID(in *hook.Input) [32]byte {
 	return sha256.Sum256(b.Bytes())
 }
 
-func (a *asks) add(in *hook.Input, hosts []string, proj []rules.ProjectSettings, now time.Time) {
+// askFor is the question that a result puts to the person.
+func askFor(res *rules.Result, chal []rules.Challenge) ask {
+	q := ask{chal: chal}
+	switch {
+	case res.Remember:
+		q.hosts = slices.Clone(res.NewHosts)
+	case res.RememberProjects:
+		q.proj = res.Projects
+	}
+	for _, h := range res.Hits {
+		if h.Action == rules.ActionAsk && !slices.Contains(q.rules, h.RuleID) {
+			q.rules = append(q.rules, h.RuleID)
+		}
+	}
+	return q
+}
+
+func (a *asks) add(in *hook.Input, q ask, now time.Time) {
 	if in.ToolUseID == "" || in.SessionID == "" {
 		return
 	}
@@ -82,7 +105,8 @@ func (a *asks) add(in *hook.Input, hosts []string, proj []rules.ProjectSettings,
 	if len(a.open) >= maxAsks {
 		a.open = a.open[1:]
 	}
-	a.open = append(a.open, &ask{id: in.ToolUseID, session: in.SessionID, call: callID(in), hosts: slices.Clone(hosts), proj: proj, at: now})
+	q.id, q.session, q.call, q.at = in.ToolUseID, in.SessionID, callID(in), now
+	a.open = append(a.open, &q)
 }
 
 // seen records that a dialog appeared for this call.
@@ -118,10 +142,11 @@ func (a *asks) ran(in *hook.Input, now time.Time) *ask {
 }
 
 // personAt reports whether Claude Code was started somewhere a person
-// answers its dialogs. An SDK program answers them with its own code.
+// answers its dialogs. An SDK program answers them with its own code, and in
+// a GitHub Action nobody does.
 func personAt(term string) (string, bool) {
 	e, _, _ := strings.Cut(term, ";")
-	return e, e != "" && !strings.HasPrefix(e, "$") && !strings.HasPrefix(e, "sdk")
+	return e, e != "" && !strings.HasPrefix(e, "$") && !strings.HasPrefix(e, "sdk") && e != "claude-code-github-action" && e != "mcp"
 }
 
 // entrypoint is the first part of a notice.Header value, or "" if unset.
@@ -133,7 +158,7 @@ func entrypoint(term string) string {
 	return notice.Printable(e, 40)
 }
 
-// handleAnswer follows a first-contact question to its answer. It never
+// handleAnswer follows a question to its answer. It never
 // decides anything: it answers with an empty object or a notice.
 func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -163,8 +188,8 @@ func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 	}
 }
 
-// approve keeps the hosts or project settings that a person has just said Yes
-// to. The evidence record comes first: an approval that cannot be logged is
+// approve logs a person's Yes, and keeps the hosts or project settings that it
+// was about. The evidence record comes first: an approval that cannot be logged is
 // not kept.
 func (s *Server) approve(in *hook.Input, term string) (hosts, dirs []string) {
 	now := s.Now()
@@ -173,13 +198,18 @@ func (s *Server) approve(in *hook.Input, term string) (hosts, dirs []string) {
 	if q == nil || !person || len(q.hosts) > 0 && s.Known == nil || len(q.proj) > 0 && s.Engine.Projects == nil {
 		return nil, nil
 	}
+	yes := approval{At: now.UTC().Truncate(time.Second), Rules: q.rules, Challenges: q.chal, Hosts: q.hosts, Projects: q.proj, SessionID: in.SessionID,
+		ToolUseID: in.ToolUseID, AgentID: in.AgentID, Mode: in.PermissionMode, Entrypoint: notice.Printable(entry, 40)}
+	s.settled.add(in, q.chal)
+	if len(q.hosts)+len(q.proj) == 0 {
+		s.answers.add(yes)
+		return nil, nil
+	}
 	kind := "host_approval"
 	if len(q.proj) > 0 {
 		kind = "project_approval"
 	}
-	if _, err := s.Evidence.Append(evidenceBody{Kind: kind, Decision: "none", Actor: s.actor, Approval: &approval{
-		Hosts: q.hosts, Projects: q.proj, SessionID: in.SessionID, ToolUseID: in.ToolUseID, AgentID: in.AgentID, Mode: in.PermissionMode, Entrypoint: notice.Printable(entry, 40),
-	}}, now); err != nil {
+	if _, err := s.Evidence.Append(evidenceBody{Kind: kind, Decision: "none", Actor: s.actor, Approval: &yes}, now); err != nil {
 		s.evidenceErrs.Add(1)
 		s.Log.Error("evidence append failed; approval not remembered", "err", err)
 		return nil, nil

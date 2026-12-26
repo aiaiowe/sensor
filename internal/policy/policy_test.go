@@ -134,8 +134,8 @@ func TestHooksDoNotPassTheSandboxProxy(t *testing.T) {
 			}
 		}
 	}
-	if n != 12 {
-		t.Errorf("%d hooks, want 12", n)
+	if n != 15 {
+		t.Errorf("%d hooks, want 15", n)
 	}
 	// Nor may a project load its own library into the program that they run.
 	for _, k := range loaderVars {
@@ -171,6 +171,9 @@ func TestBrowserAnswersAreHeard(t *testing.T) {
 	for _, event := range []string{"PermissionRequest", "PostToolUse", "PostToolUseFailure"} {
 		if !slices.ContainsFunc(doc.Hooks[event], func(g matcherGroup) bool { return g.Matcher == hook.MatchBrowser }) {
 			t.Errorf("%s does not cover the browsers", event)
+		}
+		if !slices.ContainsFunc(doc.Hooks[event], func(g matcherGroup) bool { return g.Matcher == MatchEdit && g.Hooks[0].OnFailure == "continue" }) {
+			t.Errorf("%s does not cover the tools that write files, or can stop them", event)
 		}
 	}
 }

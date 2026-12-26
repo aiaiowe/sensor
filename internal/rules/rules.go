@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/intel"
@@ -31,6 +32,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/knownprojects"
 	"github.com/aiaiowe/sensor/internal/mcpcfg"
 	"github.com/aiaiowe/sensor/internal/orgpolicy"
+	"github.com/aiaiowe/sensor/internal/shell"
 )
 
 // Action is what a rule asks the sensor to do.
@@ -145,7 +147,7 @@ var Registry = map[string]Def{
 	HostPrivilege:      {ActionAsk, 80, "This changes who has admin rights, or gives a container control of this machine."},
 	HostDefenceOff:     {ActionAsk, 80, "This turns off a security control or erases a record of what happened."},
 	GuardTamper:        {ActionDeny, 95, "This would stop or change the AIAIOWE sensor or its settings. An agent may not switch off its own guard."},
-	GuardAgentSettings: {ActionAsk, 80, "This changes the agent's own permissions, hooks or MCP servers."},
+	GuardAgentSettings: {ActionAsk, 80, "This changes the permissions, hooks or MCP servers of a coding agent."},
 	EgressUnknownHost:  {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
 	SecretPathAccess:   {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
 	SecretInToolInput:  {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
@@ -200,6 +202,9 @@ type Config struct {
 	// AppLinksOff stops the questions about links for other apps and about
 	// mails and messages. An organisation policy turns them on again.
 	AppLinksOff bool `json:"app_links_off,omitempty"`
+	// OldImagesOff stops the questions about base images that get no more
+	// fixes. An organisation policy turns them on again.
+	OldImagesOff bool `json:"old_images_off,omitempty"`
 	// ProjectSettingsOff stops the sensor reading a project's own Claude Code
 	// settings. An organisation policy turns it on again.
 	ProjectSettingsOff bool `json:"project_settings_off,omitempty"`
@@ -251,6 +256,9 @@ type Result struct {
 	// Hold: the project would send this prompt to a server that nobody has
 	// approved.
 	Hold bool
+	// Challenges are what the agent has to explain or put right first. They
+	// are no rule hits: local only, and never in egress.
+	Challenges []Challenge
 	// Remember: a Yes to this ask answers exactly one question, whether
 	// NewHosts may be contacted, so it can be kept.
 	Remember bool
@@ -533,6 +541,14 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
 		e.checkHosts(st, r, facts.hosts)
+		for _, f := range e.startsLater(st, facts.cmds, in.CWD, time.Now().Add(scriptTime)) {
+			if f.start {
+				e.startHit(st, r, f.found.Text)
+				continue
+			}
+			e.hit(st, r, f.id)
+			r.found(f.id, f.found)
+		}
 		e.checkScripts(st, r, facts.cmds, in.CWD)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
@@ -548,11 +564,25 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			}
 		}
 		if writeTools[in.ToolName] {
-			p, _ := normal(cmp.Or(str("file_path"), str("notebook_path")), "", in.CWD)
-			if id := pathRules(p); id != "" {
+			name := cmp.Or(str("file_path"), str("notebook_path"))
+			p, _ := normal(name, "", in.CWD)
+			id := pathRules(p)
+			if id != "" {
 				e.hit(st, r, id)
-				r.found(id, Trigger{KindFile, cmp.Or(str("file_path"), str("notebook_path"))})
+				r.found(id, Trigger{KindFile, name})
 			}
+			if id == "" && startFileAt(p) == nil {
+				if real := e.realPath(st, scriptPath(name, "", in.CWD), nil, time.Now().Add(scriptTime)); real != "" {
+					p, _ = normal(real, "", in.CWD)
+					if id = pathRules(p); id != "" {
+						e.hit(st, r, id)
+						r.found(id, Trigger{KindFile, name + leadsTo(real)})
+					}
+					e.checkStartFile(st, r, ti, real, name+leadsTo(real), in.CWD)
+				}
+			}
+			e.checkStartFile(st, r, ti, name, name, in.CWD)
+			e.checkDockerfile(st, r, ti, name, in.CWD)
 		}
 	}
 	if redirectAttempt(in, str) {
@@ -624,12 +654,27 @@ func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func
 	}
 	if shellTool(in.ToolName) {
 		cmd := str("command")
-		for _, p := range append(intel.PackagesInCommand(cmd), intel.ExtensionsInCommand(cmd)...) {
+		// As text, and as the commands in it: behind "timeout 60" for example.
+		cmds, _ := shell.Parse(cmd)
+		packages := append(intel.PackagesInCommand(cmd), intel.ExtensionsInCommand(cmd)...)
+		for i := range cmds {
+			for _, p := range append(intel.PackagesInCommand(cmds[i].Text()), intel.ExtensionsInCommand(cmds[i].Text())...) {
+				if !slices.Contains(packages, p) {
+					packages = append(packages, p)
+				}
+			}
+		}
+		for _, p := range packages {
 			if m := set.MatchPackage(p); len(m) > 0 {
 				e.intelHit(st, r, IntelPackage, m)
 				r.found(IntelPackage, packageFound(p))
 			}
 		}
+		on := intel.Host
+		if in.Cowork() {
+			on = intel.Distro{} // a machine of its own
+		}
+		e.checkSystem(st, r, set, systemPackages(cmds, on, false))
 	}
 }
 

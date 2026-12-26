@@ -329,6 +329,7 @@ unset BASH_ENV GODEBUG
 printed "NEW: the sensor also reads the agent's finished replies"
 printed "NEW: if the agent's words look like a notice from AIAIOWE" "NEW: the sensor asks you about a command that runs a script which is"
 recorded "new checks: words that look like a notice from AIAIOWE"
+printed "NEW: the sensor reads the Dockerfiles that the agent writes" "scrambled, before a command runs it" "NEW: it asks before the agent writes a file that starts a command" "NEW: the log on this machine shows which questions you said yes to"
 printed "NEW: Claude Code starts the sensor's program for each check"
 grep -qF hook-send "$managed" || fail "the checks do not go through the sensor's program"
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
@@ -396,4 +397,28 @@ if grep -qF "NEW: Claude Code starts" "$w/out"; then fail "a downgrade called ne
 answers 0.8.1; if grep -qF hook-send "$managed"; then fail "0.8.1 under settings it cannot serve"; fi
 sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
 ok "0.8.1 never runs under settings that need hook-send"
+
+# From the last release that did not read Dockerfiles, and back again.
+sh "$top/release/install.sh" -version v0.13.0 >"$w/out" 2>&1 || fail "install v0.13.0"
+answers 0.13.0; cp "$managed" "$w/managed.0130"
+files='"Edit|MultiEdit|Write|NotebookEdit"'
+if grep -qF "$files" "$managed"; then fail "0.13.0 hears about files already"; fi
+inst -from "$w/9.0.1" || fail "upgrade from 0.13.0"
+printed "NEW: the sensor reads a Dockerfile that the agent writes" "NEW: the log on this machine shows which of the sensor's questions" "tells the sensor when it asks you about a file" "JavaScript that an obfuscator has" "NEW: the sensor asks you before the agent writes a file that starts a command" "Restart any open Claude Code sessions."
+cp "$managed" "$w/managed.new"; sudo cp "$w/managed.0130" "$managed"
+inst -from "$w/9.0.1" -replace-managed || fail "old settings under the new program"
+printed "the log on this machine shows which"
+cmp -s "$managed" "$w/managed.new" || fail "settings not brought up to date"
+inst -from "$w/9.0.1" || fail "again"
+if grep -qF "NEW: if the agent's words look like a notice" "$w/out"; then fail "called an old check new"; fi
+recorded "new checks: base images without security fixes"
+recorded "Claude Code now also reports to the sensor when it asks you about a file"
+answers 9.0.1; [ "$(grep -cF "$files" "$managed")" = 3 ] || fail "the three entries for files are not there"
+inst -rollback || fail "rollback to 0.13.0"
+printed "0.13.0 does not read Dockerfiles" "0.13.0 does not ask about scrambled JavaScript"
+recorded "0.13.0 does not check for JavaScript that an obfuscator has scrambled"
+recorded "0.13.0 does not check for base images without security fixes"
+answers 0.13.0; cmp -s "$managed" "$w/managed.0130" || fail "0.13.0's Claude Code settings did not come back"
+sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
+ok "from 0.13.0, back to it with its own settings"
 echo "all passed"

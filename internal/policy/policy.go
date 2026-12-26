@@ -41,6 +41,9 @@ const (
 	// MatchNetwork and hook.MatchBrowser are the tools whose hosts the sensor
 	// reads.
 	MatchNetwork = "Bash|PowerShell|Monitor|WebFetch"
+	// MatchEdit are the tools that write files. A Yes to a question about one
+	// goes into the evidence log.
+	MatchEdit = "Edit|MultiEdit|Write|NotebookEdit"
 	// MatchOther catches every other tool (Task, Agent, Skill, future
 	// tools). Unknown tools fail closed: a new tool should not be an
 	// unmonitored path by default.
@@ -188,7 +191,7 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 	}
 	hosts := func(path string) []matcherGroup {
 		h := []sendHook{mk(path, "continue")}
-		return []matcherGroup{{Matcher: MatchNetwork, Hooks: h}, {Matcher: hook.MatchBrowser, Hooks: h}}
+		return []matcherGroup{{Matcher: MatchNetwork, Hooks: h}, {Matcher: hook.MatchBrowser, Hooks: h}, {Matcher: MatchEdit, Hooks: h}}
 	}
 	doc := map[string]any{
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
@@ -202,9 +205,9 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 				{Matcher: MatchOther, Hooks: []sendHook{mk("/v0/hook/pre-tool-use", "block")}},
 				{Matcher: MatchFailOpen, Hooks: []sendHook{mk("/v0/hook/pre-tool-use", "continue")}},
 			},
-			// How the sensor learns that a person said Yes to a new host
-			// (docs/known-hosts.md). Never a gate: if one fails, the host
-			// is simply asked about again.
+			// How the sensor learns that a person said Yes (docs/known-hosts.md,
+			// docs/dockerfiles.md). Never a gate: if one fails, the Yes is
+			// not logged and a new host is simply asked about again.
 			"PermissionRequest":  hosts("/v0/hook/permission-request"),
 			"PostToolUse":        hosts("/v0/hook/post-tool-use"),
 			"PostToolUseFailure": hosts("/v0/hook/post-tool-use"),

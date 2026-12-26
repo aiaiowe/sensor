@@ -238,14 +238,15 @@ func TestRenderServiceRefusesOddPaths(t *testing.T) {
 // switch in the wrong place must not look like one that works.
 func TestChecksState(t *testing.T) {
 	for in, want := range map[string]string{
-		`{}`:                                  "on ask ask",
-		`{"posing_check_off":true}`:           "off ask ask",
-		`{"app_links_off":true}`:              "on ask ask",
-		`{"rules":{"posing_check_off":true}}`: "on ask ask",
-		`{"rules":{"app_links_off":true}}`:    "on ask off",
-		`{"rules":{"scripts_off":true}}`:      "on off ask",
-		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny",
-		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy",
+		`{}`:                                  "on ask ask on",
+		`{"posing_check_off":true}`:           "off ask ask on",
+		`{"app_links_off":true}`:              "on ask ask on",
+		`{"rules":{"posing_check_off":true}}`: "on ask ask on",
+		`{"rules":{"app_links_off":true}}`:    "on ask off on",
+		`{"rules":{"scripts_off":true}}`:      "on off ask on",
+		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny on",
+		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy policy",
+		`{"rules":{"old_images_off":true}}`:                                                             "on ask ask off",
 	} {
 		c := config.Default()
 		if err := json.Unmarshal([]byte(in), c); err != nil {

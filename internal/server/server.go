@@ -62,6 +62,8 @@ type Server struct {
 	PosingCheckOff bool
 	// Known keeps the hosts a person approves; nil keeps none.
 	Known *knownhosts.Store
+	// AnswersFile keeps what a person said yes to while the sensor is off.
+	AnswersFile string
 
 	spoolMu      sync.Mutex
 	actor        string
@@ -70,6 +72,9 @@ type Server struct {
 	usage        *otlpState
 	asks         asks
 	posts        posts
+	challenged   posts // challenges that went back to the agent
+	settled      settled
+	answers      answers
 	policyNotice atomic.Pointer[string]
 }
 
@@ -87,6 +92,10 @@ type evidenceBody struct {
 	// Projects are project settings that the person has not accepted, by
 	// name and hash.
 	Projects []rules.ProjectSettings `json:"project_settings,omitempty"`
+	// Challenges are what the agent had to explain or put right.
+	Challenges []rules.Challenge `json:"challenges,omitempty"`
+	// Answers are the questions of earlier calls that a person said Yes to.
+	Answers []approval `json:"answers,omitempty"`
 	// Approval is a person's Yes to new hosts (kind "host_approval") or to a
 	// project's settings (kind "project_approval").
 	Approval  *approval `json:"approval,omitempty"`
@@ -250,19 +259,23 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				s.replyEvidence(&in, "deny", []string{posing.Kind}, len(pose), time.Since(start))
 			} else if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
-				if res.Remember {
-					s.asks.add(&in, res.NewHosts, nil, s.Now())
-				} else if res.RememberProjects {
-					s.asks.add(&in, nil, res.Projects, s.Now())
+				var also []rules.Challenge
+				if decision == "ask" {
+					also = s.settled.open(&in, res.Challenges)
+					s.asks.add(&in, askFor(&res, also), s.Now())
 				}
 				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
 					PermissionDecision:       decision,
-					PermissionDecisionReason: notice.Model(&in, res, decision),
+					PermissionDecisionReason: notice.Model(&in, res, decision) + notice.ChallengeAlso(also),
 				},
 					// The reason goes to the model, which may paraphrase
 					// it; this goes to the person as written.
-					SystemMessage: notice.Person(&in, res, decision, style) + s.warnPost(&in, decision, style)}
+					SystemMessage: notice.Person(&in, res, decision, style) + s.warnPost(&in, decision, style) + notice.ChallengeAlso(also)}
+			} else if o, d := s.challenge(&in, res, style, r.Header.Get(notice.Header)); d != "" {
+				// Not a rule, so egress shows an ordinary call. Local
+				// evidence keeps what was decided.
+				out, kept = o, d
 			} else if s.ReplyCheck {
 				// Not a rule, so egress shows an ordinary call. Local
 				// evidence keeps what was decided.
@@ -310,12 +323,14 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			f.Flush()
 		}
 
+		answered := s.answers.take()
 		evHash, err := s.Evidence.Append(evidenceBody{
-			Kind: "hook", Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			Kind: "hook", Answers: answered, Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {
+			s.answers.add(answered...)
 			s.evidenceErrs.Add(1)
 			s.Log.Error("evidence append failed", "err", err)
 		}

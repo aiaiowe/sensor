@@ -279,8 +279,12 @@ func (w *scriptWalk) packed(s scriptRef, lang, src string, part linePart, index 
 		return
 	}
 	p, ok := packed(lang, src)
+	reason := packedReason
 	if !ok {
-		return
+		if p.word, p.at, ok = scrambled(lang, src); !ok {
+			return
+		}
+		reason = scrambledReason
 	}
 	line := func(at int) string {
 		if at < maxScriptBytes || gap == 0 && (!long || part.whole != nil) {
@@ -291,7 +295,11 @@ func (w *scriptWalk) packed(s scriptRef, lang, src string, part linePart, index 
 	n := len(w.r.Hits)
 	w.e.scriptHit(w.st, w.r, BashObfuscated, scriptActions[BashObfuscated])
 	if len(w.r.Hits) > n {
-		w.r.Hits[n].Reason = packedReason
+		w.r.Hits[n].Reason = reason
+	}
+	if reason == scrambledReason {
+		w.r.found(BashObfuscated, Trigger{KindCommand, fmt.Sprintf("scrambled code: %s  (%s %s)", p.word, s.name, line(p.at))})
+		return
 	}
 	// Not the line: what comes before the match may be a password, which would
 	// not be recognised without its start.
@@ -313,7 +321,7 @@ func (w *scriptWalk) inline(cmds []shell.Command, in string) {
 				code, lang = cmds[i-1].Text()+"\n"+cmds[i-1].Heredoc, family(c.Name())
 			}
 		}
-		if len(code) < minPacked {
+		if len(code) < minScrambled {
 			continue
 		}
 		if time.Now().After(w.until) {
@@ -436,6 +444,8 @@ func isJavaScript(lang string) bool {
 	return true
 }
 
+const scrambledReason = "A tool has scrambled this script so that nobody can read what it does. Some makers protect paid software that way, and malware hides that way."
+
 const packedReason = "Most of this script is encoded text or a long list, and it can run what it makes of that, so reading it may not show what it does."
 
 // withPart puts the rest of a line, as in linePart, back in its place.
@@ -544,7 +554,14 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 	for _, m := range judgeScript(cmds, s.cwd, w.st.protected, w.until, startup) {
 		hit(m.id, m.at, m.found)
 	}
+	for _, m := range w.e.startsLater(w.st, cmds, s.cwd, w.until) {
+		n := len(w.r.Hits)
+		if hit(m.id, m.at, m.found); m.start && len(w.r.Hits) > n {
+			w.r.Hits[n].Reason = startReason
+		}
+	}
 	if set != nil {
+		w.e.checkSystem(w.st, w.r, set, systemPackages(cmds, intel.Host, false))
 		for i := range cmds {
 			hosts(commandHosts(&cmds[i], texts(cmds[i].Args)))
 			for _, pk := range append(intel.PackagesInCommand(cmds[i].Text()), intel.ExtensionsInCommand(cmds[i].Text())...) {
@@ -641,6 +658,7 @@ type scriptFound struct {
 	id    string
 	at    int
 	found Trigger
+	start bool // a file that starts something when a project is opened
 }
 
 // judgeScript applies the command rules to the commands of a script. Text
@@ -691,7 +709,7 @@ func judgeScript(cmds []shell.Command, cwd string, protected *regexp.Regexp, unt
 					continue
 				}
 				t.Text = hideIn(t.Text, byPipe[c.Pipe])
-				out = append(out, scriptFound{id, c.At, t})
+				out = append(out, scriptFound{id: id, at: c.At, found: t})
 			}
 		}
 	}
@@ -1355,32 +1373,10 @@ func noteWrites(cmds []shell.Command, i int, full func(string) string, wrote map
 			copies(to, passes(cmds, i)...)
 		}
 	case "cp", "mv", "ln", "install", "rsync":
-		if c.Name() == "install" { // without the values of options
-			d := *c
-			d.Args = nil
-			for k, a := range c.Args {
-				if k < 2 || !slices.Contains([]string{"-m", "-o", "-g", "--mode", "--owner", "--group"}, c.Args[k-1].Text) {
-					d.Args = append(d.Args, a)
-				}
-			}
-			ops = operands(&d)
-		}
-		into := ""
-		for k, a := range c.Args {
-			if (a.Text == "-t" || a.Text == "--target-directory") && k+1 < len(c.Args) && c.Name() != "rsync" {
-				into = c.Args[k+1].Text
-			} else if v := cutPrefix(a.Text, "--target-directory="); v != "" {
-				into = v
-			}
-		}
-		last := len(ops) - 1
-		if into == "" && last > 0 {
-			into = ops[last].Text
-			ops = ops[:last]
-			if last == 1 {
-				for _, v := range append(ops[0].Values, ops[0].Text) {
-					copies(into, source{path: v})
-				}
+		ops, into, folder := copyWords(c)
+		if into != "" && !folder && len(ops) == 1 {
+			for _, v := range append(ops[0].Values, ops[0].Text) {
+				copies(into, source{path: v})
 			}
 		}
 		if into != "" { // it may be a folder
@@ -1395,6 +1391,46 @@ func noteWrites(cmds []shell.Command, i int, full func(string) string, wrote map
 			}
 		}
 	}
+}
+
+// copyWords splits the words of cp, mv, ln, install and rsync into the files
+// that they read and where those go. folder says that dst has to be a folder,
+// because it is named first: cp -t dst a b.
+func copyWords(c *shell.Command) (from []shell.Word, dst string, folder bool) {
+	d := *c
+	d.Args = nil
+	for k := 0; k < len(c.Args); k++ {
+		t := c.Args[k].Text
+		if k > 0 && c.Name() != "rsync" && c.Name() != "scp" && len(t) > 1 && t[0] == '-' {
+			if strings.HasPrefix(t, "--t") { // --target-directory, which may be cut short
+				_, v, ok := strings.Cut(t, "=")
+				if !ok && k+1 < len(c.Args) {
+					k++
+					v = c.Args[k].Text
+				}
+				dst, folder = v, true
+				continue
+			}
+			if i := strings.IndexByte(t, 't'); i > 0 && t[1] != '-' && !strings.ContainsAny(t[1:i], "SmogZ") { // -rt dst, -tdst
+				if dst, folder = t[i+1:], true; dst == "" && k+1 < len(c.Args) {
+					k++
+					dst = c.Args[k].Text
+				}
+				continue
+			}
+			if c.Name() == "install" && slices.Contains([]string{"-m", "-o", "-g", "--mode", "--owner", "--group"}, t) {
+				k++ // without the values of options
+				continue
+			}
+		}
+		d.Args = append(d.Args, c.Args[k])
+	}
+	from = operands(&d)
+	if !folder && len(from) > 1 {
+		last := len(from) - 1
+		from, dst = from[:last], from[last].Text
+	}
+	return from, dst, folder
 }
 
 func cutPrefix(s, prefix string) string {

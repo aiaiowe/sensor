@@ -61,12 +61,14 @@ type Word struct {
 	From string
 	// Values are what a loop gives the variable, if the word is only that.
 	Values []string
-	More   bool   // there are more values
-	bare   bool   // "" or ''
-	used   string // the empty variables in any word, as in vars
-	vars   string // the empty variable, or variables, in an empty word
-	proc   string // what the <(...) in it is known to print
-	into   string // the script in a >(...) in it
+	More   bool // there are more values
+	// Shown stands for Text in a question, if Text holds part of a login.
+	Shown string
+	bare  bool   // "" or ''
+	used  string // the empty variables in any word, as in vars
+	vars  string // the empty variable, or variables, in an empty word
+	proc  string // what the <(...) in it is known to print
+	into  string // the script in a >(...) in it
 }
 
 // Redir is a redirection such as > file.

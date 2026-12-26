@@ -66,9 +66,17 @@ back if it asks you to use something you could not read
 a plan or a command if the agent's words for it look like a notice from the sensor
 ([who is asking, and how to turn this off](who-is-asking.md)).
 
-It asks you before a command runs a script that is mostly encoded text, sends a
-mail or message as you, or opens a link that starts another app
+It asks you before a command runs a script that is mostly encoded text or that a
+tool has scrambled, sends a mail or message as you, or opens a link that starts
+another app. It also asks before the agent writes a file that starts a command
+when a project is opened, or the hooks or settings of another coding agent
 ([which, and how to change it](detection.md)).
+
+If the agent writes a Dockerfile on a base image that gets no more security
+fixes, the file goes back to it once; if it insists, you decide. Packages in the
+file, and Linux packages that a command installs, are compared with the list of
+known-bad ones. The log on your machine shows which questions you said yes to
+([how this works, and how to turn it off](dockerfiles.md)).
 
 ### Or with Homebrew (macOS)
 

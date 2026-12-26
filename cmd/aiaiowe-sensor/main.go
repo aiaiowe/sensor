@@ -365,7 +365,8 @@ func cmdServe(args []string) error {
 	defer exp.Close()
 
 	s := &server.Server{Engine: eng, Extractor: x, Evidence: ev, SIEM: exp, Spool: spool,
-		Token: []byte(token), PromptBlocking: c.PromptBlocking, Log: log, Version: version, Known: known, ReplyCheck: !c.ReplyCheckOff, PosingCheckOff: c.PosingCheckOff}
+		Token: []byte(token), PromptBlocking: c.PromptBlocking, Log: log, Version: version, Known: known, ReplyCheck: !c.ReplyCheckOff, PosingCheckOff: c.PosingCheckOff,
+		AnswersFile: filepath.Join(filepath.Dir(c.EvidenceLog), "pending_answers.json")}
 	if !c.DisableUsage {
 		s.EnableUsage()
 	}
@@ -375,6 +376,7 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	s.LoadAnswers() // after Listen: only one sensor takes them
 	s.Startup(server.ReadHeartbeat(c.HeartbeatFile), 15*time.Second)
 	_ = server.WriteHeartbeat(c.HeartbeatFile, time.Now())
 
@@ -462,6 +464,7 @@ func cmdServe(args []string) error {
 		return err
 	}
 	<-usageStopped
+	s.SaveAnswers()
 	_ = server.WriteHeartbeat(c.HeartbeatFile, time.Now())
 	stats := s.Stats()
 	if up != nil {
