@@ -14,10 +14,10 @@ import (
 	"github.com/aiaiowe/sensor/internal/rules"
 )
 
-// TestPublishedSchemaMatchesCode keeps schema/egress-event.v6.json and the
+// TestPublishedSchemaMatchesCode keeps schema/egress-event.v7.json and the
 // Event type in lock step: same field names, same enums, same rule IDs.
 func TestPublishedSchemaMatchesCode(t *testing.T) {
-	b, err := os.ReadFile("../../schema/egress-event.v6.json")
+	b, err := os.ReadFile("../../schema/egress-event.v7.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +53,9 @@ func TestPublishedSchemaMatchesCode(t *testing.T) {
 				if v != "" {
 					want = append(want, v)
 				}
+			}
+			if f.Type.Kind() == reflect.Slice {
+				p.Enum = p.Items.Enum
 			}
 			if !sameSet(want, p.Enum) {
 				t.Errorf("enum for %s differs: code %v schema %v", name, want, p.Enum)

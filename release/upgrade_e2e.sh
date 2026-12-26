@@ -404,7 +404,7 @@ answers 0.13.0; cp "$managed" "$w/managed.0130"
 files='"Edit|MultiEdit|Write|NotebookEdit"'
 if grep -qF "$files" "$managed"; then fail "0.13.0 hears about files already"; fi
 inst -from "$w/9.0.1" || fail "upgrade from 0.13.0"
-printed "NEW: the sensor reads a Dockerfile that the agent writes" "NEW: the log on this machine shows which of the sensor's questions" "tells the sensor when it asks you about a file" "JavaScript that an obfuscator has" "NEW: the sensor asks you before the agent writes a file that starts a command" "Restart any open Claude Code sessions."
+printed "NEW: the sensor reads a Dockerfile that the agent writes" "NEW: the log on this machine shows which of the sensor's questions" "tells the sensor when it asks you about a file" "JavaScript that an obfuscator has" "NEW: if you use Claude Code's own sandbox, the sensor asks you about" "A host that a command asks the sandbox to open counts" "AFTER THIS UPGRADE, NOT BEFORE: 0.13.0 does not" "With that line in the file, 0.13.0 does not start again" "helm un and helm del" "in two to four" "NEW: the sensor asks you about a command that changes something" "IF AN AGENT DEPLOYS WITH NOBODY THERE" "NEW: the sensor asks you before the agent writes a file that starts a command" "Restart any open Claude Code sessions."
 cp "$managed" "$w/managed.new"; sudo cp "$w/managed.0130" "$managed"
 inst -from "$w/9.0.1" -replace-managed || fail "old settings under the new program"
 printed "the log on this machine shows which"
@@ -412,9 +412,24 @@ cmp -s "$managed" "$w/managed.new" || fail "settings not brought up to date"
 inst -from "$w/9.0.1" || fail "again"
 if grep -qF "NEW: if the agent's words look like a notice" "$w/out"; then fail "called an old check new"; fi
 recorded "new checks: base images without security fixes"
+recorded "new check: commands that leave Claude Code's own sandbox"
+recorded "hosts that a command asks it to open. Where nobody can answer, each of these questions is a refusal"
+recorded "new check: commands that change something that is running"
 recorded "Claude Code now also reports to the sensor when it asks you about a file"
 answers 9.0.1; [ "$(grep -cF "$files" "$managed")" = 3 ] || fail "the three entries for files are not there"
+cp ~/.aiaiowe/sensor.json "$w/sensor.json"
+sed 's/"overrides": null/"overrides": {"aiw.sandbox.leave": "record"}/' "$w/sensor.json" > ~/.aiaiowe/sensor.json
+grep -qF aiw.sandbox.leave ~/.aiaiowe/sensor.json || fail "the test did not change the rule"
+if inst -rollback; then fail "went back to a version that does not know a rule in sensor.json"; fi
+printed "0.13.0 would not start" "aiw.sandbox.leave" "Nothing was changed"
+answers 9.0.1
+cp "$w/sensor.json" ~/.aiaiowe/sensor.json
 inst -rollback || fail "rollback to 0.13.0"
+printed "0.13.0 does not ask before a command changes something that is running"
+recorded "0.13.0 does not check for commands that change something that is running"
+printed "0.13.0 does not ask when a command leaves Claude Code's own sandbox"
+printed "command asks that sandbox to open"
+recorded "0.13.0 does not check for commands that leave Claude Code's own sandbox"
 printed "0.13.0 does not read Dockerfiles" "0.13.0 does not ask about scrambled JavaScript"
 recorded "0.13.0 does not check for JavaScript that an obfuscator has scrambled"
 recorded "0.13.0 does not check for base images without security fixes"

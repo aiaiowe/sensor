@@ -57,6 +57,8 @@ type Word struct {
 	// runs later.
 	Unset bool
 	May   []string
+	// Src is how the source spells it.
+	Src string
 	// From is the command in a <(...) that the word stands for.
 	From string
 	// Values are what a loop gives the variable, if the word is only that.
@@ -154,7 +156,7 @@ func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxComma
 // ParseScript is Parse for the text of a script file.
 func ParseScript(src string) ScriptText {
 	p, err := parseText(src, maxScript, maxScriptCommands)
-	t := ScriptText{Commands: p.out, Full: len(p.out) >= maxScriptCommands, Partly: p.partly}
+	t := ScriptText{Commands: p.out, Funcs: p.funcs, Lists: p.lists, Full: len(p.out) >= maxScriptCommands, Partly: p.partly}
 	if u, ok := err.(*UnreadError); ok {
 		t.Unread, t.At = cmp.Or(u.Near, "?"), u.at
 	}
@@ -164,10 +166,19 @@ func ParseScript(src string) ScriptText {
 // ScriptText is what a script file holds.
 type ScriptText struct {
 	Commands []Command
-	Full     bool   // it holds more commands than are read
-	Unread   string // the first line that could not be read, if any
-	At       int    // where the command there starts, or -1 if it is nested
-	Partly   bool   // text that the script puts together could not be read
+	Full     bool     // it holds more commands than are read
+	Unread   string   // the first line that could not be read, if any
+	At       int      // where the command there starts, or -1 if it is nested
+	Partly   bool     // text that the script puts together could not be read
+	Funcs    []Func   // the functions that it defines, but not those in nested text
+	Lists    [][2]int // where each x=(...) stands. Its lines are among Commands too
+}
+
+// Func is a function in the source, from its name to its last }. One of which
+// the shell could see the end elsewhere is left out.
+type Func struct {
+	Name     string
+	From, To int
 }
 
 func parse(src string, input, commands int) ([]Command, error) {
@@ -393,6 +404,8 @@ func (p *parser) unread(s string, at int) {
 
 type parser struct {
 	out   []Command
+	funcs []Func
+	lists [][2]int
 	vars  map[string]string
 	given map[string][]string // the values that each variable gets
 	all   map[string][]string // the same, but more of them
@@ -441,6 +454,10 @@ type lexer struct {
 	list   int            // where the last x=(...) ends
 	ends   map[string]int // where a line that is one word stands, for inSum
 	empty  []string       // the variables found empty, in order
+	// fn is a function of which only the name was read, and fnAt the place of
+	// its {.
+	fn   Func
+	fnAt int
 }
 
 type group struct {
@@ -448,6 +465,8 @@ type group struct {
 	at, out       int  // start in the source, and in p.out
 	pipe, stage   int
 	body          string
+	brace, odd    bool // opened by {; holds a } that zsh takes for its end
+	fn            Func
 }
 
 type pendingDoc struct {
@@ -515,6 +534,11 @@ func (l *lexer) run() error {
 			l.i++
 		case c == ';' || c == '(' || c == ')':
 			at := l.i
+			if m := reFuncBody.FindString(l.s[l.i:min(len(l.s), l.i+64)]); m != "" {
+				if f := l.function(); f.Name != "" {
+					l.fn, l.fnAt = f, l.i+len(m)-1
+				}
+			}
 			l.i++
 			if err := l.end(false); err != nil {
 				return err
@@ -810,6 +834,10 @@ func (l *lexer) argument() error {
 	if raw := l.s[start:l.i]; l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && len(raw) > 2 && raw[0] == '{' && raw[len(raw)-1] == '}' && isName(raw[1:len(raw)-1]) {
 		return nil // {fd}>file
 	}
+	w.Src = l.s[start:l.i]
+	for i := range extra {
+		extra[i].Src = w.Src
+	}
 	if len(l.cur.Args) == 0 && len(extra) == 0 {
 		if name, val, ok := assignment(l.s[start:l.i], w.Text); ok {
 			if _, raw, _ := strings.Cut(l.s[start:l.i], "="); val == "" {
@@ -840,6 +868,9 @@ func (l *lexer) array(name string) {
 	if err != nil || end-l.i > maxValue {
 		l.p.sure[name] = false
 		return
+	}
+	if l.depth == 0 {
+		l.p.lists = append(l.p.lists, [2]int{l.i, end})
 	}
 	in := &lexer{p: l.p, s: l.s[l.i+1 : end], depth: l.depth, dir: l.dir}
 	before := len(l.p.out)
@@ -1620,6 +1651,22 @@ func (l *lexer) given(c *Command) {
 	}
 }
 
+// reFuncBody is what follows the name in name() {.
+var reFuncBody = regexp.MustCompile(`^\([ \t]*\)[ \t\r\n]*\{`)
+
+// function is the function that the words read so far name, if they do only
+// that, in plain letters.
+func (l *lexer) function() (f Func) {
+	ws := l.cur.Args
+	for len(ws) > 1 && !ws[0].Quoted && (keywords[ws[0].Text] || ws[0].Text == "function") {
+		ws = ws[1:]
+	}
+	if len(ws) == 1 && ws[0].Src == ws[0].Text && len(l.cur.Assign)+len(l.cur.Redirs) == 0 {
+		f.Name, f.From = ws[0].Text, l.from
+	}
+	return f
+}
+
 func (l *lexer) open(g group) {
 	g.out, g.pipe, g.stage = len(l.p.out), l.pipe, l.stage
 	l.groups = append(l.groups, g)
@@ -1638,6 +1685,10 @@ func (l *lexer) close(paren bool, end int) {
 		g.body = strings.TrimPrefix(g.body, "(")
 	}
 	l.closed = &g
+	if g.fn.Name != "" && !g.odd && l.depth == 0 {
+		g.fn.To = end + 1
+		l.p.funcs = append(l.p.funcs, g.fn)
+	}
 }
 
 // openers and closers of loops and groups.
@@ -1646,17 +1697,43 @@ var closers = map[string]bool{"}": true, "done": true, "end": true, "fi": true, 
 
 // nest follows the groups that the first words of a command open and close.
 func (l *lexer) nest(words []Word) {
-	for _, w := range words {
+	for i, w := range words {
 		switch {
 		case w.Quoted:
 			return
 		case closers[w.Text]:
+			if n := len(l.groups); n > 0 && l.groups[n-1].brace != (w.Text == "}") {
+				l.groups[n-1].odd = true
+			}
 			l.close(false, l.from)
 		case openers[w.Text]:
 			l.closed = nil
-			l.open(group{choice: w.Text == "case", at: l.from})
-		case !keywords[w.Text]:
+			g := group{choice: w.Text == "case", at: l.from, brace: w.Text == "{"}
+			if g.brace && i == 0 && l.fn.Name != "" && l.fnAt == l.from {
+				g.fn = l.fn
+			}
+			l.open(g)
+		case w.Text == "function" && len(words) > i+2 && words[i+2].Text == "{" && !words[i+2].Quoted: // function f { ...
+			l.closed = nil
+			g := group{at: l.from, brace: true}
+			if n := words[i+1]; n.Src == n.Text {
+				g.fn = Func{Name: n.Text, From: l.from}
+			}
+			l.open(g)
+			l.mayClose(words[i+3:])
 			return
+		case !keywords[w.Text]:
+			l.mayClose(words[i:])
+			return
+		}
+	}
+}
+
+// mayClose marks the open groups if zsh would end one inside a command: { ls }.
+func (l *lexer) mayClose(words []Word) {
+	if slices.ContainsFunc(words, func(w Word) bool { return w.Text == "}" && !w.Quoted }) {
+		for i := range l.groups {
+			l.groups[i].odd = true
 		}
 	}
 }

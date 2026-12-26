@@ -83,6 +83,7 @@ var (
 		`(?i:on the known-bad list\. )?` + name + `(?i: wants you to decide on this (?:tool call|prompt))`,
 		name + `(?i: noticed something in this (?:tool call|prompt)\. it was not stopped)`,
 		`(?i:first contact\. yes: allow)`,
+		`(?i:the command asks claude code to open its sandbox(?:, if that is on,)? to (?:this host|these hosts|a network destination|[^\n]{1,600}\. (?:first contact|you have not approved|the command cannot)))`,
 		`(?i:you have not approved (?:it|them)\. yes: allow)`,
 		`(?i:the command cannot prove (?:this host|these hosts) to be real, so any)`,
 		`(?i:this reply still asks you to use something you cannot read)`,

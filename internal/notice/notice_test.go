@@ -37,7 +37,7 @@ func TestColourOnlyInClaudeCodeTerminal(t *testing.T) {
 func TestPersonMessage(t *testing.T) {
 	in, res := judge(t, "echo rm -rf ~ \x1b]0;evil\x07\x1b[2J")
 	plain := Person(in, res, "deny", Style{})
-	for _, want := range []string{"BLOCKED", " BLOCKED  COMMAND  rm -rf ~", "From:  Bash: echo rm -rf ~", "Why:", rules.BashDestructive, "Next:"} {
+	for _, want := range []string{"BLOCKED", " BLOCKED  COMMAND  rm -rf ~", "From:  Bash: echo rm -rf ~", "Why:", "Risk:  " + rules.Risk[rules.BashDestructive], rules.BashDestructive, "Next:"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("missing %q in\n%s", want, plain)
 		}
@@ -66,6 +66,9 @@ func TestEveryRuleHasAdvice(t *testing.T) {
 	for id := range rules.Registry {
 		if !strings.HasPrefix(id, "aiw.kernel.") && !strings.HasPrefix(id, "aiw.endpoint.") && rules.Advice[id] == "" {
 			t.Errorf("%s has no advice", id)
+		}
+		if rules.Advice[id] != "" && rules.Risk[id] == "" {
+			t.Errorf("%s does not say what could happen", id)
 		}
 	}
 	for id := range rules.Advice {

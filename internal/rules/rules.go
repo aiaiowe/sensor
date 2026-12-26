@@ -30,6 +30,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/knownprojects"
+	"github.com/aiaiowe/sensor/internal/knowntargets"
 	"github.com/aiaiowe/sensor/internal/mcpcfg"
 	"github.com/aiaiowe/sensor/internal/orgpolicy"
 	"github.com/aiaiowe/sensor/internal/shell"
@@ -79,6 +80,7 @@ const (
 	BashObfuscated    = "aiw.bash.obfuscated_exec"
 	BashDownloadRun   = "aiw.bash.download_exec"
 	BashDataLoss      = "aiw.bash.data_loss"
+	BashLiveChange    = "aiw.bash.live_change"
 	EgressUnknownHost = "aiw.egress.unknown_host"
 	EgressUpload      = "aiw.egress.file_upload"
 	SecretPathAccess  = "aiw.secret.path_access"
@@ -92,7 +94,10 @@ const (
 	// The guard rails themselves.
 	GuardTamper        = "aiw.guard.tamper"
 	GuardAgentSettings = "aiw.guard.agent_settings"
-	MCPUnapproved      = "aiw.mcp.unapproved_server"
+	// Claude Code's own sandbox (sandbox.go).
+	SandboxLeave   = "aiw.sandbox.leave"
+	SandboxProject = "aiw.sandbox.project"
+	MCPUnapproved  = "aiw.mcp.unapproved_server"
 	// Threat-intel matches. The indicator decides the action unless the
 	// customer overrides the rule; indicator IDs stay in local evidence.
 	IntelDest    = "aiw.intel.dest"
@@ -141,6 +146,7 @@ var Registry = map[string]Def{
 	BashObfuscated:     {ActionDeny, 85, "This decodes hidden text and runs it as code, so nobody can see what it does."},
 	BashDownloadRun:    {ActionAsk, 65, "This downloads a file and runs it in the same step, before anyone has read it."},
 	BashDataLoss:       {ActionAsk, 75, "This deletes data or infrastructure that may have no undo: a database, volume, cloud resource, backup or git history."},
+	BashLiveChange:     {ActionAsk, 60, "This changes something live. It may be production: AIAIOWE can't tell."},
 	EgressUpload:       {ActionAsk, 65, "This sends a local file or command output to a network service."},
 	SecretCommand:      {ActionAsk, 75, "This prints a stored credential, where the agent and its transcript can see it."},
 	HostPersistence:    {ActionAsk, 75, "This makes something run again later: a shell start-up file, scheduled job, service, git hook or SSH setting."},
@@ -148,6 +154,8 @@ var Registry = map[string]Def{
 	HostDefenceOff:     {ActionAsk, 80, "This turns off a security control or erases a record of what happened."},
 	GuardTamper:        {ActionDeny, 95, "This would stop or change the AIAIOWE sensor or its settings. An agent may not switch off its own guard."},
 	GuardAgentSettings: {ActionAsk, 80, "This changes the permissions, hooks or MCP servers of a coding agent."},
+	SandboxLeave:       {ActionAsk, 60, "The agent wants to run this command outside Claude Code's sandbox, so it can write to any of your files and reach any host."},
+	SandboxProject:     {ActionAsk, 70, "You use Claude Code's sandbox, and the settings in this project's folder turn it off or loosen it."},
 	EgressUnknownHost:  {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
 	SecretPathAccess:   {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
 	SecretInToolInput:  {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
@@ -244,8 +252,13 @@ type Result struct {
 	// before. Both are local only, like DestHosts.
 	NewHosts   []string
 	KnownHosts []string
+	// Opened are the new hosts that the call asks Claude Code to open in its
+	// sandbox. Local only.
+	Opened []string
 	// Scripts are the files the command runs. Local only, like DestHosts.
 	Scripts []Script
+	// Steps say what the parts of the command do. Local only.
+	Steps []Step
 	// Unverified: the command turns off TLS or SSH identity checks, so
 	// earlier approvals were not used.
 	Unverified bool
@@ -253,6 +266,11 @@ type Result struct {
 	Projects []ProjectSettings
 	// RememberProjects: a Yes accepts Projects and nothing else.
 	RememberProjects bool
+	// Sandbox is what the settings say about Claude Code's own sandbox, for a
+	// shell command. Only its state and the kinds in it leave the machine.
+	Sandbox *Sandbox
+	// LeavesSandbox: the command asks to run outside it.
+	LeavesSandbox bool
 	// Hold: the project would send this prompt to a server that nobody has
 	// approved.
 	Hold bool
@@ -297,7 +315,10 @@ type Engine struct {
 	// could never be settled. Set before use, like ProjectScan.
 	Projects    *knownprojects.Store
 	ProjectScan ProjectScan
-	sessions    sessions
+	// Targets are the test targets that a person named; nil asks about each.
+	// Set before use.
+	Targets  *knowntargets.Store
+	sessions sessions
 }
 
 // engineState is everything a policy change swaps at once.
@@ -443,7 +464,9 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	var r Result
 	// Cowork's shell and web tools are judged as Bash and WebFetch.
 	raw := in
-	in = raw.AsBuiltin()
+	if in = raw.AsBuiltin(); in != raw {
+		in.Env = hook.Env{} // Cowork's machine has an environment of its own
+	}
 	st := e.st.Load()
 	switch in.HookEventName {
 	case hook.EventUserPromptSubmit:
@@ -486,10 +509,12 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		}
 	}
 	sort.Strings(r.DestHosts)
+	hideInSteps(r.Steps)
 	// Nothing shows yet that a person, and not a program, answers Cowork's
 	// questions, so a Yes there counts once.
-	r.Remember = in == raw && e.canRemember(&r)
-	r.RememberProjects = e.rememberProjects(&r, in.HookEventName == hook.EventPreToolUse)
+	// A Yes to a dialog that does not show the question counts once.
+	r.Remember = in == raw && !hidesQuestion(in) && e.canRemember(&r)
+	r.RememberProjects = e.rememberProjects(&r, in.HookEventName == hook.EventPreToolUse && !hidesQuestion(in))
 	return r
 }
 
@@ -541,6 +566,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		e.checkSecretPath(st, r, facts.visible)
 		r.Unverified = facts.unverified
 		e.checkHosts(st, r, facts.hosts)
+		e.checkOpened(st, in, r)
 		for _, f := range e.startsLater(st, facts.cmds, in.CWD, time.Now().Add(scriptTime)) {
 			if f.start {
 				e.startHit(st, r, f.found.Text)
@@ -549,7 +575,9 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			e.hit(st, r, f.id)
 			r.found(f.id, f.found)
 		}
-		e.checkScripts(st, r, facts.cmds, in.CWD)
+		e.checkLive(st, in, r, facts.cmds, cmd)
+		r.Steps = explain(facts.cmds)
+		e.checkScripts(st, in.Env, r, facts.cmds, in.CWD, cmd)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
 	case in.ToolName == "WebSearch":
@@ -647,7 +675,8 @@ func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func
 		return
 	}
 	for _, h := range r.DestHosts {
-		if m := set.MatchHost(h); len(m) > 0 {
+		// "*.evil.example" reaches evil.example as well as any host does.
+		if m := set.MatchHost(strings.TrimPrefix(h[strings.LastIndexByte(h, '*')+1:], ".")); len(m) > 0 {
 			e.intelHit(st, r, IntelDest, m)
 			r.found(IntelDest, Trigger{KindHost, h})
 		}
@@ -783,8 +812,12 @@ func mcpServer(tool string) string {
 	return rest
 }
 
-// urlHosts reads the host of a WebFetch URL. An address it cannot read is
-// returned as it is, so that a person is asked about it.
+// unreadableHost stands for an address that cannot be read. It is no name that
+// an allow-list or a remembered host could match, so it always counts as new.
+// The address itself may hold a password, so it is not passed on.
+const unreadableHost = "(unreadable)"
+
+// urlHosts reads the host of a WebFetch URL.
 func urlHosts(s string) []string {
 	// As browsers do: drop tabs and line breaks, trim the rest.
 	s = strings.TrimSpace(strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(s))
@@ -796,7 +829,7 @@ func urlHosts(s string) []string {
 		out = addHosts(out, u.Host)
 	}
 	if len(out) == 0 {
-		return []string{s}
+		return []string{unreadableHost}
 	}
 	return out
 }

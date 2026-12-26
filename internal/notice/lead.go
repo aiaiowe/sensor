@@ -25,6 +25,9 @@ const maxShown = 8
 func lead(h rules.Hit) (kind, text string) {
 	var out []string
 	sep, room := ", ", maxLetter
+	if len(h.Found) > 0 && h.Found[0].Kind == rules.KindTarget {
+		sep = "; "
+	}
 	for i, t := range h.Found {
 		if i == 0 {
 			kind = t.Kind

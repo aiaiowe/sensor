@@ -9,13 +9,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/shell"
 )
@@ -54,6 +57,7 @@ var scriptActions = map[string]Action{
 	BashPipeToShell:    ActionAsk,
 	BashForcePush:      ActionAsk,
 	BashDataLoss:       ActionAsk,
+	BashLiveChange:     ActionAsk,
 	HostPersistence:    ActionAsk,
 	GuardAgentSettings: ActionAsk,
 }
@@ -81,6 +85,13 @@ type scriptRef struct {
 	// startup: it is one of the person's shell start-up files, or one of
 	// those runs it.
 	startup bool
+	// moved is what the command line and the scripts above can change about
+	// where a command in it goes.
+	moved func() move
+	// sourcedBy is the command line that reads it with source, and sourced
+	// are the paths of all files that it reads so. Empty if one is not known.
+	sourcedBy string
+	sourced   []string
 }
 
 // scriptWalk follows the scripts of one tool call.
@@ -88,6 +99,7 @@ type scriptWalk struct {
 	e     *Engine
 	st    *engineState
 	r     *Result
+	env   hook.Env
 	seen  map[string]bool
 	read  map[string]readBefore // by path
 	queue []scriptRef
@@ -100,14 +112,39 @@ type scriptWalk struct {
 	until  time.Time
 }
 
-func (e *Engine) checkScripts(st *engineState, r *Result, cmds []shell.Command, cwd string) {
+func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []shell.Command, cwd, line string) {
 	if st.cfg.ScriptsOff {
 		return
 	}
 	until := time.Now().Add(scriptTime)
-	w := &scriptWalk{e: e, st: st, r: r, seen: map[string]bool{}, read: map[string]readBefore{}, until: until}
+	w := &scriptWalk{e: e, st: st, r: r, env: env, seen: map[string]bool{}, read: map[string]readBefore{}, until: until}
 	w.inline(cmds, "")
 	refs := scriptsRun(cmds, cwd, until)
+	moved := sync.OnceValue(func() move { return movesTarget(cmds, line) })
+	for i := range refs {
+		refs[i].moved = moved
+	}
+	// Other scripts run in a shell of their own and cannot call its functions.
+	var sourced []string
+	for i := range cmds {
+		if n := cmds[i].Name(); (n == "source" || n == ".") && len(cmds[i].Args) > 1 {
+			sourced = append(sourced, cmds[i].Args[1].Text)
+		}
+	}
+	var paths []string
+	for _, n := range sourced {
+		k := slices.IndexFunc(refs, func(f scriptRef) bool { return f.name == n && f.path != "" && f.text == nil })
+		if k < 0 {
+			paths = nil
+			break
+		}
+		paths = append(paths, refs[k].path)
+	}
+	for i := range refs {
+		if slices.Contains(paths, refs[i].path) && slices.Contains(sourced, refs[i].name) {
+			refs[i].sourcedBy, refs[i].sourced = line, paths
+		}
+	}
 	w.add(refs, 1)
 	// The files that the command names come first, so that a script cannot
 	// use up the limits before the next one is read.
@@ -166,6 +203,9 @@ func (w *scriptWalk) add(refs []scriptRef, depth int) {
 			text = "text " + sha256Hex([]byte(*s.text))
 		}
 		key := text + "\x00" + s.cwd + "\x00" + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, " ") + fmt.Sprint(s.changed)
+		if w.e.Targets != nil && !w.e.Targets.Empty() && s.moved != nil {
+			key += fmt.Sprint(s.moved()) // a trusted target counts from one place only
+		}
 		if (s.path == "" || strings.Contains(s.path, "*")) && s.text == nil || w.seen[key] {
 			continue
 		}
@@ -462,6 +502,37 @@ type piece struct {
 	at         int // where it starts in the file
 }
 
+// idle finds the functions of a file that the command line reads with source,
+// and that neither it nor the other files that it reads so call.
+func (w *scriptWalk) idle(s scriptRef, t shellText) [][2]int {
+	line, ok := readShell(s.sourcedBy)
+	all := []shellText{t, line}
+	for _, p := range s.sourced {
+		if p == s.path {
+			continue
+		}
+		b, _, state := readScript(p, true, w.e.SkipScript, time.Until(w.until))
+		if state != scriptJudged || len(b) > maxScriptBytes || len(all) > maxNamedFiles {
+			return nil
+		}
+		o, whole := readShell(string(b))
+		ok = ok && whole
+		all = append(all, o)
+	}
+	if !ok || !t.whole() {
+		return nil
+	}
+	for k, o := range all {
+		if k != 1 && slices.ContainsFunc(scriptsRun(o.Commands, s.cwd, w.until), func(f scriptRef) bool {
+			_, err := os.Stat(f.path) // another file could call its functions
+			return f.path != "" && err == nil
+		}) {
+			return nil
+		}
+	}
+	return onlyDefined(all)
+}
+
 func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int) {
 	hit := func(id string, at int, t Trigger) {
 		most, ok := scriptActions[id]
@@ -514,9 +585,12 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 		hosts(urlTextHosts(urls.String()))
 	}
 	var cmds []shell.Command
+	var whole shellText
 	if p.lang == "sh" {
 		// The shell skips a zero byte.
-		t := shell.ParseScript(knowsItsFolder(strings.ReplaceAll(p.text, "\x00", ""), s.path))
+		whole = shellText{text: knowsItsFolder(strings.ReplaceAll(p.text, "\x00", ""), s.path)}
+		whole.ScriptText = shell.ParseScript(whole.text)
+		t := whole.ScriptText
 		cmds = t.Commands
 		// The first part of a long file may end inside a command, and the
 		// last part start in one.
@@ -554,6 +628,28 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 	for _, m := range judgeScript(cmds, s.cwd, w.st.protected, w.until, startup) {
 		hit(m.id, m.at, m.found)
 	}
+	moved := sync.OnceValue(func() move {
+		m := movesTarget(cmds, p.text)
+		if s.moved != nil {
+			m = max(m, s.moved())
+		}
+		return m
+	})
+	var lives []liveCommand
+	if !startup { // a function there is only defined, and people have many: k() { kubectl apply ...; }
+		lives = w.e.liveCommands(w.st, cmds, moved, w.env, true)
+	}
+	if len(s.sourced) > 0 && len(lives) > 0 && !cut {
+		idle := w.idle(s, whole)
+		lives = slices.DeleteFunc(lives, func(l liveCommand) bool {
+			return slices.ContainsFunc(idle, func(b [2]int) bool { return b[0] <= l.c.At && l.c.At < b[1] })
+		})
+	}
+	for _, l := range lives {
+		hit(BashLiveChange, l.c.At, Trigger{KindCommand, hideIn(l.c.Text(), []*shell.Command{l.c})})
+		w.r.found(BashLiveChange, Trigger{KindTarget, l.c.Name() + ": " + targetOf(l, w.env, moved())})
+		w.r.Steps = limitSteps(append(w.r.Steps, explainOne(l.c)...))
+	}
 	for _, m := range w.e.startsLater(w.st, cmds, s.cwd, w.until) {
 		n := len(w.r.Hits)
 		if hit(m.id, m.at, m.found); m.start && len(w.r.Hits) > n {
@@ -575,7 +671,7 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 	w.inline(cmds, s.name)
 	next := scriptsRun(cmds, s.cwd, w.until)
 	for i := range next {
-		next[i].startup = startup
+		next[i].startup, next[i].moved = startup, moved
 	}
 	w.add(next, s.depth+1)
 }
@@ -625,7 +721,7 @@ func knowsItsFolder(text, p string) string {
 
 func cutText(s string) string {
 	// Hide secrets first, or half of one could be left.
-	s, more, _ := strings.Cut(strings.TrimSpace(hidePasswords(s)), "\n")
+	s, more, _ := strings.Cut(strings.TrimSpace(HidePasswords(s)), "\n")
 	if r := []rune(s); len(r) > 60 {
 		return string(r[:60]) + "..."
 	}

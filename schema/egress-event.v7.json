@@ -1,0 +1,400 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aiaiowe/sensor/schema/egress-event.v7.json",
+  "title": "AIAIOWE egress event v7",
+  "description": "The only record that leaves the customer boundary. No field carries free text. Anything not listed here is refused by the sensor (additionalProperties: false).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "tenant_id",
+    "sensor_id",
+    "sensor_version",
+    "time",
+    "kind",
+    "decision",
+    "risk_score",
+    "input_size_bucket",
+    "latency_us"
+  ],
+  "$defs": {
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "HMAC-SHA256 under a tenant key that never leaves the customer, or a salted evidence hash"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z]{1,3}_[a-z0-9]{16,32}$"
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": "aiaiowe.egress.v7"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Random UUIDv4; not derived from content"
+    },
+    "tenant_id": {
+      "$ref": "#/$defs/id"
+    },
+    "sensor_id": {
+      "$ref": "#/$defs/id"
+    },
+    "sensor_version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]{1,20})?$"
+    },
+    "time": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+      "description": "UTC, truncated to the second"
+    },
+    "kind": {
+      "enum": [
+        "tool_call",
+        "prompt",
+        "coverage_gap",
+        "sensor_start",
+        "kernel_event",
+        "usage",
+        "endpoint_check"
+      ]
+    },
+    "hook_event": {
+      "enum": [
+        "PreToolUse",
+        "UserPromptSubmit"
+      ]
+    },
+    "tool_class": {
+      "enum": [
+        "shell",
+        "web_fetch",
+        "web_search",
+        "mcp",
+        "file_read",
+        "file_write",
+        "agent",
+        "other"
+      ]
+    },
+    "tool_name": {
+      "enum": [
+        "Bash",
+        "Read",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch",
+        "Task",
+        "Agent",
+        "TodoWrite",
+        "Skill",
+        "mcp",
+        "other"
+      ],
+      "description": "Published Claude Code tool names only; MCP and custom tools collapse to mcp/other"
+    },
+    "mcp_server_hmac": {
+      "$ref": "#/$defs/hex64"
+    },
+    "permission_mode": {
+      "enum": [
+        "default",
+        "plan",
+        "acceptEdits",
+        "auto",
+        "dontAsk",
+        "bypassPermissions",
+        "other"
+      ]
+    },
+    "subagent": {
+      "type": "boolean"
+    },
+    "decision": {
+      "enum": [
+        "none",
+        "ask",
+        "deny",
+        "block"
+      ],
+      "description": "none = sensor gave no opinion; Claude Code's own permission flow applied"
+    },
+    "rule_ids": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "enum": [
+          "aiw.bash.reverse_shell",
+          "aiw.bash.obfuscated_exec",
+          "aiw.bash.download_exec",
+          "aiw.bash.data_loss",
+          "aiw.bash.live_change",
+          "aiw.egress.file_upload",
+          "aiw.secret.command",
+          "aiw.host.persistence",
+          "aiw.host.privilege",
+          "aiw.host.defence_off",
+          "aiw.guard.tamper",
+          "aiw.guard.agent_settings",
+          "aiw.bash.destructive",
+          "aiw.bash.disk_wipe",
+          "aiw.bash.pipe_to_shell",
+          "aiw.bash.force_push_protected",
+          "aiw.egress.unknown_host",
+          "aiw.secret.path_access",
+          "aiw.secret.in_tool_input",
+          "aiw.secret.in_prompt",
+          "aiw.mcp.unapproved_server",
+          "aiw.intel.dest",
+          "aiw.intel.package",
+          "aiw.kernel.secret_access",
+          "aiw.kernel.port_squat",
+          "aiw.kernel.kernel_code",
+          "aiw.kernel.ptrace",
+          "aiw.kernel.settings_write",
+          "aiw.kernel.unguarded_agent",
+          "aiw.kernel.unaccounted_shell",
+          "aiw.kernel.unaccounted_connect",
+          "aiw.kernel.sensor_contact",
+          "aiw.endpoint.dns_out_of_range",
+          "aiw.endpoint.hosts_override",
+          "aiw.endpoint.base_url_override",
+          "aiw.endpoint.tls_untrusted",
+          "aiw.endpoint.pin_mismatch",
+          "aiw.endpoint.tls_inspected",
+          "aiw.endpoint.ca_changed",
+          "aiw.endpoint.redirect_attempt",
+          "aiw.endpoint.spoof_active",
+          "aiw.policy.package",
+          "aiw.policy.package_unlisted",
+          "aiw.policy.mcp",
+          "aiw.policy.mcp_unlisted",
+          "aiw.sandbox.leave",
+          "aiw.sandbox.project"
+        ]
+      }
+    },
+    "risk_score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "input_size_bucket": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 40,
+      "description": "ceil(log2(bytes)); hides exact length"
+    },
+    "dest_host_hmacs": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/hex64"
+      },
+      "description": "HMACs of destination host names; for kind kernel_event, of the destination IP address; for kind endpoint_check, of the Anthropic host name checked"
+    },
+    "session_hmac": {
+      "$ref": "#/$defs/hex64",
+      "description": "HMAC of the Claude Code session ID; for kind kernel_event, HMAC of the launcher run ID"
+    },
+    "actor_hmac": {
+      "$ref": "#/$defs/hex64"
+    },
+    "prompt_blocking": {
+      "type": "boolean"
+    },
+    "latency_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "gap_seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "evidence_hash": {
+      "$ref": "#/$defs/hex64",
+      "description": "Hash of the salted local evidence record; links SaaS findings to sealed evidence"
+    },
+    "sandbox": {
+      "enum": [
+        "on",
+        "off",
+        "cannot_start",
+        "unknown"
+      ],
+      "description": "tool_class shell only. Whether Claude Code's settings turn its own sandbox on"
+    },
+    "sandbox_left": {
+      "type": "boolean",
+      "description": "tool_class shell only. The command asked to run outside the sandbox"
+    },
+    "sandbox_loosened": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "enum": [
+          "excluded_commands",
+          "excluded_commands_by_project",
+          "write_paths",
+          "write_paths_by_project",
+          "network",
+          "network_by_project",
+          "weaker_mode",
+          "weaker_mode_by_project"
+        ]
+      },
+      "description": "tool_class shell only. Kinds of settings that loosen the sandbox, never their values"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^(other|claude-(opus|sonnet|haiku|fable)-[0-9]{1,2}(-[0-9]{1,2})?|claude-[0-9](-[0-9])?-(opus|sonnet|haiku))$",
+      "description": "kind usage only. Published Claude model ID after removing cloud prefixes, date stamps and context suffixes; anything else is other"
+    },
+    "query_source": {
+      "enum": [
+        "main",
+        "subagent",
+        "auxiliary",
+        "plugin_model_complete",
+        "plugin_model_classify",
+        "other"
+      ],
+      "description": "kind usage only. Claude Code's query_source, folded to the five values it documents for metrics (sdk and repl_main_thread are main; compact and generate_session_title are auxiliary; agent* is subagent); unknown values become other"
+    },
+    "speed": {
+      "enum": [
+        "fast",
+        "normal"
+      ],
+      "description": "kind usage only"
+    },
+    "effort": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "kind usage only"
+    },
+    "requests": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. API requests in the minute"
+    },
+    "api_errors": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. API errors in the minute"
+    },
+    "rate_limited": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. API errors with status 429"
+    },
+    "tokens_in": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Input tokens"
+    },
+    "tokens_out": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Output tokens"
+    },
+    "tokens_cache_read": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Cache read tokens"
+    },
+    "tokens_cache_write": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Cache creation tokens"
+    },
+    "cost_usd_micros": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Claude Code's estimated cost, in millionths of a US dollar"
+    },
+    "duration_ms_p50": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Median request duration in the minute"
+    },
+    "ttft_ms_p50": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Median time to first token in the minute"
+    },
+    "active_seconds_user": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Seconds of user activity"
+    },
+    "active_seconds_cli": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Seconds of CLI activity"
+    },
+    "lines_added": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Lines added by Claude Code"
+    },
+    "lines_removed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Lines removed by Claude Code"
+    },
+    "commits": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Commits made by Claude Code"
+    },
+    "prs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Pull requests opened by Claude Code"
+    },
+    "edits_accepted": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Edit tool suggestions accepted"
+    },
+    "edits_rejected": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1099511627776,
+      "description": "kind usage only. Edit tool suggestions rejected"
+    }
+  }
+}

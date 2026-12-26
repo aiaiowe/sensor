@@ -9,6 +9,8 @@
 //	                                      test command and list recent blocks
 //	aiaiowe-sensor hosts [list | trust HOST... | forget HOST... | forget -all]
 //	                                      hosts you have approved
+//	aiaiowe-sensor targets [list | trust TARGET... | forget TARGET... | forget -all]
+//	                                      test accounts and clusters that you named
 //	aiaiowe-sensor project [list | check [DIR] | trust [DIR] | forget [DIR]]
 //	                                      project settings you have accepted
 //	aiaiowe-sensor init -dir DIR          create config, keys and token
@@ -55,6 +57,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/knownprojects"
+	"github.com/aiaiowe/sensor/internal/knowntargets"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
@@ -96,6 +99,8 @@ func main() {
 		err = cmdProject(os.Args[2:])
 	case "hosts":
 		err = cmdHosts(os.Args[2:])
+	case "targets":
+		err = cmdTargets(os.Args[2:])
 	case "contact":
 		err = cmdContact(os.Args[2:])
 	case "ask":
@@ -134,7 +139,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hook-send|hosts|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hook-send|hosts|targets|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -337,6 +342,10 @@ func cmdServe(args []string) error {
 	eng.Projects, err = knownprojects.Open(c.KnownProjects)
 	if err != nil {
 		log.Warn("accepted project settings unreadable; asking again", "err", err)
+	}
+	eng.Targets, err = knowntargets.Open(c.KnownTargets)
+	if err != nil {
+		log.Warn("test targets unreadable; asking about every live change", "err", err)
 	}
 	home, _ := os.UserHomeDir()
 	eng.ProjectScan = *projectScan(c, home)

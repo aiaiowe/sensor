@@ -15,6 +15,7 @@ var Advice = map[string]string{
 	BashReverseShell:      "Stop this session and find out what the agent just read: a web page, issue or file may be giving it orders.",
 	BashDownloadRun:       "Say no, read the downloaded file, then allow it if it is what you expect.",
 	BashDataLoss:          "Check the target and that a backup exists. Say no if you did not ask for this.",
+	BashLiveChange:        liveAdvice,
 	BashForcePush:         "Push to a branch and open a pull request.",
 	EgressUnknownHost:     "Say yes only if you know this host and expected the agent to use it. See approved hosts: aiaiowe-sensor hosts",
 	EgressUpload:          "Check which file is leaving and where it is going. Say no if you did not ask for this.",
@@ -32,6 +33,8 @@ var Advice = map[string]string{
 	HostDefenceOff:        "Say no unless you asked for this, and turn it back on afterwards.",
 	GuardTamper:           "If you want to change or remove the sensor, do it yourself in your own terminal.",
 	GuardAgentSettings:    "Read the change. Say no if it gives the agent more access than you meant.",
+	SandboxLeave:          "If you do not see why it needs more than the project folder, say no and ask the agent. To forbid this for good: /sandbox, Overrides, Strict sandbox mode.",
+	SandboxProject:        "Read the setting. Say no if you did not make it yourself and do not see why this project needs it.",
 	PolicyPackage:         "Ask whoever runs your organisation's policy about this package.",
 	PolicyPackageUnlisted: "Ask whoever runs your organisation's policy to add this package.",
 	PolicyMCP:             "Ask whoever runs your organisation's policy about this server.",
@@ -39,19 +42,21 @@ var Advice = map[string]string{
 }
 
 const (
-	bombReason    = "This is a fork bomb: it starts copies of itself until the machine stops. AIAIOWE policy blocks it."
-	bombAdvice    = "To write about one in a file, have the agent use its Edit or Write tool."
-	verbReason    = "This starts the AIAIOWE sensor, but which of its commands is not written out here, so AIAIOWE cannot tell whether it changes the sensor. Write the command out, such as aiaiowe-sensor check."
-	scriptAdvice  = "This is in a file that the command runs, not in the command. Open the file at that line, and say no unless you know it and want it to run."
-	scriptDenied  = "This is in a file that the command runs, not in the command. Open the file at that line."
-	decodesReason = "This inline script decodes a text and also starts a program. The two may have nothing to do with each other, but AIAIOWE cannot rule out that it runs what it decodes."
-	decodesAdvice = "Say yes if you can see what it decodes and which program it starts. If not, say no and ask the agent."
-	scriptsReason = "This command runs more script files than AIAIOWE reads for one call, or they took too long to read, so not all of them were checked."
-	partReason    = "AIAIOWE could not read all of this script file: a part of it is broken or unusual, or it holds more commands than are read. The rest was not checked."
-	partAdvice    = "Open the file and look at it before you say yes."
-	scriptsAdvice = "Say no and have the agent run them in smaller groups, or read the rest yourself."
-	unreadReason  = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
-	unreadAdvice  = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."
+	bombReason         = "This is a fork bomb: it starts copies of itself until the machine stops. AIAIOWE policy blocks it."
+	bombAdvice         = "To write about one in a file, have the agent use its Edit or Write tool."
+	leaveUnknownReason = "The agent wants to run this command outside Claude Code's sandbox. AIAIOWE cannot tell whether that sandbox is on here. If it is, the command could then write to any of your files and reach any host."
+	openedReason       = "The command asks Claude Code to open its sandbox, if that is on, to a network destination that is not on the AIAIOWE egress allow-list."
+	verbReason         = "This starts the AIAIOWE sensor, but which of its commands is not written out here, so AIAIOWE cannot tell whether it changes the sensor. Write the command out, such as aiaiowe-sensor check."
+	scriptAdvice       = "This is in a file that the command runs, not in the command. Open the file at that line, and say no unless you know it and want it to run."
+	scriptDenied       = "This is in a file that the command runs, not in the command. Open the file at that line."
+	decodesReason      = "This inline script decodes a text and also starts a program. The two may have nothing to do with each other, but AIAIOWE cannot rule out that it runs what it decodes."
+	decodesAdvice      = "Say yes if you can see what it decodes and which program it starts. If not, say no and ask the agent."
+	scriptsReason      = "This command runs more script files than AIAIOWE reads for one call, or they took too long to read, so not all of them were checked."
+	partReason         = "AIAIOWE could not read all of this script file: a part of it is broken or unusual, or it holds more commands than are read. The rest was not checked."
+	partAdvice         = "Open the file and look at it before you say yes."
+	scriptsAdvice      = "Say no and have the agent run them in smaller groups, or read the rest yourself."
+	unreadReason       = "Part of this command is not complete shell, or is too long or nested to read, so AIAIOWE cannot tell what it would run."
+	unreadAdvice       = "Say no and have the agent write it more simply: finished quotes, fewer nested commands, long text in a file."
 )
 
 // secretAdvice picks the next step that fits the credential file p names.

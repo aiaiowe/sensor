@@ -598,6 +598,12 @@ var runners = map[string]string{"uv": "run", "poetry": "run", "pipenv": "run", "
 var keywords = map[string]bool{"if": true, "then": true, "elif": true, "else": true, "do": true, "while": true, "until": true, "!": true, "{": true, "}": true, "fi": true, "done": true, "esac": true,
 	"always": true, "noglob": true, "nocorrect": true, "-": true, "end": true}
 
+// Unwrap drops sudo, env, timeout and the like in front of a command.
+func Unwrap(args []Word) []Word {
+	rest, _ := unwrap(args)
+	return rest
+}
+
 // unwrap drops keywords and wrappers, so Args[0] is what really runs. xargs
 // is kept as a trailing marker because its input matters: see XArgs.
 // assign holds the NAME=value words given to env or sudo.

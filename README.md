@@ -8,6 +8,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 
 * **Decides inline.** `PreToolUse` and `UserPromptSubmit` hooks POST to the sensor on `127.0.0.1`. Rules flag destructive shell commands, pipe-to-shell installs, force-pushes to protected branches, network destinations outside an allow-list ([asked once, then remembered](docs/known-hosts.md), like ssh), credential file access, secrets in tool input, and unapproved MCP servers. The sensor answers `deny`, `ask` or no opinion. It never answers `allow`, so it can only narrow what Claude Code may do.
 * **Sends back what you cannot read.** If a reply asks you to paste or click something encoded, hidden or misleading, it goes back to the agent once, with the decoded text, to be explained. Replies stay on your machine ([docs/replies.md](docs/replies.md)).
+* **Asks before a command changes something live.** `terraform apply`, a CloudFormation deploy, `kubectl apply` and [others on this list](docs/dangerous-commands.md): you see the target, what the command does in plain words, and decide. [How it works](docs/live-changes.md).
 * **Reads the Dockerfiles that the agent writes.** A base image without security fixes goes back to the agent once; if it insists, you see why and decide. Packages in the file, and Linux packages that a command installs, are compared with the threat feed ([docs/dockerfiles.md](docs/dockerfiles.md)).
 * **Refuses imitations of itself.** If the agent's question, plan or description of a command looks like a notice from the sensor, it is refused and the agent is asked to use its own words ([docs/who-is-asking.md](docs/who-is-asking.md)).
 * **Asks about what you cannot see.** Before a command runs a script that is mostly encoded text or that a tool has scrambled, sends a mail or message as you, or opens a link that starts another app, and before the agent writes a file that starts a command when a project is opened ([docs/detection.md](docs/detection.md)).
@@ -90,7 +91,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |
 | `cmd/trustcheck`, `internal/trust` | Verify signed history from a pinned genesis commit ([docs/trust.md](docs/trust.md)) |
 | `internal/words` | Four words to compare instead of a hash: contact cards and genesis IDs ([docs/trust.md](docs/trust.md)) |
-| `internal/rules` | Rules engine and rule registry |
+| `internal/rules` | Rules engine and rule registry, also what the settings say about Claude Code's own sandbox ([docs/sandbox.md](docs/sandbox.md)) |
 | `internal/help` | Ask a contact: cards, reports, redaction, sealing ([docs/ask-a-contact.md](docs/ask-a-contact.md)) |
 | `internal/endpoint`, `cmd/endpointscheck` | Anthropic endpoint spoofing checks and the daily manifest check ([docs/endpoints.md](docs/endpoints.md)) |
 | `internal/intel` | Signed threat-intel feed: verify, fetch, match ([docs/intel.md](docs/intel.md)) |

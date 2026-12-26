@@ -20,14 +20,14 @@ One JSON object per line, append-only, file mode `0600`.
 | `time` | RFC 3339 nano, UTC | |
 | `prev_hash` | hex64 | `hash` of the previous record; 64 zeros for the first |
 | `salt` | hex32 | 128 random bits, so the hash can't be used to confirm guessed content |
-| `body` | object | `kind` (`hook`, `reply`, `coverage_gap` and others), `input` (the raw hook JSON; for `reply` only the session ID, the hook event and the tool name), `hits`, `decision`, `reply` (why words for the person were sent back or refused, and the size in bytes of what was read, or, for a refused question, plan or command, of the lines that matched; never the text), `dest_hosts`, `latency_us`, `actor`, `gap` |
+| `body` | object | `kind` (`hook`, `reply`, `coverage_gap` and others), `input` (the raw hook JSON; for `reply` only the session ID, the hook event and the tool name), `hits`, `decision`, `reply` (why words for the person were sent back or refused, and the size in bytes of what was read, or, for a refused question, plan or command, of the lines that matched; never the text), `dest_hosts`, `sandbox` (what the settings say about Claude Code's own sandbox, and the file that turns it on or off; `left`: the command asked to run outside it; `loosened`: which kinds of settings loosen it), `latency_us`, `actor`, `gap` |
 | `hash` | hex64 | SHA-256 over length-prefixed `"aiaiowe.evidence.v0"`, `seq`, `time`, `prev_hash`, `salt`, `body` |
 
 `aiaiowe-sensor verify-evidence FILE` checks every link. Editing, deleting or reordering a record breaks the chain. Removing records from the end is not detected by the chain alone; hourly Merkle anchoring (evidence vault v0) closes that gap.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v6.json`](../schema/egress-event.v6.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v7.json`](../schema/egress-event.v7.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -44,15 +44,18 @@ Machine-readable contract: [`schema/egress-event.v6.json`](../schema/egress-even
 | `permission_mode` | enum | Claude Code permission mode |
 | `subagent` | bool | |
 | `decision` | enum | `none` (no opinion), `ask`, `deny`, `block` |
-| `rule_ids` | enum list, ≤16 | Published rule IDs only |
+| `rule_ids` | enum list, ≤16 | Published rule IDs only, the strictest first if there are more |
 | `risk_score` | 0–100 | Highest severity of the rules that matched |
 | `input_size_bucket` | 0–40 | `ceil(log2(bytes))`: exact sizes not sent |
-| `dest_host_hmacs` | hex64 list, ≤16 | Keyed hashes of network destinations (host names; for `kernel_event`, the IP address; for `endpoint_check`, the Anthropic host checked) |
+| `dest_host_hmacs` | hex64 list, ≤16 | Keyed hashes of network destinations (host names, or a pattern such as `*.a.example` that a command asks the sandbox to open; for `kernel_event`, the IP address; for `endpoint_check`, the Anthropic host checked). 16 can stand for more: the hosts that drew a question come first |
 | `session_hmac`, `actor_hmac` | hex64 | Keyed hashes of session ID and local user (for `kernel_event`, `session_hmac` hashes the launcher run ID) |
 | `prompt_blocking` | bool | Whether the org has opted in |
 | `latency_us` | int | Decision latency, for the p99 SLO |
 | `gap_seconds` | int | Coverage-gap length |
 | `evidence_hash` | hex64 | Links a finding to its sealed local record |
+| `sandbox` | enum | `tool_class` `shell` only, as the next two. What the settings say about Claude Code's own sandbox: `on`, `off`, `cannot_start`, `unknown` ([sandbox.md](sandbox.md)) |
+| `sandbox_left` | bool | The command asked to run outside it, and it is on, or nobody can tell, which includes `cannot_start`. False if the sandbox is off or lets nothing leave |
+| `sandbox_loosened` | enum list, ≤8 | Which kinds of settings loosen it: `excluded_commands`, `write_paths`, `network`, `weaker_mode`, each with `_by_project` added when a file in the project's folder did it. Never a command, path, host or project name |
 | `model` | pattern | `usage` only. A published Claude model ID (`claude-opus-5-5`), with cloud prefixes, dates and context suffixes removed, or `other` |
 | `query_source`, `speed`, `effort` | enum | `usage` only. Claude Code's own values; `query_source` is folded to the five values Claude Code documents (`main`, `subagent`, `auxiliary`, `plugin_model_complete`, `plugin_model_classify`), and anything unknown becomes `other` |
 | `requests`, `api_errors`, `rate_limited`, `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write`, `cost_usd_micros`, `duration_ms_p50`, `ttft_ms_p50`, `active_seconds_user`, `active_seconds_cli`, `lines_added`, `lines_removed`, `commits`, `prs`, `edits_accepted`, `edits_rejected` | int, 0 to 2^40 | `usage` only. Sums for one minute (medians for the two `_p50` fields). Counts reveal volume, not content. See [usage.md](usage.md) |
@@ -91,6 +94,7 @@ A change to the egress contract is a breaking change to a public promise. It nee
 
 | Version | Date | Change |
 | :- | :- | :- |
+| `aiaiowe.egress.v7` | 2026-12-26 | Three fields for shell calls, `sandbox`, `sandbox_left` and `sandbox_loosened`, and two rule IDs, `aiw.sandbox.leave` and `aiw.sandbox.project`, for Claude Code's own sandbox ([sandbox.md](sandbox.md)). Enums and a bool. The settings behind them, and their values, stay on the machine. One more rule ID, `aiw.bash.live_change`, for commands that change something live ([live-changes.md](live-changes.md)). The command, its target and the names of test targets stay on the machine. Kept: v6 at [`schema/egress-event.v6.json`](../schema/egress-event.v6.json). |
 | `aiaiowe.egress.v6` | 2026-12-21 | Eleven rule IDs for the attack-surface audit ([detection.md](detection.md)): four more `aiw.bash.*`, `aiw.egress.file_upload`, `aiw.secret.command`, three `aiw.host.*` and two `aiw.guard.*`. No new fields. Kept: v5 at [`schema/egress-event.v5.json`](../schema/egress-event.v5.json). |
 | `aiaiowe.egress.v5` | 2026-12-21 | Four rule IDs `aiw.policy.*` for the organisation policy ([policy.md](policy.md)). No new fields. The package or MCP server behind a hit stays in local evidence. Kept: v4 at [`schema/egress-event.v4.json`](../schema/egress-event.v4.json). |
 | `aiaiowe.egress.v4` | 2026-12-21 | Kind `endpoint_check` and nine rule IDs `aiw.endpoint.*` for Anthropic endpoint spoofing checks ([endpoints.md](endpoints.md)). No new fields. The address, certificate issuer and file behind a finding stay in local evidence; the host leaves only as an HMAC. Kept: v3 at [`schema/egress-event.v3.json`](../schema/egress-event.v3.json). |

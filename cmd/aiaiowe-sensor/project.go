@@ -46,7 +46,7 @@ func cmdProject(args []string) error {
 // that both see the same.
 func projectScan(c *config.Config, home string) *rules.ProjectScan {
 	chk := &endpoint.Checker{M: endpoint.Builtin(), C: c.Endpoint}
-	return &rules.ProjectScan{Home: home, ApprovedHost: chk.Approved, Pinned: managedNames}
+	return &rules.ProjectScan{Home: home, ApprovedHost: chk.Approved, Pinned: managedNames, Managed: managedSettingsPath(runtime.GOOS)}
 }
 
 // managedNames are the names that this machine's managed settings set. They
@@ -109,7 +109,7 @@ func project(w io.Writer, s *knownprojects.Store, scan *rules.ProjectScan, args 
 		}
 		found := scan.Find(dir)
 		if len(found) == 0 {
-			fmt.Fprintln(w, "Nothing to accept: no Claude Code settings here choose a program or a server.")
+			fmt.Fprintln(w, "Nothing to accept: no Claude Code settings here choose a program or a server, or loosen a sandbox that you use.")
 			return nil
 		}
 		var es []knownprojects.Entry
@@ -121,13 +121,15 @@ func project(w io.Writer, s *knownprojects.Store, scan *rules.ProjectScan, args 
 			fmt.Fprintf(w, "%s (%s)\n", notice.Exact(rules.KindFile, p.Dir), state)
 			for _, i := range p.Items {
 				what := "chooses what runs"
-				t := i.Name + "=" + i.Value
-				if i.Server {
+				t := i.Name + "=" + rules.HideInSetting(i.Value)
+				if i.Sandbox != "" {
+					what = "loosens Claude Code's sandbox"
+				} else if i.Server {
 					what = "decides who can read the conversation"
 				} else if i.Unread {
 					what, t = "cannot be checked", i.Value
 				}
-				fmt.Fprintf(w, "  %s: %s\n    %s\n", filepath.Base(i.File), notice.Printable(rules.RedactSecrets(t, "(secret)"), 400), what)
+				fmt.Fprintf(w, "  %s: %s\n    %s\n", filepath.Base(i.File), notice.Printable(rules.HidePasswords(t), 400), what)
 			}
 			es = append(es, p.Entry())
 		}

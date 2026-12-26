@@ -4,7 +4,7 @@
 // Package features turns a local hook event into the egress record: the
 // only data that ever leaves the customer boundary.
 //
-// The egress contract (schema/egress-event.v6.json, docs/schema.md) is
+// The egress contract (schema/egress-event.v7.json, docs/schema.md) is
 // enforced three ways:
 //  1. The Event type has no free-text fields. Every string field carries an
 //     `egress` tag naming its validator (enum, hex64, rule, ...).
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/bits"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,10 +31,10 @@ import (
 )
 
 // SchemaVersion is the published egress schema identifier.
-const SchemaVersion = "aiaiowe.egress.v6"
+const SchemaVersion = "aiaiowe.egress.v7"
 
 // Event is the egress record. Adding a field is a schema change: update
-// schema/egress-event.v6.json, docs/schema.md and Validate together.
+// schema/egress-event.v7.json, docs/schema.md and Validate together.
 type Event struct {
 	SchemaVersion   string   `json:"schema_version" egress:"enum"`
 	EventID         string   `json:"event_id" egress:"uuid"`
@@ -59,6 +60,12 @@ type Event struct {
 	LatencyMicros   int      `json:"latency_us"`
 	GapSeconds      int      `json:"gap_seconds,omitempty"`
 	EvidenceHash    string   `json:"evidence_hash,omitempty" egress:"hex64"`
+
+	// Claude Code's own sandbox (shell calls only, egress v7), as its settings
+	// describe it: never a path, host, command or project.
+	Sandbox         string   `json:"sandbox,omitempty" egress:"enum"`
+	SandboxLeft     bool     `json:"sandbox_left,omitempty"`
+	SandboxLoosened []string `json:"sandbox_loosened,omitempty" egress:"enum"`
 
 	// Usage fields (kind usage only, egress v3): one-minute rollups of
 	// Claude Code's OpenTelemetry data. Counts and enums only.
@@ -107,7 +114,10 @@ var enums = map[string]map[string]bool{
 	"Decision":       set("none", "ask", "deny", "block"),
 	"QuerySource":    set("", "main", "subagent", "auxiliary", "plugin_model_complete", "plugin_model_classify", "other"),
 	"Speed":          set("", "fast", "normal"),
-	"Effort":         set("", "low", "medium", "high", "xhigh", "max"),
+	"Sandbox":        set("", rules.SandboxOn, rules.SandboxOff, rules.SandboxCannotStart, rules.SandboxUnknown),
+	"SandboxLoosened": set(rules.LooseCommands, rules.LooseCommands+rules.ByProject, rules.LooseWrites, rules.LooseWrites+rules.ByProject,
+		rules.LooseNetwork, rules.LooseNetwork+rules.ByProject, rules.LooseMode, rules.LooseMode+rules.ByProject),
+	"Effort": set("", "low", "medium", "high", "xhigh", "max"),
 }
 
 // builtinTools are Claude Code tool names published by Anthropic. Anything
@@ -171,10 +181,25 @@ func (x *Extractor) FromHook(in *hook.Input, res rules.Result, decision string, 
 		ev.ActorHMAC = x.HMAC("actor", actor)
 	}
 	ev.EvidenceHash = evidenceHash
-	for _, h := range res.Hits {
+	// A full list ends early: first what stops the call, and the new hosts.
+	hits := slices.Clone(res.Hits)
+	slices.SortStableFunc(hits, func(a, b rules.Hit) int { return int(b.Action) - int(a.Action) })
+	if len(hits) <= maxList {
+		hits = res.Hits
+	}
+	for _, h := range hits[:min(len(hits), maxList)] {
 		ev.RuleIDs = append(ev.RuleIDs, h.RuleID)
 	}
-	for _, h := range res.DestHosts {
+	hosts := res.DestHosts
+	if len(hosts) > maxList {
+		hosts = slices.Clone(res.NewHosts)
+		for _, h := range res.DestHosts {
+			if !slices.Contains(res.NewHosts, h) {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	for _, h := range hosts[:min(len(hosts), maxList)] {
 		ev.DestHostHMACs = append(ev.DestHostHMACs, x.HMAC("host", h))
 	}
 	switch in.HookEventName {
@@ -189,6 +214,9 @@ func (x *Extractor) FromHook(in *hook.Input, res rules.Result, decision string, 
 		ev.ToolName, ev.ToolClass = name, class
 		if name == "mcp" {
 			ev.MCPServerHMAC = x.HMAC("mcp", mcpServer(in.ToolName))
+		}
+		if b := res.Sandbox; b != nil && ev.ToolClass == "shell" {
+			ev.Sandbox, ev.SandboxLeft, ev.SandboxLoosened = b.State, res.LeavesSandbox, b.Kinds()
 		}
 	}
 	return ev
@@ -260,6 +288,9 @@ func (x *Extractor) base(now time.Time) Event {
 	}
 }
 
+// maxList is how many rules or hosts one event names.
+const maxList = 16
+
 // Validate enforces the egress contract on one record.
 func (e *Event) Validate() error {
 	checkEnum := func(field, v string) error {
@@ -271,7 +302,7 @@ func (e *Event) Validate() error {
 	for field, v := range map[string]string{
 		"SchemaVersion": e.SchemaVersion, "Kind": e.Kind, "HookEvent": e.HookEvent,
 		"ToolClass": e.ToolClass, "ToolName": e.ToolName, "PermissionMode": e.PermissionMode,
-		"Decision": e.Decision, "QuerySource": e.QuerySource, "Speed": e.Speed, "Effort": e.Effort,
+		"Decision": e.Decision, "QuerySource": e.QuerySource, "Speed": e.Speed, "Effort": e.Effort, "Sandbox": e.Sandbox,
 	} {
 		if err := checkEnum(field, v); err != nil {
 			return err
@@ -294,12 +325,23 @@ func (e *Event) Validate() error {
 			return fmt.Errorf("egress: hash field not hex64")
 		}
 	}
-	if len(e.DestHostHMACs) > 16 || len(e.RuleIDs) > 16 {
+	if len(e.DestHostHMACs) > maxList || len(e.RuleIDs) > maxList {
 		return fmt.Errorf("egress: list too long")
 	}
 	for _, id := range e.RuleIDs {
 		if _, ok := rules.Registry[id]; !ok {
 			return fmt.Errorf("egress: unknown rule id")
+		}
+	}
+	if (e.Sandbox != "" || e.SandboxLeft || e.SandboxLoosened != nil) && e.ToolClass != "shell" {
+		return fmt.Errorf("egress: sandbox field on a call that is no shell command")
+	}
+	if len(e.SandboxLoosened) > len(enums["SandboxLoosened"]) {
+		return fmt.Errorf("egress: list too long")
+	}
+	for _, k := range e.SandboxLoosened {
+		if err := checkEnum("SandboxLoosened", k); err != nil {
+			return err
 		}
 	}
 	if err := e.validateUsage(); err != nil {
