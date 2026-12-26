@@ -128,6 +128,12 @@ ones go. If you also turn the feed or project chat on or off while going back,
 the older version writes `sensor.json` anew and drops switches that it does not
 know, such as `app_links_off`. Look at them after the next upgrade.
 
+An older version does not start if `sensor.json` changes a rule that it does not
+know. Remove that line from `overrides` first, for example
+`aiw.bash.live_change` ([live-changes.md](live-changes.md)) or `aiw.sandbox.leave`
+([sandbox.md](sandbox.md)). If you forget, the installer stops before it changes
+anything and names the rules.
+
 ## Limits
 
 * The kernel layer on macOS needs Full Disk Access, which macOS ties to the

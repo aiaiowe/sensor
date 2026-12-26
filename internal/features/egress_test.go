@@ -75,6 +75,33 @@ func TestNoContentLeaks(t *testing.T) {
 	if r := eng.Evaluate(inputs[len(inputs)-1]); len(r.Hits) != 1 || len(r.Scripts) != 1 {
 		t.Fatalf("the script was not judged: %+v", r)
 	}
+	// Settings that loosen the sandbox: only that they do, and how, leaves.
+	home := t.TempDir()
+	app := filepath.Join(home, "canaryuser")
+	for f, text := range map[string]string{
+		filepath.Join(home, ".claude", "settings.json"): `{"sandbox":{"enabled":true}}`,
+		filepath.Join(app, ".claude", "settings.json"):  `{"sandbox":{"excludedCommands":["CANARYsecretcmd"],"network":{"allowedDomains":["canary-host.example"]}}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng.ProjectScan = rules.ProjectScan{Home: home, GOOS: "darwin"}
+	for _, tool := range []string{"Bash", "Monitor"} {
+		in := &hook.Input{HookEventName: "PreToolUse", SessionID: "canary_session_id2", CWD: app, ToolName: tool, ToolInput: json.RawMessage(`{"command":"CANARYsecretcmd","dangerouslyDisableSandbox":true}`)}
+		ev := x.FromHook(in, eng.Evaluate(in), "ask", "", false, 0, "", time.Now())
+		if tool == "Monitor" { // sent as "other", and the fields would tell it apart
+			if ev.Sandbox != "" || ev.SandboxLeft || ev.SandboxLoosened != nil {
+				t.Errorf("%s: %+v", tool, ev)
+			}
+		} else if ev.Sandbox != "on" || !ev.SandboxLeft || strings.Join(ev.SandboxLoosened, " ") != "excluded_commands_by_project network_by_project" {
+			t.Errorf("%s: %+v", tool, ev)
+		}
+		inputs = append(inputs, in)
+	}
 	for _, in := range inputs {
 		res := eng.Evaluate(in)
 		ev := x.FromHook(in, res, "deny", "canaryuser", false, 3*time.Millisecond, strings.Repeat("a", 64), time.Now())
@@ -94,11 +121,14 @@ func TestValidateRejectsTampering(t *testing.T) {
 	x := mustExtractor(t)
 	base := x.SensorStart(time.Now())
 	cases := map[string]func(e *Event){
-		"free text tool":  func(e *Event) { e.ToolName = "cat ~/.ssh/id_rsa" },
-		"unknown rule":    func(e *Event) { e.RuleIDs = []string{"secret: AKIA..."} },
-		"non-hex hash":    func(e *Event) { e.SessionHMAC = "my-session" },
-		"bad time":        func(e *Event) { e.Time = "2026-12-19T10:00:00.123456789Z" },
-		"score too large": func(e *Event) { e.RiskScore = 1000 },
+		"free text tool":    func(e *Event) { e.ToolName = "cat ~/.ssh/id_rsa" },
+		"unknown rule":      func(e *Event) { e.RuleIDs = []string{"secret: AKIA..."} },
+		"non-hex hash":      func(e *Event) { e.SessionHMAC = "my-session" },
+		"bad time":          func(e *Event) { e.Time = "2026-12-19T10:00:00.123456789Z" },
+		"sandbox elsewhere": func(e *Event) { e.Sandbox = "on" },
+		"sandbox state":     func(e *Event) { e.Kind, e.ToolClass, e.Sandbox = "tool_call", "shell", "docker *" },
+		"sandbox kind":      func(e *Event) { e.Kind, e.ToolClass, e.SandboxLoosened = "tool_call", "shell", []string{"docker *"} },
+		"score too large":   func(e *Event) { e.RiskScore = 1000 },
 	}
 	for name, mut := range cases {
 		e := base

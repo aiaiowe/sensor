@@ -6,7 +6,7 @@ Three voices can ask you something while an agent works: Claude Code, the sensor
 | :- | :- |
 | "Hook PreToolUse:Bash requires confirmation", with our reason under it, for example `HOST:  docs.example` | A hook. The sensor is one. With our managed settings it is the only one that Claude Code runs |
 | A dialog without that line | Claude Code itself: its own permission question |
-| The description above the command in either dialog | **The agent** |
+| The description above the command in either dialog | **The agent**. One exception: if the title says "unsandboxed" and the sensor asks, the sensor's reason stands there instead ([sandbox.md](sandbox.md)) |
 | A question with choices to pick from, not about running a command | **The agent** |
 | "PreToolUse:Bash says:" and a coloured label such as `BLOCKED` | A hook, after the fact |
 | Anything in the chat, in any colour | **The agent** |

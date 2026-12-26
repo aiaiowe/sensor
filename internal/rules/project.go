@@ -50,6 +50,18 @@ type ProjectItem struct {
 	Hold bool
 	// Unread: the file could not be read, and Value says why.
 	Unread bool
+	// Sandbox: how it loosens Claude Code's own sandbox (LooseCommands and so
+	// on), or "".
+	Sandbox string
+	// Count is how many entries Value lists, for Sandbox.
+	Count int
+}
+
+// projectDir is a folder whose settings files count.
+type projectDir struct {
+	dir    string
+	names  []string
+	inside []string // what belongs to the project
 }
 
 // Entry is what the store keeps of p.
@@ -69,6 +81,13 @@ type ProjectScan struct {
 	// Pinned returns the names that the managed settings set. A project cannot
 	// change those, so they are left out. May be nil.
 	Pinned func() map[string]bool
+	// Managed is the managed settings file, or "".
+	Managed string
+	// GOOS, Programs (the folders that hold bwrap and socat) and Temp (the
+	// temporary folders) are for tests.
+	GOOS     string
+	Programs []string
+	Temp     []string
 }
 
 // projectTime bounds one scan. It takes well under a millisecond on a disk
@@ -78,23 +97,39 @@ const projectTime = time.Second
 // Find returns the settings to know of for a session working in the folders
 // cwds, nearest first.
 func (s *ProjectScan) Find(cwds ...string) []ProjectSettings {
-	done := make(chan []ProjectSettings, 1)
+	p, _ := s.Scan(cwds...)
+	return p
+}
+
+// Scan is Find, and what the settings say about Claude Code's own sandbox in
+// the last folder of cwds, where the session began.
+func (s *ProjectScan) Scan(cwds ...string) ([]ProjectSettings, Sandbox) {
+	type result struct {
+		p []ProjectSettings
+		b Sandbox
+	}
+	late := func() ([]ProjectSettings, Sandbox) {
+		return unreadProject(cwds, "the disk does not answer"), Sandbox{State: SandboxUnknown}
+	}
+	done := make(chan result, 1)
 	t := time.NewTimer(projectTime)
 	defer t.Stop()
 	select {
 	case scriptReads <- struct{}{}: // many calls at once take turns
 	case <-t.C:
-		return unreadProject(cwds, "the disk does not answer")
+		return late()
 	}
 	go func() {
 		defer func() { <-scriptReads }()
-		done <- s.find(cwds)
+		var r result
+		r.p, r.b = s.find(cwds)
+		done <- r
 	}()
 	select {
 	case r := <-done:
-		return r
+		return r.p, r.b
 	case <-t.C:
-		return unreadProject(cwds, "the disk does not answer")
+		return late()
 	}
 }
 
@@ -125,7 +160,7 @@ func newProject(dir string, items []ProjectItem, extra string) ProjectSettings {
 	return p
 }
 
-func (s *ProjectScan) find(cwds []string) []ProjectSettings {
+func (s *ProjectScan) find(cwds []string) ([]ProjectSettings, Sandbox) {
 	home := s.Home
 	if r, err := filepath.EvalSymlinks(home); err == nil && home != "" {
 		home = r
@@ -133,70 +168,116 @@ func (s *ProjectScan) find(cwds []string) []ProjectSettings {
 	var out []ProjectSettings
 	var dirs []string // already read
 	var pinned map[string]bool
-	read := func(dir string, inside []string, names ...string) {
-		if dir == home || slices.Contains(dirs, dir) {
-			return
-		}
-		dirs = append(dirs, dir)
-		var items []ProjectItem
-		var broken string
-		for _, name := range names {
-			f := filepath.Join(dir, ".claude", name)
-			is, sum := s.file(f, inside)
-			items, broken = append(items, is...), broken+sum
-		}
-		if len(items) > 0 && pinned == nil {
-			pinned = map[string]bool{}
-			if s.Pinned != nil {
-				pinned = s.Pinned()
-			}
-		}
-		items = slices.DeleteFunc(items, func(i ProjectItem) bool { return !i.Unread && pinned[i.Name] })
-		if len(items) > 0 {
-			out = append(out, newProject(dir, items, broken))
+	sb := Sandbox{State: SandboxUnknown}
+	// Claude Code takes the sandbox's settings from where the session began.
+	if start := cwds[len(cwds)-1]; filepath.IsAbs(start) {
+		if s.Skip != nil && s.Skip(start) {
+			sb = s.sandbox(nil, false)
+			sb.State, sb.Unread = SandboxUnknown, start
+		} else {
+			ds := s.projectDirs(start, home)
+			sb = s.sandbox(ds, s.atHome(ds, home))
 		}
 	}
 	for _, cwd := range cwds {
-		if !filepath.IsAbs(cwd) || s.Skip != nil && s.Skip(cwd) {
+		if !filepath.IsAbs(cwd) {
 			continue
 		}
-		if r, err := filepath.EvalSymlinks(cwd); err == nil {
-			cwd = r
+		if s.Skip != nil && s.Skip(cwd) {
+			continue
 		}
-		// Claude Code reads settings.json where the session started and
-		// settings.local.json at the top of the repository. A hook only tells
-		// where the session is now, so every folder above counts.
-		var up []string
-		for d := filepath.Clean(cwd); d != home; d = filepath.Dir(d) {
-			if d == filepath.Dir(d) && len(up) > 0 {
-				break
-			}
-			up = append(up, d)
-			if d == filepath.Dir(d) {
-				break
-			}
-		}
-		var repos []string
-		for _, d := range up {
-			if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-				repos = append(repos, d)
-			}
-		}
-		for _, d := range up {
-			read(d, append(repos, d), "settings.json", "settings.local.json")
-		}
-		for _, d := range up {
-			// A git worktree uses settings.local.json of the main checkout.
-			b, state := readFile(filepath.Join(d, ".git"), false, s.Skip)
-			if state != scriptJudged {
+		for _, d := range s.projectDirs(cwd, home) {
+			if slices.Contains(dirs, d.dir) {
 				continue
 			}
-			g, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
-			if i := strings.LastIndex(filepath.ToSlash(g), "/.git/worktrees/"); ok && i > 0 && filepath.IsAbs(g) {
-				read(filepath.Clean(g[:i]), append(repos, g[:i]), "settings.local.json")
+			dirs = append(dirs, d.dir)
+			// box is apart, so that turning the sandbox on or off does not
+			// undo a Yes to the rest.
+			var items, box []ProjectItem
+			var broken string
+			for _, name := range d.names {
+				f := filepath.Join(d.dir, ".claude", name)
+				is, sum := s.file(f, d.inside)
+				items, broken = append(items, is...), broken+sum
+				for _, l := range sb.Loose {
+					if sb.Own && sb.State != SandboxCannotStart && l.Project && !l.Quiet && l.File == f {
+						box = append(box, ProjectItem{File: f, Name: l.Name, Value: l.Value, Sandbox: l.Kind, Count: l.Count})
+					}
+				}
 			}
+			if len(items) > 0 && pinned == nil {
+				pinned = map[string]bool{}
+				if s.Pinned != nil {
+					pinned = s.Pinned()
+				}
+			}
+			items = slices.DeleteFunc(items, func(i ProjectItem) bool { return !i.Unread && pinned[i.Name] })
+			if len(items) > 0 {
+				out = append(out, newProject(d.dir, items, broken))
+			}
+			if len(box) > 0 {
+				out = append(out, newProject(d.dir, box, "sandbox"))
+			}
+		}
+	}
+	return out, sb
+}
+
+// atHome reports whether Claude Code reads settings.local.json of the home
+// folder: in a session there, or in a repository that is the home folder.
+func (s *ProjectScan) atHome(ds []projectDir, home string) bool {
+	if len(ds) == 0 {
+		return true
+	}
+	if len(ds[0].inside) > 1 { // in a repository below it
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(home, ".git"))
+	return err == nil
+}
+
+// projectDirs lists the folders whose settings can count for a session in cwd,
+// nearest first.
+func (s *ProjectScan) projectDirs(cwd, home string) []projectDir {
+	if r, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = r
+	}
+	// Claude Code reads settings.json where the session started and
+	// settings.local.json at the top of the repository. A hook only tells
+	// where the session is now, so every folder above counts.
+	var up []string
+	for d := filepath.Clean(cwd); d != home; d = filepath.Dir(d) {
+		if d == filepath.Dir(d) && len(up) > 0 {
 			break
 		}
+		up = append(up, d)
+		if d == filepath.Dir(d) {
+			break
+		}
+	}
+	var repos []string
+	for _, d := range up {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			repos = append(repos, d)
+		}
+	}
+	var out []projectDir
+	for _, d := range up {
+		out = append(out, projectDir{d, []string{"settings.json", "settings.local.json"}, append(slices.Clone(repos), d)})
+	}
+	for _, d := range up {
+		// A git worktree uses settings.local.json of the main checkout.
+		b, state := readFile(filepath.Join(d, ".git"), false, s.Skip)
+		if state != scriptJudged {
+			continue
+		}
+		g, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+		if i := strings.LastIndex(filepath.ToSlash(g), "/.git/worktrees/"); ok && i > 0 && filepath.IsAbs(g) {
+			if m := filepath.Clean(g[:i]); m != home && !slices.Contains(up, m) {
+				out = append(out, projectDir{m, []string{"settings.local.json"}, append(slices.Clone(repos), m)})
+			}
+		}
+		break
 	}
 	return out
 }
@@ -439,7 +520,8 @@ func (s *sessions) seen(id, cwd string) string {
 // yet. A prompt cannot carry a question, so there only the ones that would
 // send it to another server count.
 func (e *Engine) checkProject(st *engineState, in *hook.Input, r *Result) {
-	if e.Projects == nil || st.cfg.ProjectSettingsOff {
+	off := e.Projects == nil || st.cfg.ProjectSettingsOff
+	if off && !shellTool(in.ToolName) {
 		return
 	}
 	prompt := in.HookEventName == hook.EventUserPromptSubmit
@@ -451,7 +533,25 @@ func (e *Engine) checkProject(st *engineState, in *hook.Input, r *Result) {
 	if first != in.CWD {
 		where = append(where, first)
 	}
-	for _, p := range e.ProjectScan.Find(where...) {
+	ps, sb := e.ProjectScan.Scan(where...)
+	if !prompt && shellTool(in.ToolName) {
+		r.Sandbox = &sb
+		// With strict mode on, Claude Code ignores the request.
+		// Claude Code may find its helpers where the sensor does not look.
+		unknown := sb.State == SandboxUnknown || sb.State == SandboxCannotStart
+		if (sb.On || unknown) && !sb.Strict && leavesSandbox(in) {
+			r.LeavesSandbox = true
+			e.hit(st, r, SandboxLeave)
+			if i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == SandboxLeave }); unknown && (!sb.On || sb.State == SandboxCannotStart) {
+				r.Hits[i].Reason = leaveUnknownReason
+			}
+			r.found(SandboxLeave, Trigger{KindCommand, cutText(commandText(in))})
+		}
+	}
+	if off {
+		return
+	}
+	for _, p := range ps {
 		if prompt && !slices.ContainsFunc(p.Items, func(i ProjectItem) bool { return i.Hold }) || e.Projects.Known(p.Dir, p.SHA256) {
 			continue
 		}
@@ -460,8 +560,13 @@ func (e *Engine) checkProject(st *engineState, in *hook.Input, r *Result) {
 			if prompt && !i.Hold {
 				continue
 			}
-			id, why, show := GuardAgentSettings, projectRunReason, i.Name+"="+i.Value
-			if i.Server {
+			id, why, show := GuardAgentSettings, projectRunReason, i.Name+"="+HideInSetting(i.Value)
+			if i.Sandbox != "" {
+				id, why = SandboxProject, sandboxReason(p.Items)
+				if i.Count > 1 {
+					show = fmt.Sprintf("%s (%d entries)=%s", i.Name, i.Count, HideInSetting(i.Value))
+				}
+			} else if i.Server {
 				id, why = EndpointRedirect, projectServerReason
 			} else if i.Unread {
 				why, show = projectUnreadReason, i.Value

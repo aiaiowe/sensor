@@ -355,6 +355,17 @@ now_sends=$(sends "$current$now_given") then_sends=$(sends "$after$then_given")
 if [ "$managed_change" != no ] && [ -z "$after" ]; then # no settings to ask about yet
   if can_send "$next_bin"; then then_sends=program; else then_sends=itself; fi
 fi
+# A version does not start if sensor.json names a rule that it does not know.
+if [ -n "$old_ver" ] && [ -f "$cfg" ]; then
+  strange=$(grep -o '"aiw\.[a-z_.]*"' "$cfg" | tr -d '"' | sort -u | while read -r id; do
+    LC_ALL=C grep -aqF "$id" "$next_bin" || printf '     %s\n' "$id"
+  done)
+  [ -z "$strange" ] || die "$ver would not start, because $(shown "$cfg")
+names rules that it does not know, under \"overrides\":
+$strange
+Nothing was changed. Take these lines out of the file and run this again. A later
+upgrade then starts with the usual answer for these rules."
+fi
 # A version that lacks hook-send ends it with status 2, which Claude Code takes
 # as "refuse", also for prompts and file reads. So it must never run under
 # settings that name it.
@@ -402,20 +413,27 @@ if checks_posts "$next_bin"; then
 fi
 # checks_state PROGRAM: what the settings make of its newer checks, on words
 # that look like our notices, packed scripts, mails and links for other apps,
-# and base images. Nothing if that version has none of them; three words if it
-# lacks the last.
+# base images, commands that leave Claude Code's own sandbox, and commands that
+# change something live. Nothing if that
+# version has none of them, and fewer words if it lacks the last ones.
 checks_state() { "$1" setup -checks-state 2>/dev/null || :; }
 poses=0 old_poses=0 how_poses='' how_packed='' how_links=''
 images=0 old_images=0 how_images=''
+boxes=0 old_boxes=0 how_box='' how_loose=''
+lives=0 old_lives=0 how_live=''
 checks_are=$(checks_state "$next_bin")
 if [ -n "$checks_are" ]; then
   # shellcheck disable=SC2086 # split into its words
   set -- $checks_are
-  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-}
+  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-} how_box=${5:-} how_loose=${6:-} how_live=${7:-}
   if [ -n "$how_images" ]; then images=1; fi
+  if [ -n "$how_box" ]; then boxes=1; fi
+  if [ -n "$how_live" ]; then lives=1; fi
 fi
 if [ -n "$old_ver" ]; then case "$(checks_state "$bin")" in
   '') ;;
+  *' '*' '*' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 old_lives=1 ;;
+  *' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 ;;
   *' '*' '*' '*) old_poses=1 old_images=1 ;;
   *) old_poses=1 ;;
 esac; fi
@@ -430,12 +448,100 @@ replies_off=$(switch reply_check_off)
 poses_off=$(switch posing_check_off)
 # mark WHAT-THE-OLD-VERSION-DOES: "NEW: " in front of a check that it lacks.
 mark() { if [ -n "$old_ver" ] && [ "$1" -eq 0 ]; then printf 'NEW: '; fi; }
+# later OLD NEXT: the old version does not know the settings and commands below.
+later() {
+  if [ -n "$old_ver" ] && [ "$1" -eq 0 ]; then
+    echo "$2The next step works AFTER THIS UPGRADE, NOT BEFORE: $old_ver does not"
+    echo "$2know it yet."
+  fi
+}
 docs=https://github.com/aiaiowe/sensor/blob/main/docs
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
   if [ "$poses" -eq 1 ]; then older_checks "$1" "$2"; fi
   if [ "$images" -eq 1 ]; then image_checks "$1" "$2"; fi
+  if [ "$boxes" -eq 1 ]; then box_checks "$1" "$2"; fi
+  if [ "$lives" -eq 1 ]; then live_checks "$1" "$2"; fi
+}
+# live_checks FIRST NEXT: about commands that change something that is running.
+live_checks() {
+  echo "$1$(mark "$old_lives")the sensor $(does "$how_live") a command that changes something"
+  echo "$2that is running, such as terraform apply, kubectl apply, gh pr merge,"
+  echo "$2ansible-playbook or an aws command that does more than read. It can't"
+  echo "$2tell what is production, so this covers test accounts too."
+  if [ "$how_packed" != off ]; then echo "$2It also looks into scripts and package.json entries that a command runs."; fi
+  case "$how_live" in
+    deny|record) echo "$2That is what your settings say for this rule." ;;
+    *)
+      echo "$2IF AN AGENT DEPLOYS WITH NOBODY THERE, as with claude -p or in a GitHub"
+      echo "$2Action, these commands are refused."
+      if [ "$how_live" = policy ]; then echo "$2Your organisation's policy can change that."
+      else
+        later "$old_lives" "$2"
+        echo "$2To let it go on, set \"aiw.bash.live_change\": \"record\" under \"overrides\""
+        echo "$2in \"rules\" in ~/.aiaiowe/sensor.json, then restart the sensor:"
+        echo "$2$restart_cmd"
+        if [ -n "$old_ver" ] && [ "$old_lives" -eq 0 ]; then echo "$2With that line in the file, $old_ver does not start again."; fi
+      fi
+      later "$old_lives" "$2"
+      echo "$2To stop the question for a test account or cluster, name it yourself:"
+      echo "$2aiaiowe-sensor targets trust profile:NAME. That is kept in"
+      echo "$2~/.aiaiowe/known_targets.json, on this machine"
+      echo "$2The question can name your current cluster or AWS profile, and the agent"
+      echo "$2sees that too." ;;
+  esac
+  echo "$2To see what such a command would reach, the sensor reads the names and"
+  echo "$2addresses in the file that kubectl uses."
+  if [ "$then_sends" = program ]; then
+    echo "$2Its program passes KUBECONFIG, HELM_KUBECONTEXT and AWS_PROFILE to it, on"
+    echo "$2this machine only."
+  else echo "$2Claude Code's settings do not tell it which file that is, so clusters on"
+    echo "$2this machine count as well."; fi
+  if [ -n "$old_ver" ] && [ "$old_lives" -eq 0 ]; then
+    echo "$2Also: terraform plan -destroy no longer asks, as it changes nothing. npx"
+    echo "$2cdk destroy now asks, as cdk destroy does, and so do helm un and helm del,"
+    echo "$2which are short for helm uninstall."
+  fi
+  echo "$2If this sensor is connected to a dashboard, that gets the name of the rule,"
+  echo "$2not the command or what it would reach."
+  if [ "$how_live" = policy ]; then echo "$2More: $docs/live-changes.md"
+  else echo "$2How to turn it off: $docs/live-changes.md"; fi
+  echo "$1$(mark "$old_lives")when the sensor blocks a command, the agent tells you in two to four"
+  echo "$2sentences what could have happened."
+}
+# box_checks FIRST NEXT: about Claude Code's own sandbox.
+box_checks() {
+  echo "$1$(mark "$old_boxes")if you use Claude Code's own sandbox, the sensor $(does "$how_box")"
+  echo "$2each command that wants to run outside it, also if it cannot tell whether"
+  echo "$2the sandbox is on, as for a project in Documents on a Mac."
+  case "$how_box" in
+    deny|record) echo "$2That is what your settings say for this rule." ;;
+    *) if [ "$how_box" = policy ]; then echo "$2Your organisation's policy can change that."; fi
+       echo "$2In that question our reason stands where the agent's description of the"
+       echo "$2command would. The command itself stays as it is." ;;
+  esac
+  case "$how_loose" in
+    off|record) echo "$2It does not ask about projects that loosen it, as your settings say." ;;
+    *) echo "$2It asks once about each project whose settings loosen it. Until you say"
+       echo "$2yes, every command and web fetch in that project asks."
+       later "$old_boxes" "$2"
+       echo "$2To say yes ahead:"
+       echo "$2aiaiowe-sensor project check DIR, then aiaiowe-sensor project trust DIR" ;;
+  esac
+  echo "$2A host that a command asks the sandbox to open counts like a host in the"
+  echo "$2command itself: a new one is a question, also with the sandbox off, unless"
+  echo "$2you changed that rule. In auto mode it asks each time. To accept a host"
+  echo "$2for good: aiaiowe-sensor hosts trust HOST"
+  echo "$2Where nobody can answer, as with claude -p, what it asks about is refused."
+  echo "$2\"aiaiowe-sensor check\" shows whether the sandbox is on. The sensor does"
+  echo "$2not turn it on or off."
+  echo "$2If this sensor is connected to a dashboard, that also gets whether the"
+  echo "$2sandbox was on for a command, whether the command asked to leave it, and"
+  echo "$2what kind of setting loosens it, yours or the project's, also with the"
+  echo "$2questions turned off."
+  if [ "$how_box" = policy ]; then echo "$2More: $docs/sandbox.md"
+  else echo "$2How to turn them off: $docs/sandbox.md"; fi
 }
 # image_news FIRST NEXT: the same in short, for a person who upgrades.
 image_news() {
@@ -606,6 +712,15 @@ gone_checks() {
     echo "$2agents. It does not count a file that curl or wget downloads as written,"
     echo "$2judge the file behind a link, or find a package behind another command,"
     echo "$2such as timeout"
+  fi
+  if [ "$boxes" -eq 0 ] && [ "$old_boxes" -eq 1 ]; then
+    echo "$1$ver does not ask when a command leaves Claude Code's own sandbox, or"
+    echo "$2when a project's settings loosen it. It does not check the hosts that a"
+    echo "$2command asks that sandbox to open"
+  fi
+  if [ "$lives" -eq 0 ] && [ "$old_lives" -eq 1 ]; then
+    echo "$1$ver does not ask before a command changes something that is running,"
+    echo "$2such as terraform apply. It still asks about terraform destroy"
   fi
 }
 # about_vars FIRST NEXT: variables that could stop or bend that program.
@@ -985,6 +1100,8 @@ about_checks() {
     if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi
     if [ "$images" -eq 1 ] && [ "$old_images" -eq 0 ]; then image_news '  -  ' '     '
     elif [ "$images" -eq 1 ] && [ "$hears" -eq 1 ] && [ "$now_hears" -eq 0 ]; then answer_log '  -  ' '     ' 0; fi
+    if [ "$boxes" -eq 1 ] && [ "$old_boxes" -eq 0 ]; then box_checks '  -  ' '     '; fi
+    if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then live_checks '  -  ' '     '; fi
   fi
   gone_checks '  -  ' '     '
 }
@@ -1394,6 +1511,10 @@ note_vars() {
   note "Claude Code gets GOMAXPROCS, GOMEMLIMIT and GODEBUG from its managed settings, so a project cannot set them; yours are under pinned_env in $(shown "$cfg")"
   if [ "$goos" = darwin ]; then note "Claude Code gets the macOS variables that load a library into a program (DYLD_...) as empty"; fi
 }
+if [ "$boxes" -eq 1 ] && [ "$old_boxes" -eq 0 ]; then note "new check: commands that leave Claude Code's own sandbox, projects whose settings loosen it, and hosts that a command asks it to open. Where nobody can answer, each of these questions is a refusal. In the question about such a command, the sensor's reason stands where the agent's description would. Why, what a dashboard gets, and how to turn the questions off: $docs/sandbox.md"
+elif [ "$boxes" -eq 0 ] && [ "$old_boxes" -eq 1 ]; then note "$ver does not check for commands that leave Claude Code's own sandbox, projects whose settings loosen it, or hosts that a command asks it to open"; fi
+if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then note "new check: commands that change something that is running, such as terraform apply. Where nobody can answer, they are refused, unless your settings only record them. The sensor reads the names and addresses in the file that kubectl uses. Why, how to name test accounts, and how to turn it off: $docs/live-changes.md"
+elif [ "$lives" -eq 0 ] && [ "$old_lives" -eq 1 ]; then note "$ver does not check for commands that change something that is running"; fi
 gap='every command is refused, and file reads and edits, prompts and replies are not checked'
 case "$now_sends:$then_sends" in
   itself:program)

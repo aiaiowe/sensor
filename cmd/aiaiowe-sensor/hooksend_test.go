@@ -135,3 +135,16 @@ func TestHookSendTakesAnyEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetEnv(t *testing.T) {
+	for _, c := range []struct{ kube, helm, aws, want string }{
+		{"", "", "", "||"},
+		{"/k:/home/u/.kube/config", "dev", "test", "/k:/home/u/.kube/config|dev|test"},
+		{"/a|b", "", "", ""}, {"", "x\ny", "", ""}, {"", "", strings.Repeat("a", 1025), ""},
+	} {
+		env := map[string]string{"KUBECONFIG": c.kube, "HELM_KUBECONTEXT": c.helm, "AWS_PROFILE": c.aws}
+		if got := targetEnv(func(k string) string { return env[k] }); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+}

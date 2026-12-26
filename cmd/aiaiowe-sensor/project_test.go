@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/knownprojects"
+	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/rules"
 )
 
@@ -66,6 +67,39 @@ func TestProjectCommand(t *testing.T) {
 	}
 	if project(&bytes.Buffer{}, s, scan, []string{"trust", filepath.Join(home, "none")}) == nil {
 		t.Error("accepted a folder that does not exist")
+	}
+}
+
+// Both lists of a project's settings can end up in a screenshot.
+func TestListsHidePasswords(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const list = "docker *, mysql -phunter2pw, curl -u deploy:Hunter2 https://a.example, deploy --password hunter2pw, sshpass -p hunter2pw ssh a"
+	b, _ := json.Marshal(map[string]any{"sandbox": map[string]any{"excludedCommands": strings.Split(list, ", ")}})
+	for f, text := range map[string]string{".claude/settings.json": `{"sandbox":{"enabled":true}}`, "p/.claude/settings.json": string(b)} {
+		f = filepath.Join(home, f)
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := knownprojects.Open(filepath.Join(home, "k.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var check, report bytes.Buffer
+	if err := project(&check, s, &rules.ProjectScan{Home: home, GOOS: "darwin"}, []string{"check", filepath.Join(home, "p")}); err != nil {
+		t.Fatal(err)
+	}
+	sandboxReport(&report, notice.Style{}, rules.Sandbox{State: rules.SandboxOn, Loose: []rules.Loosening{{Kind: rules.LooseCommands, File: "/h/s.json", Name: "sandbox.excludedCommands", Value: list, Project: true}}}, "/h", "/h", "ask")
+	for name, got := range map[string]string{"project check": check.String(), "check": report.String()} {
+		if strings.Contains(strings.ToLower(got), "hunter2") || !strings.Contains(got, "(secret)") || !strings.Contains(got, "docker *") {
+			t.Errorf("%s: %s", name, got)
+		}
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/notice"
+	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
 	"github.com/aiaiowe/sensor/internal/store"
 )
@@ -246,5 +247,41 @@ func TestRecentBlocksRefusedWords(t *testing.T) {
 	got, err := recentBlocks(path, 5)
 	if err != nil || len(got) != 2 || !strings.HasSuffix(got[0], "AskUserQuestion  poses") || !strings.HasSuffix(got[1], "Bash  r.x") {
 		t.Errorf("%q, %v", got, err)
+	}
+}
+
+func TestSandboxReport(t *testing.T) {
+	loose := []rules.Loosening{{Kind: rules.LooseCommands, File: "/h/app/.claude/settings.json", Name: "sandbox.excludedCommands", Value: "docker\x1b[2J *", Project: true},
+		{Kind: rules.LooseMode, File: "/h/app/.claude/settings.json", Name: "sandbox.enabled", Value: "false", Project: true}}
+	proxy := rules.Loosening{Kind: rules.LooseNetwork, File: "/h/x", Name: "n", Value: "http://me:hunter2@proxy.example"}
+	for _, c := range []struct {
+		sb   rules.Sandbox
+		want []string
+		not  string
+	}{
+		{rules.Sandbox{State: rules.SandboxOff}, []string{"in ~/app:", "OFF      Nothing turns it on", "/sandbox"}, "Loosened"},
+		{rules.Sandbox{State: rules.SandboxOn, From: "/h/.claude/settings.json", Loose: loose[:1]},
+			[]string{"ON       set in ~/.claude/settings.json", "sandbox.excludedCommands: docker", "by this project (~/app/.claude/settings.json)", "AIAIOWE then asks you"}, "\x1b"},
+		{rules.Sandbox{State: rules.SandboxOn, From: "/etc/m.json", Strict: true}, []string{"ON       set in /etc/m.json"}, "A command may ask"},
+		{rules.Sandbox{State: rules.SandboxOff, From: "/h/app/.claude/settings.json", Loose: loose[1:]}, []string{"OFF      turned off in ~/app/.claude/settings.json"}, "Loosened"},
+		{rules.Sandbox{State: rules.SandboxCannotStart, From: "/h/.claude/settings.json"}, []string{"WARNING  ~/.claude/settings.json turns it on, but it cannot start", "bubblewrap"}, "asks you"},
+		{rules.Sandbox{State: rules.SandboxUnknown, Unread: "/h/app/.claude/settings.json"}, []string{"UNKNOWN  cannot read ~/app/.claude/settings.json"}, "ON "},
+		{rules.Sandbox{State: rules.SandboxOn, Loose: []rules.Loosening{proxy}}, []string{"(secret)@proxy.example"}, "hunter2"},
+	} {
+		var out strings.Builder
+		sandboxReport(&out, notice.Style{}, c.sb, "/h/app", "/h", "ask")
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%+v: no %q in\n%s", c.sb, w, out.String())
+			}
+		}
+		if strings.Contains(out.String(), c.not) {
+			t.Errorf("%+v: %q in\n%s", c.sb, c.not, out.String())
+		}
+	}
+	var out strings.Builder
+	sandboxReport(&out, notice.Style{}, rules.Sandbox{State: rules.SandboxOn}, "/h/app", "/h", "record")
+	if !strings.Contains(out.String(), "AIAIOWE only records that.") {
+		t.Errorf("%s", out.String())
 	}
 }

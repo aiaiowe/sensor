@@ -45,6 +45,41 @@ type Input struct {
 	ToolUseID      string          `json:"tool_use_id,omitempty"`
 	MCPServer      *MCPServer      `json:"mcp_server,omitempty"`
 	Prompt         string          `json:"prompt,omitempty"`
+	// Env is read from a header, never from the body, and is not logged.
+	Env Env `json:"-"`
+}
+
+// Env is the part of Claude Code's environment that decides which account or
+// cluster a command reaches (docs/live-changes.md).
+type Env struct {
+	Known       bool // the managed settings sent it
+	Kubeconfig  string
+	HelmContext string
+	AWSProfile  string
+}
+
+// EnvHeader carries Env. The managed settings fill it from Claude Code's
+// environment (EnvValue).
+const EnvHeader = "X-Aiaiowe-Target"
+
+// EnvVars are the variables behind EnvHeader.
+var EnvVars = []string{"KUBECONFIG", "HELM_KUBECONTEXT", "AWS_PROFILE"}
+
+// EnvValue is the header's template in the managed settings.
+const EnvValue = "$KUBECONFIG|$HELM_KUBECONTEXT|$AWS_PROFILE"
+
+// EnvFrom reads EnvHeader. Anything odd counts as not known.
+func EnvFrom(v string) Env {
+	p := strings.Split(v, "|")
+	if len(p) != len(EnvVars) {
+		return Env{}
+	}
+	for i, n := range EnvVars {
+		if p[i] == "$"+n { // left as it is when unset
+			p[i] = ""
+		}
+	}
+	return Env{true, p[0], p[1], p[2]}
 }
 
 // StopInput is what the sensor reads from a Stop event. It is a type of its
@@ -109,6 +144,36 @@ type PreToolUseDecision struct {
 	HookEventName            string `json:"hookEventName"`
 	PermissionDecision       string `json:"permissionDecision"`
 	PermissionDecisionReason string `json:"permissionDecisionReason"`
+	// UpdatedInput is the same call with our reason as its description, see
+	// Described. Nothing else in it may differ.
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
+}
+
+// maxDescribed keeps an answer below what hook-send reads, also if every
+// character has to be escaped.
+const maxDescribed = 128 << 10
+
+// Described returns the call's input with text as its description, and
+// everything else as it was. It returns nil if it cannot.
+//
+// Claude Code does not show a hook's reason in the dialog for a command
+// that leaves its sandbox. It does show the description, which otherwise
+// holds the agent's words.
+func (in *Input) Described(text string) json.RawMessage {
+	var m map[string]json.RawMessage
+	if len(in.ToolInput) > maxDescribed || json.Unmarshal(in.ToolInput, &m) != nil || m == nil {
+		return nil
+	}
+	d, err := json.Marshal(text)
+	if err != nil {
+		return nil
+	}
+	m["description"] = d
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // NoticeOutput shows the person a message without a decision.

@@ -24,7 +24,7 @@ Run these yourself: the agent is denied `trust` and `forget`. After an upgrade, 
 3. **It never makes the sensor say "allow".** Claude Code's own permission prompts still apply.
 4. **It does not outrank the organisation.** If `aiw.egress.unknown_host` is set to `deny`, in `sensor.json` or in a [policy](policy.md), remembered hosts are ignored.
 
-A Yes is used once and not kept when the same call raised another question, names more than five new hosts, uses an internationalised (`xn--`) name, or turns off identity checks.
+A Yes is used once and not kept when the same call raised another question, names more than five new hosts, asks for a pattern of hosts, uses an internationalised (`xn--`) name, or turns off identity checks.
 
 ## Why there is no TLS pin
 

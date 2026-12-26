@@ -4,6 +4,7 @@
 package notice
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -44,6 +45,9 @@ func TestEveryNoticeIsKnownToPosing(t *testing.T) {
 		"first contact": {Remember: true, NewHosts: []string{"a"}},
 		"unverified":    {Unverified: true, NewHosts: []string{"a", "b"}},
 		"other":         {NewHosts: []string{"a"}},
+		"opened":        {Remember: true, NewHosts: []string{"a"}, Opened: []string{"a"}},
+		"opened once":   {NewHosts: []string{"a.example"}, Opened: []string{"a.example"}},
+		"one opened":    {NewHosts: []string{"a", "b"}, Opened: []string{"b"}},
 	} {
 		copies["contact, "+name] = contact(res)
 		res.Action, res.Hits = rules.ActionAsk, []rules.Hit{hosts}
@@ -55,6 +59,43 @@ func TestEveryNoticeIsKnownToPosing(t *testing.T) {
 		}
 		if posing.Reply("```\n"+s+"\n```") != "" {
 			t.Errorf("%s may be shown in a code block", name)
+		}
+	}
+}
+
+// Where a Yes is not remembered, the question names the way to accept a host
+// for good, if there is one.
+func TestOpenedHostNamesTheWayOut(t *testing.T) {
+	const way = "aiaiowe-sensor hosts trust a.example"
+	for name, c := range map[string]struct {
+		res  rules.Result
+		want bool
+	}{
+		"once":       {rules.Result{NewHosts: []string{"a.example"}, Opened: []string{"a.example"}}, true},
+		"remembered": {rules.Result{Remember: true, NewHosts: []string{"a.example"}, Opened: []string{"a.example"}}, false},
+		"pattern":    {rules.Result{NewHosts: []string{"*.a.example"}, Opened: []string{"*.a.example"}}, false},
+		"unreadable": {rules.Result{NewHosts: []string{"(unreadable)"}, Opened: []string{"(unreadable)"}}, false},
+		"two":        {rules.Result{NewHosts: []string{"a.example", "b"}, Opened: []string{"a.example", "b"}}, false},
+	} {
+		s := contact(c.res)
+		if strings.Contains(s, way) != c.want || strings.Contains(s, "hosts trust") != c.want || !strings.Contains(s, "its sandbox, if that is on, to this host") && !strings.Contains(s, "to these hosts") {
+			t.Errorf("%s: %s", name, s)
+		}
+	}
+}
+
+// Our own word for an address that cannot be read is nothing odd.
+func TestUnreadableHostIsShownPlainly(t *testing.T) {
+	e, err := rules.New(rules.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _ := json.Marshal(map[string]any{"command": "make", "allowed_domains": []string{"fix the login bug *"}})
+	call := &hook.Input{HookEventName: hook.EventPreToolUse, ToolName: "Bash", ToolInput: in}
+	res := e.Evaluate(call)
+	for _, s := range []string{Model(call, res, "ask"), Person(call, res, "ask", Style{})} {
+		if !strings.Contains(s, "(unreadable)") || strings.Contains(s, "hidden characters") || strings.Contains(s, "U+") || strings.Contains(s, "login") {
+			t.Error(s)
 		}
 	}
 }

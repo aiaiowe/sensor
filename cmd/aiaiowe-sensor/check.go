@@ -60,7 +60,75 @@ func cmdCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	return check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, installRecord, brewPrefix, c.EvidenceLog, *recent)
+	if err := check(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, "http://"+c.Listen, token, *managed, installRecord, brewPrefix, c.EvidenceLog, *recent); err != nil {
+		return err
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		scan := projectScan(c, home)
+		scan.Managed = *managed
+		_, sb := scan.Scan(cwd)
+		sandboxReport(os.Stdout, notice.Style{Colour: terminal(os.Stdout)}, sb, cwd, home, strings.Fields(checksState(c))[4])
+	}
+	return nil
+}
+
+// sandboxReport says whether Claude Code's own sandbox is on in the folder dir,
+// and what loosens it. leave is what the sensor does about a command that asks to
+// run outside it, as in checksState.
+func sandboxReport(w io.Writer, st notice.Style, sb rules.Sandbox, dir, home, leave string) {
+	short := func(p string) string {
+		if r, err := filepath.Rel(home, p); err == nil && !strings.HasPrefix(r, "..") {
+			p = filepath.Join("~", r)
+		}
+		return notice.Printable(p, 200)
+	}
+	fmt.Fprintf(w, "\nClaude Code's own sandbox, in %s:\n", short(dir))
+	switch sb.State {
+	case rules.SandboxOn:
+		fmt.Fprintf(w, "%s       set in %s\n", st.Good("ON"), short(sb.From))
+	case rules.SandboxCannotStart:
+		fmt.Fprintf(w, "%s  %s turns it on, but it cannot start here, so commands run without it.\n"+
+			"         On Linux it needs bubblewrap and socat. /sandbox shows what is missing.\n", st.Warn("WARNING"), short(sb.From))
+	case rules.SandboxOff:
+		if sb.From == "" {
+			fmt.Fprintf(w, "OFF      Nothing turns it on, which is Claude Code's default. To turn it on: /sandbox\n")
+		} else {
+			fmt.Fprintf(w, "OFF      turned off in %s\n", short(sb.From))
+		}
+	default:
+		if sb.Unread != "" {
+			fmt.Fprintf(w, "UNKNOWN  cannot read %s\n", short(sb.Unread))
+		} else {
+			fmt.Fprintf(w, "UNKNOWN  %s says something else than the other settings.\n         It counts only for a session that began in its folder\n", short(sb.Above))
+		}
+	}
+	// An "off" is said above.
+	loose := slices.DeleteFunc(slices.Clone(sb.Loose), func(l rules.Loosening) bool { return l.Name == "sandbox.enabled" })
+	if len(loose) > 0 {
+		fmt.Fprintln(w, "         Loosened by:")
+	}
+	for _, l := range loose {
+		who := "your settings"
+		if l.Project {
+			who = "this project"
+		}
+		fmt.Fprintf(w, "         -  %s: %s\n            %s, by %s (%s)\n", l.Name, notice.Printable(rules.HideInSetting(l.Value), 160),
+			looseMeans[l.Kind], who, short(l.File))
+	}
+	if sb.State == rules.SandboxOn && !sb.Strict {
+		does := map[string]string{"deny": "then refuses", "record": "only records that", "policy": "then does what your organisation's policy says"}[leave]
+		if does == "" {
+			does = "then asks you"
+		}
+		fmt.Fprintf(w, "         A command may ask to run outside it, and AIAIOWE %s.\n         To forbid that: /sandbox, Overrides, Strict sandbox mode\n", does)
+	}
+}
+
+var looseMeans = map[string]string{
+	rules.LooseCommands: "these commands run outside it",
+	rules.LooseWrites:   "commands may write there",
+	rules.LooseNetwork:  "commands may connect there",
+	rules.LooseMode:     "it protects less",
 }
 
 // terminal reports whether f is a terminal that wants colour. Piped output

@@ -177,13 +177,13 @@ func powerShellText(cmd string) string {
 // rawText applies the text patterns, for code in other languages and
 // command lines that do not parse.
 func (f *bashFacts) rawText(s string) {
-	if reRmRF.MatchString(s) && reRmTarget.MatchString(s) {
+	if strings.Contains(s, "rm") && reRmRF.MatchString(s) && reRmTarget.MatchString(s) {
 		f.addFound(BashDestructive, KindCommand, lineAt(s, reRmRF))
 	}
-	if reDiskWipe.MatchString(s) {
+	if hasAny(s, "mkfs", "/dev/") && reDiskWipe.MatchString(s) {
 		f.addFound(BashDiskWipe, KindCommand, lineAt(s, reDiskWipe))
 	}
-	if rePipeShell.MatchString(s) {
+	if strings.Contains(s, "|") && rePipeShell.MatchString(s) {
 		f.addFound(BashPipeToShell, KindCommand, lineAt(s, rePipeShell))
 	}
 	if b := forkBomb(s); b != "" {
@@ -194,12 +194,18 @@ func (f *bashFacts) rawText(s string) {
 
 // ownCode matches what a language does with its own calls, not via a shell.
 func (f *bashFacts) ownCode(s string) {
-	if reCodeDelete.MatchString(s) && reCodeHome.MatchString(s) {
+	if hasAny(s, "rm", "remove_tree", "rimraf") && reCodeDelete.MatchString(s) && reCodeHome.MatchString(s) {
 		f.addFound(BashDestructive, KindCommand, lineAt(s, reCodeDelete))
 	}
-	if reCodeRevShell.MatchString(s) {
+	if hasAny(s, "socket", "fsockopen", "net.") && reCodeRevShell.MatchString(s) {
 		f.add(BashReverseShell)
 	}
+}
+
+// hasAny finds a word that a pattern cannot match without. It is much faster
+// than the pattern, which matters for a long line of nested commands.
+func hasAny(s string, words ...string) bool {
+	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(s, w) })
 }
 
 // codeText judges an argument or here-document of the command. Shell
@@ -735,7 +741,7 @@ func (j *judge) disk() {
 var reDropSQL = regexp.MustCompile(`(?i)\bdrop\s+(?:database|schema)\b|\btruncate\s+table\b|\bdrop\s+table\b`)
 
 func (j *judge) infra() {
-	c := j.c
+	c := started(j.c)
 	t := " " + c.Text() + " "
 	has := func(subs ...string) bool {
 		for _, s := range subs {
@@ -748,11 +754,14 @@ func (j *judge) infra() {
 	hit := false
 	switch c.Name() {
 	case "terraform", "tofu", "pulumi", "cdk", "terragrunt":
-		hit = c.Has("destroy", "-destroy")
+		hit = c.Has("destroy") || c.Has("-destroy") && !onlyPlans(c)
 	case "kubectl", "oc":
 		hit = c.Has("delete") && (c.Has("ns", "namespace", "namespaces", "--all", "-A", "pv", "pvc", "crd") || hasPrefix(c, "ns/", "namespace/"))
 	case "helm":
-		hit = c.Has("uninstall", "delete")
+		ws, unsure := verbWords(c) // not helm get values web -n un
+		hit = slices.ContainsFunc([]string{"uninstall", "delete", "del", "un"}, func(v string) bool {
+			return startsWith(ws, unsure, []string{v}, false) || startsWith(ws, unsure, []string{"secrets", v}, false)
+		})
 	case "aws":
 		hit = has("s3 rb") || c.Has("rm") && c.Has("s3") && c.Has("--recursive") || c.Has("delete-bucket", "delete-stack", "delete-db-instance",
 			"delete-db-cluster", "terminate-instances", "delete-table", "delete-user", "schedule-key-deletion", "delete-trail", "stop-logging")
@@ -1311,11 +1320,11 @@ func (j *judge) guard() {
 	case "aiaiowe-uninstall", "uninstall.sh":
 		hit = true
 	case "aiaiowe-sensor":
-		// Only a person approves a host, or a project's settings. list and
+		// Only a person approves a host, a test target, or a project's settings. list and
 		// check just read.
 		// Only a person asks a contact for help, and only a person reads what
 		// a contact wrote: it is someone else's text, and could steer an agent.
-		hit = c.Has("hosts", "project") && c.Has("trust", "forget") || c.Has(helpCommands...)
+		hit = c.Has("hosts", "project", "targets") && c.Has("trust", "forget") || c.Has(helpCommands...)
 	case "script", "expect", "unbuffer", "tmux", "screen", "socat", "osascript":
 		// These can stand in for the person's terminal.
 		hit = reHelpCommand.MatchString(t)

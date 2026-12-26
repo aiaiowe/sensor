@@ -31,6 +31,9 @@ func forkBomb(s string) string {
 	if l := lineAt(s, reForkBomb); l != "" {
 		return l
 	}
+	if !strings.Contains(s, "&") {
+		return ""
+	}
 	for _, m := range reSelfPipe.FindAllStringSubmatch(s, -1) {
 		if n := m[1] + m[2]; n == m[3] || n == m[4] { // one of the two is empty
 			return m[0]

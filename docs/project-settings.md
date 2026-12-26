@@ -50,6 +50,7 @@ If the conversation would go to a server that is not Anthropic's, not on this ma
 | :- | :- |
 | `aiw.guard.agent_settings`: chooses what runs | `PATH` and library paths, if a folder in them is relative, inside the project or in a temporary folder. `SHELL`, unless it is a usual shell in a system folder. `ENV`, `ZDOTDIR`, `CLAUDE_ENV_FILE`, plugin folders, `LD_PRELOAD` and the like, `NODE_OPTIONS`, `RUBYOPT`, `PERL5OPT` and Java options that load code. Git's, pagers' and editors' program variables, unless they name a plain program. Commands that Claude Code runs for keys and sign-in: `apiKeyHelper`, `awsAuthRefresh` and similar |
 | `aiw.endpoint.redirect_attempt`: decides who can read the conversation | `ANTHROPIC_BASE_URL` and its variants, `AWS_ENDPOINT_URL`, `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, added certificate authorities |
+| `aiw.sandbox.project`: loosens your sandbox | Only if you use [Claude Code's own sandbox](sandbox.md): settings that turn it off, let commands run outside it, or let them write or connect to more places |
 
 Names that the managed settings set are left out: a project cannot change those. So is your own `~/.claude`.
 
@@ -59,11 +60,11 @@ How often this asks: of 101 public Go projects with a `.claude/settings.json`, 4
 
 * **The settings file is broken or unreadable.** You are asked once, and told which file and why. It is never refused outright, and a Yes lasts until the file changes.
 * **The sensor's list is damaged.** It counts as empty, so you are asked again, and your next Yes starts a new list. The old one is kept as `known_projects.json.damaged`.
-* **You want none of this.** Set `"rules": { "project_settings_off": true }` in `sensor.json` and restart the sensor. An organisation policy turns it on again.
+* **You want none of these questions.** Set `"rules": { "project_settings_off": true }` in `sensor.json` and restart the sensor. An organisation policy turns it on again.
 
 ## Where it is kept
 
-`~/.aiaiowe/known_projects.json`, mode 0600: the folder, the names, a hash of the values, and the date. Each Yes is also a `project_approval` record in the local evidence log. Neither leaves the machine, and the egress schema is unchanged: it carries the rule ID alone.
+`~/.aiaiowe/known_projects.json`, mode 0600: the folder, the names, a hash of the values, and the date. Each Yes is also a `project_approval` record in the local evidence log. Neither leaves the machine. The egress record carries the rule ID and, for shell commands, the kinds of settings that loosen Claude Code's sandbox, never their values ([schema.md](schema.md)).
 
 ## Limits
 

@@ -78,6 +78,22 @@ type Server struct {
 	policyNotice atomic.Pointer[string]
 }
 
+// sandboxState names the kinds of settings, not their values: those are in
+// the files.
+type sandboxState struct {
+	State    string   `json:"state"`
+	From     string   `json:"from,omitempty"`
+	Left     bool     `json:"left,omitempty"`
+	Loosened []string `json:"loosened,omitempty"`
+}
+
+func sandboxOf(r *rules.Result) *sandboxState {
+	if r.Sandbox == nil {
+		return nil
+	}
+	return &sandboxState{r.Sandbox.State, r.Sandbox.From, r.LeavesSandbox, r.Sandbox.Kinds()}
+}
+
 // evidenceBody is the full local record. It never leaves the machine.
 type evidenceBody struct {
 	Kind      string      `json:"kind"`
@@ -92,6 +108,8 @@ type evidenceBody struct {
 	// Projects are project settings that the person has not accepted, by
 	// name and hash.
 	Projects []rules.ProjectSettings `json:"project_settings,omitempty"`
+	// Sandbox is what the settings say about Claude Code's own sandbox.
+	Sandbox *sandboxState `json:"sandbox,omitempty"`
 	// Challenges are what the agent had to explain or put right.
 	Challenges []rules.Challenge `json:"challenges,omitempty"`
 	// Answers are the questions of earlier calls that a person said Yes to.
@@ -240,6 +258,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			http.Error(w, "event mismatch", http.StatusBadRequest)
 			return
 		}
+		in.Env = hook.EnvFrom(r.Header.Get(hook.EnvHeader))
 		res := s.Engine.Evaluate(&in)
 		decision, kept := "none", ""
 		style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
@@ -260,14 +279,25 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			} else if res.Action >= rules.ActionAsk {
 				decision = res.Action.String()
 				var also []rules.Challenge
+				var shown json.RawMessage
 				if decision == "ask" {
 					also = s.settled.open(&in, res.Challenges)
-					s.asks.add(&in, askFor(&res, also), s.Now())
+				}
+				reason := notice.Model(&in, res, decision) + notice.ChallengeAlso(also)
+				if decision == "ask" {
+					call := in
+					if res.LeavesSandbox {
+						if shown = in.Described(reason); shown != nil {
+							call.ToolInput = shown // what PermissionRequest will hold
+						}
+					}
+					s.asks.add(&call, askFor(&res, also), s.Now())
 				}
 				out = hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{
 					HookEventName:            hook.EventPreToolUse,
 					PermissionDecision:       decision,
-					PermissionDecisionReason: notice.Model(&in, res, decision) + notice.ChallengeAlso(also),
+					PermissionDecisionReason: reason,
+					UpdatedInput:             shown,
 				},
 					// The reason goes to the model, which may paraphrase
 					// it; this goes to the person as written.
@@ -326,7 +356,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		answered := s.answers.take()
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Answers: answered, Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {

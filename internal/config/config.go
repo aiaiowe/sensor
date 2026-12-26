@@ -78,6 +78,9 @@ type Config struct {
 	// (docs/project-settings.md). Default "known_projects.json" beside this
 	// config. To turn the check off, see rules.project_settings_off.
 	KnownProjects string `json:"known_projects,omitempty"`
+	// KnownTargets is the file with the test targets that a person named
+	// (docs/live-changes.md). Default "known_targets.json" beside this config.
+	KnownTargets string `json:"known_targets,omitempty"`
 	// PinnedEnv are the values that the managed settings give to
 	// policy.PinnedVars, so that a project cannot. Empty or absent means the
 	// variable is unset in Claude Code. setup fills it in once.
@@ -181,8 +184,11 @@ func (c *Config) resolvePaths(dir string) {
 	if c.KnownProjects == "" {
 		c.KnownProjects = "known_projects.json"
 	}
+	if c.KnownTargets == "" {
+		c.KnownTargets = "known_targets.json"
+	}
 	for _, p := range []*string{&c.HMACKeyFile, &c.EvidenceLog, &c.HeartbeatFile, &c.EgressSpool,
-		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir, &c.KnownHosts.File, &c.KnownProjects} {
+		&c.Upload.KeyFile, &c.Intel.Dir, &c.Policy.Dir, &c.KnownHosts.File, &c.KnownProjects, &c.KnownTargets} {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(abs, *p)
 		}

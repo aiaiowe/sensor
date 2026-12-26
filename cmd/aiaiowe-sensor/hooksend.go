@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/server"
@@ -65,6 +66,7 @@ func cmdHookSend(args []string) error {
 	h := http.Header{}
 	h.Set(policy.RunHeader, short(os.Getenv(*runEnv), 64))
 	h.Set(notice.Header, os.Expand(notice.TermValue, func(k string) string { return short(os.Getenv(k), 64) }))
+	h.Set(hook.EnvHeader, targetEnv(os.Getenv))
 	return hookSend(os.Stdin, os.Stdout, fs.Arg(0), []func() string{func() string { return fromEnv }, fromFile}, h, *wait)
 }
 
@@ -82,6 +84,21 @@ func short(s string, n int) string {
 		return r
 	}, s[:min(len(s), 2*n)])
 	return s[:min(len(s), n)]
+}
+
+// targetEnv is hook.EnvHeader, or "" (not known) if a value would not arrive as
+// it is: a shortened name could be that of a harmless account.
+func targetEnv(getenv func(string) string) string {
+	ok := true
+	v := os.Expand(hook.EnvValue, func(k string) string {
+		v := getenv(k)
+		ok = ok && v == short(v, 1024) && !strings.Contains(v, "|")
+		return v
+	})
+	if !ok {
+		return ""
+	}
+	return v
 }
 
 // dialHere looks no name up: localhost is this machine, whatever a resolver

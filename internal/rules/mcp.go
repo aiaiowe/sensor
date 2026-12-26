@@ -137,7 +137,7 @@ func (e *Engine) asCommand(st *engineState, in *hook.Input, cwd, command string,
 
 func (e *Engine) judgeCommand(st *engineState, in *hook.Input, cwd, command string) *Result {
 	c, r := *in, &Result{}
-	c.ToolName, c.CWD = "Bash", cwd
+	c.ToolName, c.CWD, c.Env = "Bash", cwd, hook.Env{}
 	c.ToolInput, _ = json.Marshal(map[string]string{"command": command})
 	e.evalTool(st, &c, r)
 	return r
@@ -165,6 +165,7 @@ func (r *Result) add(o *Result) {
 		}
 	}
 	r.Scripts = append(r.Scripts, o.Scripts...)
+	r.Steps = limitSteps(append(r.Steps, o.Steps...))
 	r.Unverified = r.Unverified || o.Unverified
 }
 
@@ -811,12 +812,12 @@ func (e *Engine) checkLaunch(st *engineState, in *hook.Input, c launchConfig, r 
 	for _, k := range slices.Sorted(maps.Keys(c.env)) {
 		s := fill.Replace(c.env[k])
 		if choosesProgram(k, s, []string{c.root}) {
-			e.unread(st, r, hidePasswords(k+"="+s), previewEnvReason, previewAdvice)
+			e.unread(st, r, HidePasswords(k+"="+s), previewEnvReason, previewAdvice)
 		}
 		if reVarName.MatchString(k) {
 			env += k + "=" + shellQuote(s) + " " // the reader then knows its value
 		} else {
-			e.unread(st, r, hidePasswords(k+"="+s), previewEnvReason, previewAdvice)
+			e.unread(st, r, HidePasswords(k+"="+s), previewEnvReason, previewAdvice)
 		}
 	}
 	var runs [][]string
@@ -865,7 +866,7 @@ func (e *Engine) launch(st *engineState, in *hook.Input, cwd, command string, r 
 	// The agent may never have opened the file.
 	for i := range o.Hits {
 		for k := range o.Hits[i].Found {
-			o.Hits[i].Found[k].Text = hidePasswords(o.Hits[i].Found[k].Text)
+			o.Hits[i].Found[k].Text = HidePasswords(o.Hits[i].Found[k].Text)
 		}
 	}
 	r.add(o)

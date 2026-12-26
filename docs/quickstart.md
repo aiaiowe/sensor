@@ -72,6 +72,19 @@ another app. It also asks before the agent writes a file that starts a command
 when a project is opened, or the hooks or settings of another coding agent
 ([which, and how to change it](detection.md)).
 
+It asks before a command changes something that is running, such as
+`terraform apply`, `kubectl apply` or `gh pr merge`. Where nobody can answer, as
+with `claude -p`, such a command is refused
+([which, and how to name test accounts or turn it off](live-changes.md)).
+
+If you use Claude Code's own sandbox, the sensor asks each time a command wants
+to run outside it, and once about a project whose settings loosen it. The first
+question shows our reason in place of the agent's description. A host that a
+command asks the sandbox to open counts like a host in the command, also when the
+sandbox is off. In auto mode such a host asks each time, until you accept it with
+`aiaiowe-sensor hosts trust HOST`. A dashboard also gets whether the sandbox was
+on ([what it reads, and how to turn the questions off](sandbox.md)).
+
 If the agent writes a Dockerfile on a base image that gets no more security
 fixes, the file goes back to it once; if it insists, you decide. Packages in the
 file, and Linux packages that a command installs, are compared with the list of
@@ -99,8 +112,9 @@ rollback: [upgrade.md](upgrade.md).
 ```
 
 It prints the running version, a canary test (a harmless command the sensor
-must refuse), whether Claude Code is wired
-to the sensor, and the last calls it blocked:
+must refuse), whether Claude Code is wired to the sensor, the last calls it
+blocked, and whether [Claude Code's own sandbox](sandbox.md) is on in this
+folder:
 
 ```
 RUNNING  aiaiowe-sensor 0.6.0 on http://127.0.0.1:47811
@@ -114,6 +128,9 @@ WIRED    Claude Code sends tool calls to this sensor. The setting is in this fil
          '/Library/Application Support/ClaudeCode/managed-settings.json'
 RECORD   What the installer changed on this machine, and why, is written down here:
          /var/log/aiaiowe-changes.log
+
+Claude Code's own sandbox, in ~/src/app:
+OFF      Nothing turns it on, which is Claude Code's default. To turn it on: /sandbox
 ```
 
 The quotes are there so that you can paste the path into a shell. Claude Code

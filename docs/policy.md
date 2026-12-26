@@ -32,7 +32,7 @@ Highest first:
 2. **Intel and policy rules** (`aiw.intel.*`, `aiw.policy.*`). A policy cannot override these by rule ID; it lowers a single intel `deny` only through `intel_exceptions`, which expire.
 3. **The policy's own entries.**
 4. **Local `sensor.json`**, which may only tighten once a policy is in force: `egress_allow` comes from the policy alone, protected branches are the union of both, a local override applies only if it is stricter, `scripts_off`, `app_links_off` and `old_images_off` are ignored, and local `mcp_approved` names are ignored when the policy sets an `mcp.default`.
-5. **A developer's [remembered hosts](known-hosts.md)**, which count only while `aiw.egress.unknown_host` is `ask`: the policy has then left the question to the person. Set it to `deny` and remembered hosts are ignored.
+5. **A developer's [remembered hosts](known-hosts.md)**, which count only while `aiw.egress.unknown_host` is `ask`: the policy has then left the question to the person. Set it to `deny` and remembered hosts are ignored. The same holds for [test targets](live-changes.md#test-accounts-and-clusters) and `aiw.bash.live_change`.
 
 ## Trust chain
 
