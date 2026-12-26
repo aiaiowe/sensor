@@ -75,6 +75,10 @@ jobs:
           GOOS=windows go vet ./...
   # The two slow checks, next to the tests and not after them.
   race:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [others, rules 1 2, rules 2 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -86,7 +90,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: every test under the race detector
-        run: scripts/race.sh
+        run: scripts/race.sh ${{ matrix.part }}
   reproducible:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
