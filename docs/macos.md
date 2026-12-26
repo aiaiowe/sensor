@@ -15,7 +15,7 @@ Apple does not promise that `eslogger`'s output format is stable. The parser rea
 ```
  Mac (customer boundary)
   aiaiowe-run (root-owned, fixed path)
-    └─ claude ──HTTP hooks──> sensor ──> evidence.jsonl
+    └─ claude ──hook-send───> sensor ──> evidence.jsonl
          └─ bash, python, git, curl ...
                 │ exec, open, rename, get_task ...
                 v

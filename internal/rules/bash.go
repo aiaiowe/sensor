@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -42,6 +43,9 @@ type bashFacts struct {
 	// but does not seem to run that text, is the only reason for
 	// BashObfuscated.
 	unrelated bool
+	// verb is set when the sensor is called with a command word that is not
+	// written out.
+	verb bool
 }
 
 // add records a match caused by the command being judged.
@@ -54,6 +58,9 @@ func (f *bashFacts) addFound(id, kind, text string) {
 	}
 	if id == BashObfuscated {
 		f.unrelated = false
+	}
+	if id == GuardTamper {
+		f.verb = false
 	}
 	if !slices.Contains(f.ids, id) {
 		f.ids = append(f.ids, id)
@@ -1231,7 +1238,7 @@ func gitSub(c *shell.Command) (string, []string) {
 
 var (
 	helpCommands  = []string{"ask", "answer", "contact"}
-	reHelpCommand = regexp.MustCompile(`aiaiowe-sensor(?:\.exe)?["']?\s+(?:ask|answer|contact)\b`)
+	reHelpCommand = regexp.MustCompile(`aiaiowe-sensor(?:\.exe)?["']?\s+(?:ask|answer|contact|hook-send)\b`)
 )
 
 func (j *judge) guard() {
@@ -1241,8 +1248,13 @@ func (j *judge) guard() {
 		j.f.add(GuardTamper)
 	}
 	// A hook call the agent makes itself could forge a person's approval.
-	if strings.Contains(t, "/v0/hook/") && allLoopback(commandHosts(c, texts(c.Args))) {
+	if reHookPath.MatchString(plainURL(t)) && allLoopback(commandHosts(c, texts(c.Args))) {
 		j.f.add(GuardTamper)
+	}
+	if j.sendsHook() {
+		first := !slices.Contains(j.f.ids, GuardTamper) || j.f.verb
+		j.f.add(GuardTamper)
+		j.f.verb = first && !c.Has("hook-send") && j.c.Name() == "aiaiowe-sensor"
 	}
 	if !strings.Contains(t, "aiaiowe") && !strings.Contains(t, "tetragon") {
 		return
@@ -1273,6 +1285,93 @@ func (j *judge) guard() {
 		j.f.add(GuardTamper)
 	}
 }
+
+// sendsHook: a command that runs, or may run, `aiaiowe-sensor hook-send`. Only
+// Claude Code hands over hook calls (see /v0/hook/ above).
+func (j *judge) sendsHook() bool {
+	const sensor = "aiaiowe-sensor"
+	c := j.c
+	if len(c.Args) < 2 {
+		return false
+	}
+	name, prog, verb := c.Name(), c.Args[0], c.Args[1]
+	if reMaybeFlag.MatchString(verb.Text) && len(c.Args) > 2 {
+		verb = c.Args[2] // ${VERBOSE:+-v} is a flag or nothing
+	}
+	open := func(w shell.Word) bool { return w.Glob || strings.ContainsAny(w.Text, "$`") }
+	is := name == sensor
+	// Text that is not a command, such as a comment in JavaScript, starts with
+	// a lone * too.
+	if prog.Glob && !is && (verb.Text == "hook-send" || strings.Contains(name, "sensor") || strings.Contains(name, "aiaiowe")) {
+		is, _ = path.Match(name, sensor)
+	}
+	switch {
+	case is:
+		if c.Has("hook-send") {
+			return true
+		}
+		if len(verb.Values) > 0 && !verb.More {
+			return slices.Contains(verb.Values, "hook-send") || slices.ContainsFunc(verb.Values, func(v string) bool { return !reVerb.MatchString(v) })
+		}
+		// A script that passes its own arguments on is ordinary. So is a
+		// Makefile with $(ARGS).
+		own := j.script && (rePositional.MatchString(verb.Text) || reMakeArgs.MatchString(verb.Text))
+		return (verb.Glob || !reVerb.MatchString(verb.Text)) && !own
+	case verb.Text == "hook-send":
+		// The program by another name: a link, a copy, a variable. Other
+		// programs have a hook-send too, so something else must point at ours.
+		return (open(prog) || strings.Contains(prog.Text, "/") || prog.Text == "{}") &&
+			slices.ContainsFunc(c.Args[2:], func(w shell.Word) bool {
+				return open(w) || w.Text == shell.XArgs || reSensorSign.MatchString(plainURL(w.Text))
+			})
+	case name == "ln" || name == "cp" || name == "install":
+		// The name that the kernel layer and the rule above go by.
+		w := operands(c)
+		return len(w) > 0 && slices.ContainsFunc(w[:len(w)-1], func(w shell.Word) bool { return path.Clean(w.Text) == "/usr/local/bin/"+sensor })
+	}
+	return false
+}
+
+var (
+	rePositional = regexp.MustCompile(`^\$(?:[1-9@*]|\{[1-9@*]\}|\{[1-9]:?-(?:check|version|help|serve)\})$`)
+	// How a Makefile's $(ARGS) reads if no value is known.
+	reMakeArgs  = regexp.MustCompile(`^\$\$\$\{[A-Z][A-Z_]*\}$`)
+	reMaybeFlag = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?\+-{1,2}[a-z][a-z-]*\}$`)
+	// hookPath is the path of a hook call in plainURL's writing, where ? is
+	// one letter that curl fills in and a comma is between the words of its
+	// lists. Other services have a /v0/webhooks/.
+	hookPath     = `/[v?][0?]/(?:[h?][o?][o?][k?]|[^/\s]*,[^/\s]*[h?][o?][o?][k?][^/\s]*|[^/\s]*[h?][o?][o?][k?][^/\s]*,[^/\s]*)/`
+	reHookPath   = regexp.MustCompile(hookPath)
+	reSensorSign = regexp.MustCompile(`localhost|127\.\d|\[::1\]|` + hookPath)
+	reCurlRange  = regexp.MustCompile(`\[[^\]/\s]{1,40}\]`)
+	reDotSlash   = regexp.MustCompile(`/(?:\.?/)+`)
+	// reVerb is a word that is spelled out, not one that arrives from a
+	// variable, another command or xargs.
+	reVerb = regexp.MustCompile(`^-{0,2}[a-z][a-z-]*$`)
+)
+
+// plainURL writes an address in a command the way a server reads it: percent
+// signs decoded, curl's braces dropped, one letter for its ranges.
+func plainURL(t string) string {
+	if !strings.ContainsAny(t, "%{[") && !strings.Contains(t, "//") && !strings.Contains(t, "/./") {
+		return t
+	}
+	for range 2 {
+		t = reHexByte.ReplaceAllStringFunc(t, func(s string) string {
+			n, _ := strconv.ParseUint(s[1:], 16, 8)
+			return string(rune(n))
+		})
+	}
+	t = reCurlRange.ReplaceAllStringFunc(t, func(s string) string {
+		if strings.Contains(s, "::") {
+			return s // an address
+		}
+		return "?"
+	})
+	return strings.ToLower(reDotSlash.ReplaceAllString(strings.NewReplacer("{", "", "}", "").Replace(t), "/"))
+}
+
+var reHexByte = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 
 // answersInstaller: a command that answers a question which the installer asks
 // a person: whether project threads may write to this session, and whether the

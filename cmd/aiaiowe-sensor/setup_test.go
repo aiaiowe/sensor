@@ -118,6 +118,7 @@ func TestSetFeedFillsMissingSection(t *testing.T) {
 
 // After a setup there is nothing to put right; each thing that goes wrong is named.
 func TestSetupDiffs(t *testing.T) {
+	t.Setenv("AIAIOWE_SENSOR_TOKEN", "") // this machine's own
 	home := t.TempDir()
 	dir := filepath.Join(home, ".aiaiowe")
 	cfg, settings := filepath.Join(dir, "sensor.json"), filepath.Join(home, ".claude", "settings.json")

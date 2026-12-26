@@ -176,6 +176,66 @@ func TestConnectNeedsAHookOrTheAllowList(t *testing.T) {
 	}
 }
 
+// The managed settings start the sensor's own program for each hook. Nothing
+// else below the agent may call the hook port.
+func TestHookSendIsNotSensorContact(t *testing.T) {
+	const sensor = "/usr/local/bin/aiaiowe-sensor"
+	conn := func(chain ...string) []byte {
+		return tgLine("kprobe", at(2), kprobe(PolicyConnect, "security_socket_connect",
+			`[{"sock_arg":{}},{"sockaddr_arg":{"family":"AF_INET","addr":"127.0.0.1","port":47811}}]`), chain...)
+	}
+	exec := func(flags string) func(float64, int) []byte {
+		return func(ts float64, pid int) []byte {
+			h := strings.TrimSuffix(p("H", pid, sensor), "}") + fmt.Sprintf(`,"flags":%q}`, flags)
+			return tgLine("exec", at(ts), "", h, pClaude, pLaunch)
+		}
+	}
+	began, became := exec("execve clone"), exec("execve")
+	for _, c := range []struct {
+		name  string
+		lines [][]byte
+		want  int
+	}{
+		{"started by Claude Code", [][]byte{began(1, 103), conn(p("H", 103, sensor), pClaude, pLaunch)}, 0},
+		{"another program", [][]byte{conn(p("H", 103, "/usr/bin/curl"), pClaude, pLaunch)}, 1},
+		{"a copy of it", [][]byte{conn(p("H", 103, "/home/u/aiaiowe-sensor"), pClaude, pLaunch)}, 1},
+		{"started by a shell", [][]byte{conn(p("H", 103, sensor), pShell, pClaude, pLaunch)}, 1},
+		// `bash -c "aiaiowe-sensor hook-send ..."`: the shell becomes the
+		// sensor and keeps its PID. It may have started long ago, or before
+		// the kernel layer did.
+		{"a shell became it", [][]byte{
+			tgLine("exec", at(1), "", pShell, pClaude, pLaunch), became(1.5, 102),
+			conn(p("H", 102, sensor), pClaude, pLaunch)}, 1},
+		{"a shell from before became it", [][]byte{became(1.5, 102), conn(p("H", 102, sensor), pClaude, pLaunch)}, 1},
+		{"its start was not seen", [][]byte{conn(p("H", 103, sensor), pClaude, pLaunch)}, 1},
+		{"the PID of a sender that became another program and came back", [][]byte{
+			began(1, 104), tgLine("exec", at(1.2), "", p("M", 104, "/usr/bin/python3"), pClaude, pLaunch), became(1.5, 104),
+			conn(p("H", 104, sensor), pClaude, pLaunch)}, 1},
+		{"the PID of a sender that ended", [][]byte{
+			began(1, 102), tgLine("exit", at(1.5), "", p("H", 102, sensor), pClaude, pLaunch),
+			conn(p("H", 102, sensor), pClaude, pLaunch)}, 1},
+		{"the PID of a shell that ended", [][]byte{
+			tgLine("exec", at(1), "", pShell, pClaude, pLaunch),
+			tgLine("exit", at(1.5), "", pShell, pClaude, pLaunch), began(1.7, 102),
+			conn(p("H", 102, sensor), pClaude, pLaunch)}, 0},
+	} {
+		r := newR(nil)
+		var got []Finding
+		for _, l := range c.lines {
+			got = append(got, feed(t, r, l)...)
+		}
+		n := 0
+		for _, f := range got {
+			if f.Rule == RuleSensorContact {
+				n++
+			}
+		}
+		if n != c.want {
+			t.Errorf("%s: %d findings, want %d: %v", c.name, n, c.want, rulesOf(got))
+		}
+	}
+}
+
 func TestFollowerAcrossRotation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log")

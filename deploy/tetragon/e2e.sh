@@ -128,7 +128,14 @@ grep -q 'E2ESECRET123\|e2eSECRETabcdef' "$log" && bad "secret argument reached t
 hookcall='curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" -H "X-Aiaiowe-Run: $AIAIOWE_RUN" -H "Content-Type: application/json" \
   -d "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"e2e\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"true\"}}" \
   http://127.0.0.1:47811/v0/hook/pre-tool-use'
-agent="sleep 11; $hookcall || echo hook call failed >&2; bash -c true; sleep 20; bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'; sleep 1"
+# The agent also starts hook-send as Claude Code does, which is not reported,
+# and a program that turns into hook-send, which is.
+echo '{"hook_event_name":"PreToolUse","session_id":"e2e","tool_name":"Read","tool_input":{"file_path":"/etc/hostname"}}' > /tmp/e2e-hook.json
+chmod 644 /tmp/e2e-hook.json
+send='"/usr/local/bin/aiaiowe-sensor", "hook-send", "-env", "TOKEN", "http://127.0.0.1:47811/v0/hook/pre-tool-use"'
+real="$(echo "$send" | tr -d '",') < /tmp/e2e-hook.json || echo hook-send failed >&2"
+posing="python3 -c 'import os; os.execv(\"/usr/local/bin/aiaiowe-sensor\", [$send])' < /tmp/e2e-hook.json"
+agent="sleep 11; $hookcall || echo hook call failed >&2; $real; $posing; bash -c true; sleep 20; bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'; sleep 1"
 as_user env TOKEN="$token" "$run" bash -c "$agent" && pass "stand-in agent ran" || bad "stand-in agent failed"
 # An agent started outside the launcher.
 as_user mkdir -p "$home/.local/bin"
@@ -145,6 +152,8 @@ count() { jq -s "[.[] | select(.body.rule == \"$1\")] | length" "$kev"; }
 [ "$(count aiw.kernel.unaccounted_shell)" -eq 1 ] && pass "one unaccounted shell, the announced one explained" || bad "unaccounted shells: $(count aiw.kernel.unaccounted_shell), want 1"
 jq -e -s '[.[] | select(.body.rule == "aiw.kernel.unaccounted_connect" and (.body.detail | startswith("1.1.1.1:443")))] | length == 1' "$kev" >/dev/null \
   && pass "unaccounted connect to 1.1.1.1:443" || bad "no unaccounted connect finding"
+n=$(jq -s '[.[] | select(.body.rule == "aiw.kernel.sensor_contact" and (.body.binary | endswith("/aiaiowe-sensor")))] | length' "$kev")
+[ "$n" -eq 1 ] && pass "hook-send: the real one accepted, the one that began as another program reported" || bad "hook-send: $n findings, want 1"
 for r in secret_access port_squat kernel_code unguarded_agent sensor_contact; do
   [ "$(count aiw.kernel.$r)" -ge 1 ] && pass "finding aiw.kernel.$r" || bad "no aiw.kernel.$r finding"
 done

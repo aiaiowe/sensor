@@ -22,12 +22,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/hook"
-	"github.com/aiaiowe/sensor/internal/notice"
 )
 
 var reEnvName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
@@ -51,11 +51,20 @@ const (
 const RunHeader = "X-Aiaiowe-Run"
 
 // PinnedVars choose a program that runs with, or instead of, every Bash
-// command. A project's settings could set them, and managed settings win over
+// command, or can stop a Go program such as hook-send before its first line
+// (GO...). A project's settings could set them, and managed settings win over
 // a project's, so they are always given a value here. PATH, SHELL and the
 // server addresses are not pinned: many people and companies set those. The
 // sensor asks about them instead (docs/project-settings.md).
-var PinnedVars = []string{"CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_SHELL", "BASH_ENV"}
+var PinnedVars = []string{"CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_CODE_SHELL", "BASH_ENV",
+	"GOMAXPROCS", "GOMEMLIMIT", "GODEBUG"}
+
+// loaderVars make macOS load a library into the programs that Claude Code
+// starts, and so into hook-send. A project could set them. They never reached
+// a command anyway: macOS drops them when a system shell starts. On Linux the
+// sensor is a static program, which LD_PRELOAD does not touch.
+var loaderVars = []string{"DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
+	"DYLD_VERSIONED_LIBRARY_PATH", "DYLD_VERSIONED_FRAMEWORK_PATH"}
 
 // Options for generation.
 type Options struct {
@@ -73,14 +82,15 @@ type Options struct {
 	// intercepting Claude Code (docs/endpoints.md).
 	CertStore string
 	// Usage wires Claude Code's OpenTelemetry export to the sensor's OTLP
-	// receiver (docs/usage.md). SensorPath is the installed sensor binary
-	// that serves as otelHeadersHelper.
+	// receiver (docs/usage.md).
 	Usage bool
 	// ReplyCheck sends the finished reply to the sensor (docs/replies.md).
 	ReplyCheck bool
+	// SensorPath is the installed sensor binary. Claude Code runs it for
+	// every hook call (hook-send) and as otelHeadersHelper.
 	SensorPath string
 	// Pinned are the values for PinnedVars. A missing one is pinned empty,
-	// which Claude Code and bash treat as unset.
+	// which Claude Code, bash and Go treat as unset.
 	Pinned map[string]string
 	// Org holds keys compiled from the organisation policy (OrgSettings).
 	// They are added to the document; a key that would replace one this
@@ -118,18 +128,19 @@ func telemetryEnv(base string) map[string]string {
 	}
 }
 
-type httpHook struct {
-	Type           string            `json:"type"`
-	URL            string            `json:"url"`
-	Timeout        int               `json:"timeout"`
-	Headers        map[string]string `json:"headers"`
-	AllowedEnvVars []string          `json:"allowedEnvVars"`
-	OnFailure      string            `json:"onFailure"`
+// sendHook is a command hook that runs `aiaiowe-sensor hook-send`. With args,
+// Claude Code starts the program directly, without a shell.
+type sendHook struct {
+	Type      string   `json:"type"`
+	Command   string   `json:"command"`
+	Args      []string `json:"args"`
+	Timeout   int      `json:"timeout"`
+	OnFailure string   `json:"onFailure"`
 }
 
 type matcherGroup struct {
 	Matcher string     `json:"matcher,omitempty"`
-	Hooks   []httpHook `json:"hooks"`
+	Hooks   []sendHook `json:"hooks"`
 }
 
 // ManagedSettings returns the managed-settings.json document.
@@ -153,13 +164,17 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 		return nil, fmt.Errorf("policy: sensor must listen on loopback, got %q", o.Listen)
 	}
 	base := "http://" + o.Listen
-	allowed := append([]string{o.TokenEnv, o.RunEnv}, notice.TermEnv...)
-	mk := func(path, onFailure string) httpHook {
-		return httpHook{
-			Type: "http", URL: base + path, Timeout: o.TimeoutSeconds,
-			Headers:        map[string]string{"Authorization": "Bearer $" + o.TokenEnv, RunHeader: "$" + o.RunEnv, notice.Header: notice.TermValue},
-			AllowedEnvVars: allowed,
-			OnFailure:      onFailure,
+	if o.SensorPath == "" {
+		o.SensorPath = DefaultSensorPath
+	}
+	if !strings.HasPrefix(o.SensorPath, "/") && !filepath.IsAbs(o.SensorPath) {
+		return nil, fmt.Errorf("policy: sensor path must be absolute, got %q", o.SensorPath)
+	}
+	mk := func(path, onFailure string) sendHook {
+		return sendHook{
+			Type: "command", Command: o.SensorPath, Timeout: o.TimeoutSeconds,
+			Args:      []string{"hook-send", "-env", o.TokenEnv, "-run-env", o.RunEnv, base + path},
+			OnFailure: onFailure,
 		}
 	}
 	promptFailure := "continue"
@@ -172,20 +187,20 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 		return nil, fmt.Errorf("policy: cert store must be bundled or system, got %q", o.CertStore)
 	}
 	hosts := func(path string) []matcherGroup {
-		h := []httpHook{mk(path, "continue")}
+		h := []sendHook{mk(path, "continue")}
 		return []matcherGroup{{Matcher: MatchNetwork, Hooks: h}, {Matcher: hook.MatchBrowser, Hooks: h}}
 	}
 	doc := map[string]any{
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
 		"allowManagedHooksOnly":  true,
 		"allowedHttpHookUrls":    []string{base + "/*"},
-		"httpHookAllowedEnvVars": allowed,
+		"httpHookAllowedEnvVars": []string{},
 		"hooks": map[string][]matcherGroup{
 			"PreToolUse": {
-				{Matcher: MatchFailClosed, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "block")}},
-				{Matcher: MatchMCP, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "block")}},
-				{Matcher: MatchOther, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "block")}},
-				{Matcher: MatchFailOpen, Hooks: []httpHook{mk("/v0/hook/pre-tool-use", "continue")}},
+				{Matcher: MatchFailClosed, Hooks: []sendHook{mk("/v0/hook/pre-tool-use", "block")}},
+				{Matcher: MatchMCP, Hooks: []sendHook{mk("/v0/hook/pre-tool-use", "block")}},
+				{Matcher: MatchOther, Hooks: []sendHook{mk("/v0/hook/pre-tool-use", "block")}},
+				{Matcher: MatchFailOpen, Hooks: []sendHook{mk("/v0/hook/pre-tool-use", "continue")}},
 			},
 			// How the sensor learns that a person said Yes to a new host
 			// (docs/known-hosts.md). Never a gate: if one fails, the host
@@ -194,28 +209,29 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 			"PostToolUse":        hosts("/v0/hook/post-tool-use"),
 			"PostToolUseFailure": hosts("/v0/hook/post-tool-use"),
 			"UserPromptSubmit": {
-				{Hooks: []httpHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
+				{Hooks: []sendHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
 			},
 		},
 	}
 	if o.ReplyCheck {
 		// Never a gate: without the sensor, the reply stands as it is.
-		doc["hooks"].(map[string][]matcherGroup)["Stop"] = []matcherGroup{{Hooks: []httpHook{mk("/v0/hook/stop", "continue")}}}
+		doc["hooks"].(map[string][]matcherGroup)["Stop"] = []matcherGroup{{Hooks: []sendHook{mk("/v0/hook/stop", "continue")}}}
 	}
 	env := map[string]string{}
 	for _, k := range PinnedVars {
 		env[k] = o.Pinned[k]
 	}
+	for _, k := range loaderVars {
+		env[k] = ""
+	}
 	doc["env"] = env
 	if o.Usage {
-		if o.SensorPath == "" {
-			o.SensorPath = DefaultSensorPath
-		}
-		if strings.ContainsAny(o.SensorPath, " \t\"'$`;&|<>") || !strings.HasPrefix(o.SensorPath, "/") {
-			return nil, fmt.Errorf("policy: sensor path must be absolute with no spaces or shell characters, got %q", o.SensorPath)
+		// Claude Code gives this one to a shell.
+		if strings.ContainsAny(o.SensorPath, " \t\"'$`;&|<>") {
+			return nil, fmt.Errorf("policy: with usage reporting on, the sensor path must have no spaces or shell characters, got %q", o.SensorPath)
 		}
 		if !reEnvName.MatchString(o.TokenEnv) {
-			return nil, fmt.Errorf("policy: token env name %q must match %s", o.TokenEnv, reEnvName)
+			return nil, fmt.Errorf("policy: env name %q must match %s", o.TokenEnv, reEnvName)
 		}
 		maps.Copy(env, telemetryEnv(base))
 		// The helper prints the bearer token from $TokenEnv, so the

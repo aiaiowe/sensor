@@ -23,6 +23,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/kernel"
+	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/siem"
 	"github.com/aiaiowe/sensor/internal/store"
@@ -57,6 +58,7 @@ func cmdKernel(args []string) error {
 	eslBin := fs.String("eslogger", "/usr/bin/eslogger", "eslogger binary (macOS 13+)")
 	eslReplay := fs.String("eslogger-replay", "", "read recorded eslogger JSON from this file instead of running eslogger (with -once)")
 	launcher := fs.String("launcher", "/usr/local/libexec/aiaiowe/aiaiowe-run", "launcher path the policies name")
+	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor, which Claude Code starts for each hook (Linux)")
 	once := fs.Bool("once", false, "read both logs from the beginning, report everything, exit (replay and tests)")
 	fs.Parse(args)
 	if *source != "tetragon" && *source != "eslogger" {
@@ -102,7 +104,7 @@ func cmdKernel(args []string) error {
 	}
 	defer exp.Close()
 
-	rec := kernel.New(kernel.Config{Launcher: *launcher, Allow: c.Rules.EgressAllow})
+	rec := kernel.New(kernel.Config{Launcher: *launcher, Sensor: *sensorPath, Allow: c.Rules.EgressAllow})
 	hooks := &kernel.Follower{Path: c.EvidenceLog, FromStart: *once}
 	defer hooks.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

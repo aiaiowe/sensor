@@ -111,3 +111,21 @@ func TestWrongTokenSaysWhatToDo(t *testing.T) {
 		t.Errorf("%d %s", resp.StatusCode, b)
 	}
 }
+
+// The rules know the hook calls by their path, so it has one spelling.
+func TestOnlyPlainPaths(t *testing.T) {
+	r := newRig(t, false)
+	cl := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for p, want := range map[string]int{pre: 200, "/v0/%68ook/pre-tool-use": 400, "/v0//hook/pre-tool-use": 400, "/v0/x/../hook/pre-tool-use": 400, pre + "/": 400, "/v0/hook": 404} {
+		req, _ := http.NewRequest("POST", r.ts.URL+p, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", p, resp.StatusCode, want)
+		}
+	}
+}

@@ -17,14 +17,11 @@ import (
 	"github.com/aiaiowe/sensor/internal/rules"
 )
 
-// Header tells the sensor where Claude Code shows its output. The managed
-// settings fill it from Claude Code's environment (TermValue).
+// Header tells the sensor where Claude Code shows its output. hook-send fills
+// it from Claude Code's environment (TermValue).
 const Header = "X-Aiaiowe-Term"
 
-// TermEnv are the variables behind Header.
-var TermEnv = []string{"CLAUDE_CODE_ENTRYPOINT", "TERM", "NO_COLOR"}
-
-// TermValue is the header's template in the managed settings.
+// TermValue is the header's template.
 const TermValue = "$CLAUDE_CODE_ENTRYPOINT;$TERM;$NO_COLOR"
 
 // ColourFor reads a Header value. Colour needs Claude Code's own terminal

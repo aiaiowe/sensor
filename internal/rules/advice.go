@@ -41,6 +41,7 @@ var Advice = map[string]string{
 const (
 	bombReason    = "This is a fork bomb: it starts copies of itself until the machine stops. AIAIOWE policy blocks it."
 	bombAdvice    = "To write about one in a file, have the agent use its Edit or Write tool."
+	verbReason    = "This starts the AIAIOWE sensor, but which of its commands is not written out here, so AIAIOWE cannot tell whether it changes the sensor. Write the command out, such as aiaiowe-sensor check."
 	scriptAdvice  = "This is in a file that the command runs, not in the command. Open the file at that line, and say no unless you know it and want it to run."
 	scriptDenied  = "This is in a file that the command runs, not in the command. Open the file at that line."
 	decodesReason = "This inline script decodes a text and also starts a program. The two may have nothing to do with each other, but AIAIOWE cannot rule out that it runs what it decodes."

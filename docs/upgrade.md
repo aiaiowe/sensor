@@ -107,12 +107,21 @@ token or Claude Code's managed settings changed.
 | :- | :- |
 | The new version does not answer, or you press Ctrl-C | Puts the old version back, restarts it and exits with an error |
 | The old version will not start either | Moves managed settings to `managed-settings.json.aiaiowe-off`, so that Claude Code does not refuse every command, and says that **no checks are running**. Fix the cause and run the installer again; it restores them |
-| Managed settings were edited by hand | Leaves them alone in every case. `-replace-managed` replaces them, with a backup |
+| Managed settings were edited by hand | Leaves them alone in every case, and stops before it changes anything if the version to install cannot work with them. `-replace-managed` replaces them, with a backup |
 
 `-rollback` returns to the version that the last upgrade replaced, kept in
 root-owned `/usr/local/libexec/aiaiowe/previous`. It works offline. Running it
 again goes forward. Only one earlier version is kept; for an older one, use
 `-version vX.Y.Z -allow-downgrade`.
+
+Versions before v0.13.1 lack `hook-send`, the program that Claude Code starts
+for each check. Under settings that name it, Claude Code would refuse every
+command, prompt and file read. So the installer puts the older settings in
+place first. If it may not, because you edited them or chose `-no-managed`, it
+stops, changes nothing and says what to add. It also stops if
+`~/.aiaiowe/sensor.json` is missing. Restart open Claude Code sessions
+after such a step back. With those versions, do not use Claude Code's own
+sandbox: it cuts their checks off.
 
 An older version does not have the newer checks, and the installer says which
 ones go. If you also turn the feed or project chat on or off while going back,

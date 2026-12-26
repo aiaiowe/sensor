@@ -283,9 +283,17 @@ sh /usr/local/libexec/aiaiowe/uninstall.sh >"$w/out" 2>&1 || fail uninstall
 recorded "removed the sensor"
 [ -e "$HOME/.aiaiowe/evidence.jsonl" ] || fail "uninstall without -purge deleted the evidence log"
 typed y -from "$w/9.0.2" || fail "first install"
-printed "AIAIOWE sensor 9.0.2. Signature good" "This will:" "use the settings, keys and log you already have" "What you will notice in Claude Code:" "/goal" "To undo it:     sh /usr/local/libexec/aiaiowe/uninstall.sh" "Then you are covered."
+printed "AIAIOWE sensor 9.0.2. Signature good" "This will:" "use the settings, keys and log you already have" "What you will notice in Claude Code:" "/goal" "each check starts the sensor's program" "can no longer set GOMAXPROCS" "To undo it:     sh /usr/local/libexec/aiaiowe/uninstall.sh" "Then you are covered."
+recorded "Claude Code starts $bin hook-send for each check"
 answers 9.0.2
 ok "a first install in a terminal"
+old_token=$(cat "$HOME/.aiaiowe/token")
+openssl rand -hex 32 > "$HOME/.aiaiowe/token"
+inst -from "$w/9.0.2" -repair || fail "repair with a new token"
+answers 9.0.2
+if grep -qF "$old_token" "$HOME/.claude/settings.json"; then fail "the old token stayed"; fi
+grep -qF "$(cat "$HOME/.aiaiowe/token")" "$HOME/.claude/settings.json" || fail "the new token is not in use"
+ok "a new token, as the threat model says"
 b=$w/brew; mkdir -p "$b/bin"; touch "$b/bin/aiaiowe-install"
 note=$b/etc/aiaiowe-sensor/THE-SENSOR-IS-STILL-RUNNING.txt
 inst_brew -from "$w/9.0.2" || fail "as aiaiowe-install"
@@ -315,22 +323,30 @@ answers 0.8.1; cp "$managed" "$w/managed.081"
 if grep -q CLAUDE_CODE_SHELL_PREFIX "$managed"; then fail "0.8.1 has the pins already"; fi
 if grep -qF "Project chat" "$w/out"; then fail "offered project chat for a version that cannot check it"; fi
 unset CLAUDECODE # inside Claude Code, setup does not trust the environment
-BASH_ENV=$w/mine.sh; export BASH_ENV
+BASH_ENV=$w/mine.sh GODEBUG=cgocheck=0; export BASH_ENV GODEBUG
 typed yy -from "$w/9.0.1" || fail "upgrade from 0.8.1"
-unset BASH_ENV
+unset BASH_ENV GODEBUG
 printed "NEW: the sensor also reads the agent's finished replies"
 printed "NEW: if the agent's words look like a notice from AIAIOWE" "NEW: the sensor asks you about a command that runs a script which is"
 recorded "new checks: words that look like a notice from AIAIOWE"
+printed "NEW: Claude Code starts the sensor's program for each check"
+grep -qF hook-send "$managed" || fail "the checks do not go through the sensor's program"
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"
 grep -qF '"CLAUDE_CODE_SHELL_PREFIX": ""' "$managed" || fail "no pins"
 grep -qF /v0/hook/stop "$managed" || fail "replies are not read"
+recorded "Claude Code now starts $bin hook-send for each check"
+recorded "Claude Code gets GOMAXPROCS, GOMEMLIMIT and GODEBUG from its managed settings"
+grep -qF '"GOMEMLIMIT": ""' "$managed" || fail "the Go variables are not fixed"
 recorded "kept your BASH_ENV=$w/mine.sh"
+recorded "did not keep your GODEBUG for Claude Code"
 inst -from "$w/9.0.1" || fail "again"
 printed "Nothing was changed."
 allowed dynamic:hearthbot || fail "a yes on the first upgrade was not kept"
 inst -rollback || fail "rollback to 0.8.1"
+printed "that version's checks do not work with Claude Code's own sandbox on"
 printed "0.8.1 cannot tell the server added when Claude"
+recorded "0.8.1 does not work with Claude Code's own sandbox on"
 recorded "can no longer send you messages: 0.8.1"
 printed "Claude Code no longer sends finished replies to the sensor."
 recorded "0.8.1 does not check for words that look like a notice from AIAIOWE"
@@ -341,6 +357,43 @@ printed "allowed again, as your settings say" "may send you messages again"
 recorded "may send you messages again (dynamic:hearthbot)"
 recorded "sends Claude Code's tool calls, prompts and finished replies to the sensor"
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the pins did not come back"
-sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
 ok "from 0.8.1, back to it with its own settings, and forward"
+
+# 0.8.1 has no hook-send, so it must never run under settings that need it.
+hand_edit() { sudo sed -i.orig 's/"allowManagedHooksOnly": true/"allowManagedHooksOnly": true, "cleanupPeriodDays": 30/' "$managed"; }
+hand_edit; before=$(cat "$managed")
+if inst -rollback; then fail "went back under settings that 0.8.1 cannot serve"; fi
+printed "0.8.1 does not work with Claude Code's settings" "nothing was changed" "-replace-managed"
+answers 9.0.1; [ "$(cat "$managed")" = "$before" ] || fail "a refused rollback changed the settings"
+if sh "$top/release/install.sh" -version v0.8.1 -allow-downgrade -no-managed >"$w/out" 2>&1; then fail "downgraded under settings that 0.8.1 cannot serve"; fi
+printed "0.8.1 does not work with Claude Code's settings" "-managed and -replace-managed added"
+answers 9.0.1
+mv ~/.aiaiowe/sensor.json "$w/sensor.json"
+if inst -rollback -replace-managed; then fail "went back without settings to write"; fi
+printed "sensor.json is missing" "Nothing was changed" "new tenant ID"
+if inst -rollback; then fail "went back without settings to write"; fi
+printed "sensor.json is missing"
+if grep -qF "edited by hand" "$w/out"; then fail "a missing file was called a hand edit"; fi
+sed 's/^{/{"listen": 1,/' "$w/sensor.json" > ~/.aiaiowe/sensor.json
+if inst -rollback -replace-managed; then fail "went back to a version that cannot read the file"; fi
+printed "0.8.1 cannot read" "Stay on 9.0.1"
+answers 9.0.1; [ "$(cat "$managed")" = "$before" ] || fail "a refused rollback changed the settings"
+mv "$w/sensor.json" ~/.aiaiowe/sensor.json
+inst -rollback -replace-managed || fail "rollback with -replace-managed"
+recorded "refuse every command, prompt and file read until they are restarted"
+answers 0.8.1; cmp -s "$managed" "$w/managed.081" || fail "0.8.1's settings did not come back"
+hand_edit
+inst -rollback || fail "forward under edited settings"
+printed "call the sensor in the old" "-replace-managed"
+recorded "Claude Code's settings still call the sensor in the old way"
+answers 9.0.1; if grep -qF hook-send "$managed"; then fail "edited settings changed"; fi
+inst -from "$w/9.0.1" -replace-managed || fail "replace the old settings"
+printed "NEW: Claude Code starts the sensor's program for each check"
+grep -qF hook-send "$managed" || fail "still the old settings"
+sh "$top/release/install.sh" -version v0.8.1 -allow-downgrade >"$w/out" 2>&1 || fail "-allow-downgrade"
+printed "that version's checks do not work with Claude Code's own sandbox on"
+if grep -qF "NEW: Claude Code starts" "$w/out"; then fail "a downgrade called new"; fi
+answers 0.8.1; if grep -qF hook-send "$managed"; then fail "0.8.1 under settings it cannot serve"; fi
+sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
+ok "0.8.1 never runs under settings that need hook-send"
 echo "all passed"

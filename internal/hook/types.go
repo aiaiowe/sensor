@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The AIAIOWE authors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package hook defines the wire types for Claude Code HTTP hooks.
+// Package hook defines the wire types for Claude Code hooks.
 //
 // Reference: https://code.claude.com/docs/en/hooks (fetched 2026-12-19).
-// Claude Code POSTs the hook input as JSON; the response body uses the
-// same JSON output schema as command hooks. A 2xx response with an empty
-// body means "no opinion": the normal Claude Code permission flow applies.
+// Claude Code gives a command hook the input as JSON, and `aiaiowe-sensor
+// hook-send` POSTs it to the sensor and prints the response. An empty
+// response means "no opinion": the normal Claude Code permission flow applies.
 package hook
 
 import (

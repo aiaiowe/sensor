@@ -7,7 +7,7 @@ A repository can hold its own Claude Code settings, in `.claude/settings.json` a
 
 Claude Code [applies these](https://code.claude.com/docs/en/settings-reference#env) once you trust the folder, and `claude -p` does not ask. So the sensor does two things.
 
-## 1. Three names are fixed
+## 1. Some names are fixed
 
 The managed settings always give a value to `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_CODE_SHELL` and `BASH_ENV`, and managed settings win over a project's. The value is empty, or your own: `setup` looks once at `~/.claude/settings.json` and your environment, keeps a full path that it finds there, and tells you. If the installer runs inside Claude Code it reads only the file, because the environment there may be a project's. It is stored in `sensor.json`:
 
@@ -15,7 +15,11 @@ The managed settings always give a value to `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_
 "pinned_env": { "BASH_ENV": "/home/you/.bash_env", "CLAUDE_CODE_SHELL": "", "CLAUDE_CODE_SHELL_PREFIX": "" }
 ```
 
-Your own `export` of one of these no longer reaches Claude Code either. To change a value, edit that line and run the installer again.
+It does the same with `GOMAXPROCS`, `GOMEMLIMIT` and `GODEBUG`, because the sensor is a Go program and some of their values stop such a program before it can check anything. A value of yours is kept unless it could stop the checks, and the installer says so if it drops one. Go programs that Claude Code starts see the same values, unless the command sets another (`GOMAXPROCS=1 go test ./...` still works).
+
+Your own `export` of one of these no longer reaches Claude Code either. The value was copied once: to change it, edit that line and run the installer again. The values also stand in the managed settings and in `/var/log/aiaiowe-changes.log`, which every user of this machine can read, so keep secrets out of them.
+
+The managed settings also blank five macOS variables that load a library into a program (`DYLD_INSERT_LIBRARIES` and its relatives), because Claude Code starts the sensor's program for each check, and some versions give it a project's variables. For a command nothing changes if its shell is one of Apple's, because macOS drops them there anyway. If you use such a variable with another shell, such as Homebrew's `bash`, or for an MCP server that Claude Code starts directly, set it in the script that needs it instead.
 
 ## 2. You are asked about the rest, once
 
@@ -64,7 +68,7 @@ How often this asks: of 101 public Go projects with a `.claude/settings.json`, 4
 ## Limits
 
 1. **Before the first command.** Claude Code runs `apiKeyHelper` when it starts, and may load your shell's start-up files while it writes the first command. Both come before any hook. The sensor asks at the first command, which for these is afterwards. Use `project check` before you open a project you don't know.
-2. **Folders that macOS guards.** The sensor does not open files in Desktop, Documents, Downloads, iCloud and other cloud drives, or on other volumes, because macOS would show a permission question out of nowhere. The three fixed names hold there; you are not asked about the rest. `project check` works there.
+2. **Folders that macOS guards.** The sensor does not open files in Desktop, Documents, Downloads, iCloud and other cloud drives, or on other volumes, because macOS would show a permission question out of nowhere. The fixed names hold there; you are not asked about the rest. `project check` works there.
 3. **What the settings point to.** A Yes covers `PATH=./bin`, not the programs in `bin`.
 4. **Other ways to steer a program**: `PYTHONPATH`, a `Makefile`, `.npmrc`, `.envrc`, git's own config. They act on some programs, not on every command. See [what the sensor does not catch](detection.md#what-it-does-not-catch).
 5. **Settings already in force.** After an edit that breaks the file, Claude Code may keep the variables it had.

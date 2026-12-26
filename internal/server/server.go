@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Package server is the sensor's loopback HTTP endpoint for Claude Code
-// managed HTTP hooks.
+// managed hooks.
 package server
 
 import (
@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/user"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -178,7 +179,19 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /v1/logs", s.guard(s.handleOTLP(false)))
 		mux.HandleFunc("POST /v1/metrics", s.guard(s.handleOTLP(true)))
 	}
-	return mux
+	return plainPath(mux)
+}
+
+// plainPath refuses a request whose path is not written as it is meant, before
+// the mux decodes or tidies it. Claude Code and hook-send never send one.
+func plainPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := r.URL.EscapedPath(); p != r.URL.Path || p != path.Clean(p) {
+			http.Error(w, "bad path", http.StatusBadRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // guard rejects anything that is not Claude Code on this machine: wrong
@@ -186,7 +199,7 @@ func (s *Server) Handler() http.Handler {
 // (DNS rebinding).
 func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != "" || !loopbackHost(r.Host) {
+		if r.Header.Get("Origin") != "" || !LoopbackHost(r.Host) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -402,7 +415,8 @@ func runID(v string) string {
 	return v
 }
 
-func loopbackHost(hostport string) bool {
+// LoopbackHost reports whether host[:port] names this machine.
+func LoopbackHost(hostport string) bool {
 	h := hostport
 	if host, _, err := net.SplitHostPort(hostport); err == nil {
 		h = host

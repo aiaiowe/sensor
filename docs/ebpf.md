@@ -25,7 +25,7 @@ We run Tetragon as a separate root daemon and read its JSON export. We do not li
  Linux host (customer boundary)
                                          +------------------------------+
   aiaiowe-run (fixed path, root-owned)   | kernel: Tetragon BPF programs |
-    └─ claude ──HTTP hooks──> sensor     |  selectors match the agent's  |
+    └─ claude ──hook-send───> sensor     |  selectors match the agent's  |
          └─ bash, python, git, curl ...  |  process tree and the sensor  |
                 │ execve/open/connect     |  port; Override refuses       |
                 └────────────────────────>+------------------------------+
@@ -76,18 +76,18 @@ Tetragon's events carry command lines and file paths: asset AS1, the content we 
 
 Hooks are the agent's own account of its errand; the kernel is the record of what happened. `aiaiowe-sensor kernel` keeps both ledgers for every agent run and reports what the account leaves out.
 
-**Joining the ledgers.** The launcher puts its own PID in the agent's environment as `AIAIOWE_RUN`. The managed settings send it on every hook call as the `X-Aiaiowe-Run` header, and the sensor stores it with the hook record (digits only; anything else is dropped). In Tetragon's events the same PID is the `aiaiowe-run` ancestor of every agent process. No content is needed to match the two.
+**Joining the ledgers.** The launcher puts its own PID in the agent's environment as `AIAIOWE_RUN`. `hook-send` puts it on every hook call as the `X-Aiaiowe-Run` header, and the sensor stores it with the hook record (digits only; anything else is dropped). In Tetragon's events the same PID is the `aiaiowe-run` ancestor of every agent process. No content is needed to match the two.
 
 **Where it runs.** As root, one systemd instance per developer (`aiaiowe-kernel@USER`), because Tetragon's export is root-only. It reads that user's sensor config and hook evidence, and writes `kernel-evidence.jsonl` (hash-chained, local) and `kernel-egress.jsonl` (egress contract, mode `0644` so the developer's own sensor can upload it; only root can write it) beside them.
 
 | Rule | Raised when | Severity |
 | :- | :- | :- |
-| `aiw.kernel.secret_access` | An agent process opens, links or renames a protected credential (refused or not, by policy mode) | 85 |
+| `aiw.kernel.secret_access` | An agent process opens, links or renames a protected credential (refused or not, by policy mode). That includes `hook-send` when it falls back to `~/.aiaiowe/token`, because the session's own token is missing or wrong: one finding for each check. With a dashboard or a SIEM connected, each finding goes there with its time, so it shows when a check ran, also at the end of a reply. In enforce mode the fallback is refused. Start Claude Code with the right token to end it | 85 |
 | `aiw.kernel.port_squat` | Any process but the installed sensor binds the sensor's port | 95 |
 | `aiw.kernel.kernel_code` | An agent process calls `bpf` or loads a module | 90 |
 | `aiw.kernel.ptrace` | An agent process traces or reads another process's memory | 50 |
 | `aiw.kernel.settings_write` | A *child* of the agent writes Claude Code settings, `.mcp.json`, `authorized_keys` or shell rc files. Claude Code writing its own settings is expected and not reported | 70 |
-| `aiw.kernel.sensor_contact` | A child of the agent connects to the sensor's hook port. Only Claude Code should; a child that does may be forging hook records with the token from its environment | 85 |
+| `aiw.kernel.sensor_contact` | A child of the agent connects to the sensor's hook port. Only Claude Code and the `aiaiowe-sensor hook-send` that it starts for each hook should; a child that does may be forging hook records with the token from its environment. The kernel layer must have seen Claude Code start that program, at the path in `-sensor-path` (default `/usr/local/bin/aiaiowe-sensor`) | 85 |
 | `aiw.kernel.unguarded_agent` | A Claude Code binary starts with no launcher above it | 60 |
 | `aiw.kernel.unaccounted_shell` | The agent starts a shell with no allowed Bash hook call in the 10 s before it (first 10 s of a run excepted: Claude Code's shell snapshot) | 40 |
 | `aiw.kernel.unaccounted_connect` | A child of the agent connects to an address that no hook call in the run named and no exact allow-list host resolves to. Port 53, loopback and Claude Code's own traffic are skipped; each address is reported once per run | 40 |

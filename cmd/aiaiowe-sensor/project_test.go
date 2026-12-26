@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,12 +76,12 @@ func TestOwnPins(t *testing.T) {
 	}
 	env := map[string]string{"BASH_ENV": "/home/u/env.sh", "CLAUDE_CODE_SHELL": "/bin/zsh", "CLAUDE_CODE_SHELL_PREFIX": "./w.sh"}
 	get := func(k string) string { return env[k] }
-	if got := ownPins(settings, get); got["BASH_ENV"] != "/home/u/env.sh" || got["CLAUDE_CODE_SHELL"] != "/bin/bash" || got["CLAUDE_CODE_SHELL_PREFIX"] != "" {
+	if got, _ := ownPins(settings, get); got["BASH_ENV"] != "/home/u/env.sh" || got["CLAUDE_CODE_SHELL"] != "/bin/bash" || got["CLAUDE_CODE_SHELL_PREFIX"] != "" {
 		t.Errorf("%v", got)
 	}
 	// Inside Claude Code the environment may be a project's.
 	env["CLAUDECODE"] = "1"
-	if got := ownPins(settings, get); got["BASH_ENV"] != "" || got["CLAUDE_CODE_SHELL"] != "/bin/bash" {
+	if got, _ := ownPins(settings, get); got["BASH_ENV"] != "" || got["CLAUDE_CODE_SHELL"] != "/bin/bash" {
 		t.Errorf("%v", got)
 	}
 }
@@ -120,5 +121,43 @@ func TestSetPins(t *testing.T) {
 	c, err := config.Load(cfg)
 	if err != nil || c.PinnedEnv == nil {
 		t.Fatal(c, err)
+	}
+}
+
+// Go stops a program at once, or keeps it busy for longer than Claude Code
+// waits, with some values of its own variables. None may come from a project,
+// and none that does this is kept for the person either.
+func TestGoVariablesArePinned(t *testing.T) {
+	settings := filepath.Join(t.TempDir(), "settings.json")
+	for _, c := range []struct{ name, value, want string }{
+		{"GOMAXPROCS", "4", "4"}, {"GOMAXPROCS", "40000", ""}, {"GOMAXPROCS", "0", ""}, {"GOMAXPROCS", "x", ""},
+		{"GOMEMLIMIT", "2GiB", "2GiB"}, {"GOMEMLIMIT", "off", "off"}, {"GOMEMLIMIT", "2GB", ""}, {"GOMEMLIMIT", "junk", ""},
+		{"GODEBUG", "netdns=go,http2client=0", "netdns=go,http2client=0"}, {"GODEBUG", "cgocheck=2", ""}, {"GODEBUG", "a=b\nc", ""},
+		{"BASH_ENV", "/x", "/x"}, {"BASH_ENV", "4", ""},
+	} {
+		got, dropped := ownPins(settings, func(k string) string {
+			if k == c.name {
+				return c.value
+			}
+			return ""
+		})
+		if got[c.name] != c.want {
+			t.Errorf("%s=%s: %q, want %q", c.name, c.value, got[c.name], c.want)
+		}
+		if slices.Contains(dropped, c.name) != (c.want == "") {
+			t.Errorf("%s=%s: said to be dropped: %q", c.name, c.value, dropped)
+		}
+	}
+	// A config from before knows the older three. Only the new ones are added.
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("BASH_ENV", "/new")
+	t.Setenv("GOMAXPROCS", "3")
+	t.Setenv("GODEBUG", "cgocheck=0")
+	add, dropped := newPins(&config.Config{PinnedEnv: map[string]string{"BASH_ENV": "", "CLAUDE_CODE_SHELL": "", "CLAUDE_CODE_SHELL_PREFIX": ""}}, settings)
+	if len(add) != 3 || add["GOMAXPROCS"] != "3" {
+		t.Errorf("%v", add)
+	}
+	if !slices.Equal(dropped, []string{"GODEBUG"}) {
+		t.Errorf("dropped: %v", dropped)
 	}
 }

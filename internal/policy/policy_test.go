@@ -25,7 +25,6 @@ func TestFailurePolicySplit(t *testing.T) {
 				Matcher string `json:"matcher"`
 				Hooks   []struct {
 					OnFailure string `json:"onFailure"`
-					URL       string `json:"url"`
 				} `json:"hooks"`
 			} `json:"hooks"`
 		}
@@ -117,15 +116,32 @@ func TestCertStoreJoinsTelemetryEnv(t *testing.T) {
 	}
 }
 
-// The terminal hint lets the sensor colour its message only where Claude
-// Code can show it.
-func TestTerminalHintHeader(t *testing.T) {
-	b, err := ManagedSettings(Options{Listen: "127.0.0.1:47811", TokenEnv: "AIAIOWE_SENSOR_TOKEN"})
+// With the Bash sandbox on, Claude Code sends its own HTTP hooks through the
+// sandbox's network proxy, which refuses the sensor. So no hook may be one.
+func TestHooksDoNotPassTheSandboxProxy(t *testing.T) {
+	doc, err := ManagedSettingsDoc(Options{Listen: "127.0.0.1:47811", TokenEnv: "AIAIOWE_SENSOR_TOKEN", ReplyCheck: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(b, []byte(`"X-Aiaiowe-Term": "$CLAUDE_CODE_ENTRYPOINT;$TERM;$NO_COLOR"`)) || bytes.Count(b, []byte(`"NO_COLOR"`)) != 12 {
-		t.Errorf("terminal header not wired in every hook:\n%s", b)
+	n := 0
+	for event, gs := range doc["hooks"].(map[string][]matcherGroup) {
+		for _, g := range gs {
+			for _, h := range g.Hooks {
+				n++
+				if h.Type != "command" || h.Command != DefaultSensorPath || len(h.Args) < 2 || h.Args[0] != "hook-send" {
+					t.Errorf("%s: %+v", event, h)
+				}
+			}
+		}
+	}
+	if n != 12 {
+		t.Errorf("%d hooks, want 12", n)
+	}
+	// Nor may a project load its own library into the program that they run.
+	for _, k := range loaderVars {
+		if v, ok := doc["env"].(map[string]string)[k]; !ok || v != "" {
+			t.Errorf("%s = %q, %v", k, v, ok)
+		}
 	}
 }
 
@@ -190,7 +206,7 @@ func TestReplyCheckNeverBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := doc["hooks"].(map[string][]matcherGroup)["Stop"]
-		if on && (len(g) != 1 || g[0].Hooks[0].OnFailure != "continue" || g[0].Hooks[0].URL != "http://127.0.0.1:47811/v0/hook/stop") || !on && g != nil {
+		if on && (len(g) != 1 || g[0].Hooks[0].OnFailure != "continue" || !slices.Contains(g[0].Hooks[0].Args, "http://127.0.0.1:47811/v0/hook/stop")) || !on && g != nil {
 			t.Errorf("on=%v: %+v", on, g)
 		}
 	}

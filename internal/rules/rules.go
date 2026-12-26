@@ -519,6 +519,10 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			}
 			r.Hits[i].Reason, r.Hits[i].Advice = decodesReason, decodesAdvice
 		}
+		if facts.verb {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == GuardTamper })
+			r.Hits[i].Reason = verbReason
+		}
 		if facts.apps {
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == EgressUpload })
 			r.Hits[i].Reason, r.Hits[i].Advice = sendReason, sendAdvice

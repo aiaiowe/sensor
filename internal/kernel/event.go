@@ -29,6 +29,9 @@ type Proc struct {
 	PID       int       `json:"pid"`
 	Binary    string    `json:"binary"`
 	StartTime time.Time `json:"start_time"`
+	// Flags holds "clone" in the first exec of a new process, and not when a
+	// running process becomes another program (Tetragon only).
+	Flags string `json:"flags"`
 	// macOS only: Endpoint Security reports who signed the binary.
 	SigningID string `json:"-"`
 	TeamID    string `json:"-"`

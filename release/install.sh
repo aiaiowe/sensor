@@ -338,6 +338,53 @@ if reads "$current" || { names_helper "$current" && [ "$had_helper" -eq 1 ] && r
 if [ "$managed_change" = no ]; then after=$current; else after=${new:-}; fi
 if reads "$after" || { names_helper "$after" && [ "$want_helper" -eq 1 ] && reads "$("$next_bin" policy-helper 2>/dev/null)"; }; then then_reads=1
 elif [ "$managed_change" != no ] && [ -z "$after" ] && [ "$rollback" -eq 0 ]; then then_reads=1; fi # no settings to ask about yet
+# Does each check start the sensor's program (hook-send), or does Claude Code
+# call the sensor itself, before and after?
+sends() { case "$1" in *hook-send*) echo program ;; */v0/hook/*) echo itself ;; esac; }
+can_send() { case "$("$1" hook-send 2>&1 </dev/null)" in *'hook-send ['*) return 0 ;; *) return 1 ;; esac; }
+now_given='' then_given=''
+if names_helper "$current" && [ "$had_helper" -eq 1 ]; then now_given=$("$helper" 2>/dev/null) || now_given=''; fi
+if names_helper "$after" && [ "$want_helper" -eq 1 ]; then then_given=$("$next_bin" policy-helper 2>/dev/null) || then_given=''; fi
+now_sends=$(sends "$current$now_given") then_sends=$(sends "$after$then_given")
+if [ "$managed_change" != no ] && [ -z "$after" ]; then # no settings to ask about yet
+  if can_send "$next_bin"; then then_sends=program; else then_sends=itself; fi
+fi
+# A version that lacks hook-send ends it with status 2, which Claude Code takes
+# as "refuse", also for prompts and file reads. So it must never run under
+# settings that name it.
+# With settings that name it, a version without it also needs a sensor.json to
+# make settings of its own from.
+if [ "$now_sends" = program ] && ! can_send "$next_bin"; then
+  if [ ! -e "$cfg" ]; then
+    die "$(shown "$cfg") is missing, so there would be no
+settings for Claude Code that $ver can serve. Nothing was changed. Either:
+  -  put your own copy of that file back, if you have one, and run this again
+  -  or install $old_ver again. That makes a new file, with a new token, new
+     keys and a new tenant ID. Your own settings in the old file and the
+     connection to your dashboard are lost"
+  elif ! "$next_bin" managed-settings -config "$cfg" >/dev/null 2>&1; then
+    die "$ver cannot read $(shown "$cfg"), so there would be no
+settings for Claude Code that it can serve. Nothing was changed. Stay on $old_ver."
+  fi
+fi
+if [ "$then_sends" = program ] && ! can_send "$next_bin"; then
+  why='they were edited by hand' how='-replace-managed added'
+  if [ "$no_managed" -eq 1 ]; then
+    why='you chose -no-managed'
+    if [ "$state" = edited ]; then how='-managed and -replace-managed added'; else how='-managed added'; fi
+  fi
+  if [ "$state" = edited ]; then how="$how. That takes your own changes out of
+     them; a copy with your changes is kept"
+  else how="$how. A copy of the old file is kept"; fi
+  if [ -n "$old_ver" ]; then stay="or stay on $old_ver"; else stay='or install a newer version'; fi
+  die "$ver does not work with Claude Code's settings in
+  $(shown "$managed_path")
+They start \"aiaiowe-sensor hook-send\" for each check. $ver does not have that, so Claude
+Code would refuse every command, prompt and file read. The installer leaves these settings
+alone, because $why. So nothing was changed. To go on, either:
+  -  run this again with $how
+  -  $stay"
+fi
 new_replies=0
 if [ -n "$old_ver" ] && [ "$then_reads" -eq 1 ] && [ "$now_reads" -eq 0 ]; then new_replies=1; fi
 # A version that knows the hook also checks messages of project threads.
@@ -426,6 +473,49 @@ gone_checks() {
     echo "$2or ask about scripts that are mostly encoded text, or before a command"
     echo "$2sends a mail or opens a link for another app"
   fi
+}
+# about_vars FIRST NEXT: variables that could stop or bend that program.
+full=0
+about_vars() {
+  echo "$1$(if [ -n "$old_ver" ]; then printf 'NEW: '; fi)a project can no longer set GOMAXPROCS, GOMEMLIMIT or GODEBUG for"
+  echo "$2Claude Code and what it starts, because some values stop the checks."
+  echo "$2The value you use now is kept, unless it could stop the checks. To"
+  echo "$2change it later: pinned_env in ~/.aiaiowe/sensor.json, then run this again"
+  if [ "$goos" = darwin ]; then
+    echo "$2Five macOS variables that load a library into a program (DYLD_...) are"
+    echo "$2empty there. If you need one, set it in the script that needs it:"
+    echo "$2$docs/project-settings.md"
+  fi
+}
+# about_sends FIRST NEXT: how Claude Code reaches the sensor, if that changes or
+# if its own sandbox can cut it off.
+about_sends() {
+  case "$now_sends:$then_sends" in
+    itself:program)
+      echo "$1NEW: Claude Code starts the sensor's program for each check, where it"
+      echo "$2used to call the sensor itself. The checks then also work with Claude"
+      echo "$2Code's own sandbox on. Until now it cut them off: every command was"
+      echo "$2refused, and file reads and edits, prompts and replies were not checked"
+      echo "$2Each check takes about 15 ms. Other users of this machine can see that"
+      echo "$2one ran, but not what it was about"
+      echo "$2Open Claude Code sessions keep the old way until you restart them"
+      if [ "$full" -eq 0 ]; then about_vars "$1" "$2"; fi ;;
+    :program)
+      if [ "$full" -eq 1 ]; then echo "$1Claude Code starts the sensor's program for each check"; fi ;;
+    program:itself)
+      echo "$1that version's checks do not work with Claude Code's own sandbox on:"
+      echo "$2every command is refused, and file reads and edits, prompts and replies"
+      echo "$2are not checked"
+      echo "$2Restart open Claude Code sessions afterwards. Until then they refuse every"
+      echo "$2command, prompt and file read, because $ver cannot answer them" ;;
+    itself:itself)
+      if ! can_send "$next_bin"; then return 0; fi
+      echo "$1Claude Code's settings, which are left alone, call the sensor in the old"
+      echo "$2way. With Claude Code's own sandbox on, every command is refused, and file"
+      echo "$2reads and edits, prompts and replies are not checked. To put it right,"
+      if [ "$no_managed" -eq 1 ]; then echo "$2merge ~/.aiaiowe/managed-settings.json into them, or use -managed"
+      else echo "$2merge ~/.aiaiowe/managed-settings.json into them, or use -replace-managed"; fi ;;
+  esac
 }
 managed_new=no
 if [ "$state" = none ] && [ "$no_managed" -eq 0 ]; then managed_new=yes; fi
@@ -549,8 +639,25 @@ EOF
      - takes CLAUDE_CODE_SHELL_PREFIX, CLAUDE_CODE_SHELL and BASH_ENV from this
        file, so that a project cannot put its own program under every command.
        A full path you use now is kept, in ~/.aiaiowe/sensor.json
-   Claude Code reads this file only from this place, so we cannot move it.
 EOF
+  if [ "$then_sends" = program ]; then cat <<EOF
+     - takes GOMAXPROCS, GOMEMLIMIT and GODEBUG from it too, because some values
+       stop the checks. The value you use now is kept in the same way, unless it
+       could stop them. To change it later: pinned_env in that file, then run
+       this again. Go programs that Claude Code starts see these values as well
+EOF
+  fi
+  echo '   Claude Code reads this file only from this place, so we cannot move it.'
+  if [ "$then_sends" = program ] && [ "$goos" = darwin ]; then cat <<EOF
+   Claude Code also gets five macOS variables that load a library into a program
+   (DYLD_...) as empty, so that a project cannot put one into the checks. The
+   programs it starts see them empty too. If you need one, set it in the script
+   that needs it: $docs/project-settings.md
+EOF
+  fi
+  full=1
+  about_sends '   ' '   '
+  full=0
   if [ -n "$chat_plan" ]; then cat <<EOF
 
 8. Project chat: lets threads of a Claude project send you messages
@@ -599,6 +706,10 @@ EOF
   -  your own hooks, plugin hooks and status line stop working, and so does /goal
   -  if the sensor is not running, shell, web and MCP calls are refused
 EOF
+  if [ "$then_sends" = program ]; then
+    echo "  -  each check starts the sensor's program, which takes about 15 ms"
+    about_vars '  -  ' '     '
+  fi
 }
 
 # ask_about_chat: the only question whose usual answer is no, because a yes
@@ -673,6 +784,7 @@ EOF
   [ -z "$code" ] || item=7
   if [ -n "$chat_plan" ]; then echo "  $item  project chat: $chat_plan"; about_posts; fi
   about_merge
+  if [ "$then_sends" = itself ]; then about_sends '  -  ' '     '; fi
   if [ "$managed_new" = yes ]; then what_you_notice; else checks '  -  ' '     '; fi
 }
 
@@ -761,6 +873,7 @@ EOF
      or where your conversation goes. A shell setting of your own is kept
 EOF
   fi
+  about_sends '  -  ' '     '
   about_replies
   about_checks
   if [ "$feed" = off ]; then echo "  -  downloads: none, because you chose -no-feed"
@@ -789,6 +902,7 @@ short_repair() {
     echo "$ver is installed already, and nothing looks wrong. This will put every file back."
   fi
   echo "The sensor restarts: $restart_costs."
+  about_sends '  -  ' '     '
   about_replies
   about_checks
   if [ -n "$chat_plan" ]; then echo "Project chat: $chat_plan"; about_posts; fi
@@ -863,6 +977,7 @@ if [ "$rollback" -eq 0 ] && [ "$old_ver" = "$ver" ]; then
       0:edited) echo "Claude Code's managed settings were edited by hand, so they are left alone. To replace them: $me -replace-managed" ;;
       0:foreign) echo "Claude Code's managed settings are not ours, so they are left alone: $(shown "$managed_path")" ;;
     esac
+    about_sends '' ''
     if [ "$dry" -eq 0 ]; then run_check '/CANARY TEST PASSED/p'; fi
     echo "To put every file back anyway: $me -repair"
     exit 0
@@ -984,7 +1099,7 @@ fi
 got=$("$stage/aiaiowe-sensor" version) || die "the new sensor does not run on this machine; nothing changed"
 [ "$got" = "$ver" ] || die "the new sensor says it is $got, not $ver; nothing changed"
 if [ -f "$cfg" ]; then
-  "$stage/aiaiowe-sensor" managed-settings -config "$cfg" >/dev/null || die "sensor $ver cannot read $cfg; nothing changed"
+  "$stage/aiaiowe-sensor" managed-settings -config "$cfg" -sensor-path "$stage/aiaiowe-sensor" >/dev/null || die "sensor $ver cannot read $cfg; nothing changed"
 fi
 if [ "$want_helper" -eq 1 ]; then
   # Claude Code refuses to start if its policy helper fails.
@@ -1017,6 +1132,11 @@ start_sensor() {
     step kept "your $pin"
     note "kept your $pin for Claude Code; to change it: pinned_env in $(shown "$cfg"), then run this again"
   done < "$tmp/pins"
+  sed -n 's/^did not keep your \(.*\)/\1/p' "$tmp/setup" > "$tmp/dropped"
+  while read -r pin; do
+    step dropped "your $pin"
+    note "did not keep your $pin; to set one: pinned_env in $(shown "$cfg"), then run this again"
+  done < "$tmp/dropped"
   if [ -n "$code" ]; then
     if grep -q '^already enrolled' "$tmp/setup"; then step dashboard "already connected, so -code was not used"
     else step dashboard "connected to $url"; fi
@@ -1041,6 +1161,9 @@ recover() {
     put "$undo/aiaiowe-sensor" "$bin"
     [ -e "$undo/aiaiowe-run" ] && put "$undo/aiaiowe-run" "$run"
     if [ "$had_helper" -eq 1 ]; then put "$undo/aiaiowe-policy-helper" "$helper"; else sudo rm -f /usr/local/bin/aiaiowe-policy-helper; fi
+    if [ "$early" -eq 1 ] && [ -e "$backup" ]; then
+      sudo cp "$backup" "$managed_path.new" && sudo chmod 0644 "$managed_path.new" && sudo mv -f "$managed_path.new" "$managed_path" && note "Claude Code's settings were put back"
+    fi
     for _ in 1 2; do
       if "$bin" setup -sensor-path "$bin" >&2; then
         echo "install.sh: the upgrade failed; $old_ver is back and running. The log is ~/.aiaiowe/sensor.log" >&2
@@ -1066,6 +1189,20 @@ recover() {
   esac
   write_record "tried to $doing; no version would start"
 }
+# keep_managed: a copy of Claude Code's settings beside them.
+keep_managed() {
+  backup=$managed_path.bak.$(date +%Y%m%d%H%M%S)
+  sudo cp "$managed_path" "$backup"
+  note "the old Claude Code settings are kept in $(shown "$backup")"
+}
+# write_managed TEXT: replaces them in one step.
+write_managed() {
+  sudo install -d -m 0755 "$(dirname "$managed_path")"
+  printf '%s\n' "$1" | sudo tee "$managed_path.new" >/dev/null
+  sudo chmod 0644 "$managed_path.new"
+  sudo mv -f "$managed_path.new" "$managed_path"
+}
+early=0 backup=''
 swapped=0
 on_exit() {
   rc=$?
@@ -1082,15 +1219,39 @@ if [ -n "$old_ver" ]; then
   if [ "$had_helper" -eq 1 ]; then sudo install -m 0755 "$helper" "$undo/aiaiowe-policy-helper"; fi
 fi
 swapped=1
+# Settings that need hook-send go before the program that has it. The other way
+# round, the program goes first (below).
+if [ "$want_helper" -eq 1 ]; then put "$stage/aiaiowe-policy-helper" "$helper"; fi
+if [ "$now_sends:$then_sends" = program:itself ] && [ "$managed_change" = yes ]; then
+  keep_managed
+  early=1
+  write_managed "$new"
+fi
 put "$stage/aiaiowe-sensor" "$bin"
 put "$stage/aiaiowe-run" "$run"
-if [ "$want_helper" -eq 1 ]; then put "$stage/aiaiowe-policy-helper" "$helper"; fi
 step installed "$(shown "$bin")"
 start_sensor
 swapped=0
 about='words that look like a notice from AIAIOWE, scripts that are mostly encoded text, and commands that send a mail or open a link for another app'
 if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then note "new checks: $about. Why, and how to turn them off: $docs/detection.md"
 elif [ "$poses" -eq 0 ] && [ "$old_poses" -eq 1 ]; then note "$ver does not check for $about"; fi
+note_vars() {
+  note "Claude Code gets GOMAXPROCS, GOMEMLIMIT and GODEBUG from its managed settings, so a project cannot set them; yours are under pinned_env in $(shown "$cfg")"
+  if [ "$goos" = darwin ]; then note "Claude Code gets the macOS variables that load a library into a program (DYLD_...) as empty"; fi
+}
+gap='every command is refused, and file reads and edits, prompts and replies are not checked'
+case "$now_sends:$then_sends" in
+  itself:program)
+    note "Claude Code now starts $bin hook-send for each check; it used to call the sensor itself, and with its own sandbox on that failed: $gap"
+    note_vars ;;
+  :program)
+    note "Claude Code starts $bin hook-send for each check"
+    note_vars ;;
+  program:itself)
+    note "$ver does not work with Claude Code's own sandbox on: $gap"
+    note "Claude Code sessions that were open refuse every command, prompt and file read until they are restarted" ;;
+  itself:itself) if can_send "$bin"; then note "Claude Code's settings still call the sensor in the old way. With its own sandbox on, $gap"; fi ;;
+esac
 if [ -n "$old_ver" ]; then step restarted "the sensor now runs $ver"; else step running "$ver"; fi
 
 # Healthy. Keep the replaced version for -rollback; a reinstall of the same
@@ -1171,15 +1332,8 @@ if [ "$managed" -eq 1 ]; then
       if [ "$new" = "$current" ]; then
         step connected "Claude Code"
       else
-        sudo install -d -m 0755 "$(dirname "$managed_path")"
-        if [ -n "$current" ]; then
-          backup=$managed_path.bak.$(date +%Y%m%d%H%M%S)
-          sudo cp "$managed_path" "$backup"
-          note "the old Claude Code settings are kept in $(shown "$backup")"
-        fi
-        printf '%s\n' "$new" | sudo tee "$managed_path.new" >/dev/null
-        sudo chmod 0644 "$managed_path.new"
-        sudo mv -f "$managed_path.new" "$managed_path"
+        if [ -n "$current" ] && [ "$early" -eq 0 ]; then keep_managed; fi
+        write_managed "$new"
         step connected "Claude Code, in $(shown "$managed_path")"
         if [ -n "$current" ]; then step kept "the old file, as $(shown "$backup")"; fi
       fi

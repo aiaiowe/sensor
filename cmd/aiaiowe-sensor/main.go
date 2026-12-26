@@ -20,6 +20,7 @@
 //	aiaiowe-sensor user-settings -config FILE
 //	                                      put the token in ~/.claude/settings.json
 //	aiaiowe-sensor otel-headers -env NAME print the OTLP auth header (helper)
+//	aiaiowe-sensor hook-send URL          pass a hook call to the sensor (helper)
 //	aiaiowe-sensor kernel -config FILE    reconcile Tetragon events with hooks
 //	                                      (Linux, root; see docs/ebpf.md)
 //	aiaiowe-sensor endpoints [-config FILE] [-json]
@@ -103,6 +104,8 @@ func main() {
 		err = cmdAnswer(os.Args[2:])
 	case "setup":
 		err = cmdSetup(os.Args[2:])
+	case "hook-send":
+		err = cmdHookSend(os.Args[2:])
 	case "otel-headers":
 		err = cmdOTelHeaders(os.Args[2:])
 	case "kernel":
@@ -131,7 +134,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hosts|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hook-send|hosts|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -193,12 +196,15 @@ func cmdInit(args []string) error {
 func cmdManagedSettings(args []string) error {
 	fs := flag.NewFlagSet("managed-settings", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "sensor config")
-	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor binary, run by Claude Code as otelHeadersHelper")
+	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor binary, which Claude Code runs for every check (hook-send) and as otelHeadersHelper")
 	helper := fs.String("policy-helper", "", "also name this installed copy of the sensor as Claude Code's policyHelper (e.g. /usr/local/bin/"+HelperName+")")
 	fs.Parse(args)
 	b, err := managedSettingsJSON(*cfgPath, *sensorPath, *helper)
 	if err != nil {
 		return err
+	}
+	if _, err := os.Stat(*sensorPath); err != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: there is no program at %s on this machine. Claude Code runs it for every check. Without it, commands are refused, and file reads and prompts pass unchecked. Put the sensor there first, or name its place with -sensor-path\n", *sensorPath)
 	}
 	fmt.Println(string(b))
 	return nil

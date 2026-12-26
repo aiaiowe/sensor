@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,10 +78,14 @@ type Config struct {
 	Lag time.Duration
 	// ShellWindow is how long before a shell starts its Bash hook may be.
 	ShellWindow time.Duration
-	// SensorPort is the hook port. Only Claude Code itself should connect
-	// to it; a child that does can hold the token from the environment
-	// and post forged hook records to explain away its own actions.
+	// SensorPort is the hook port. Only the sensor's own program, started by
+	// Claude Code as a hook, should connect to it (and Claude Code itself,
+	// with telemetry); a child that does can hold the token from the
+	// environment and post forged hook records to explain away its own
+	// actions.
 	SensorPort int
+	// Sensor is the installed sensor's path.
+	Sensor string
 	// Grace ignores shells in the first moments of an agent, when Claude
 	// Code takes its own shell snapshot.
 	Grace time.Duration
@@ -91,9 +96,13 @@ var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true
 type run struct {
 	agentStart time.Time
 	hooks      []Hook // Bash calls not yet matched to a shell
-	addrs      map[string]bool
-	reported   map[string]bool // dest IPs already reported
-	last       time.Time
+	// senders are the agent's children that began as the sensor, which only
+	// Claude Code starts. A shell can become the sensor under the same PID
+	// (it does so for its last command), and then looks just like one.
+	senders  map[int]bool
+	addrs    map[string]bool
+	reported map[string]bool // dest IPs already reported
+	last     time.Time
 }
 
 type pending struct {
@@ -130,6 +139,9 @@ func New(cfg Config) *Reconciler {
 	if cfg.ShellWindow == 0 {
 		cfg.ShellWindow = 10 * time.Second
 	}
+	if cfg.Sensor == "" {
+		cfg.Sensor = "/usr/local/bin/aiaiowe-sensor"
+	}
 	if cfg.SensorPort == 0 {
 		cfg.SensorPort = 47811
 	}
@@ -142,7 +154,7 @@ func New(cfg Config) *Reconciler {
 func (r *Reconciler) run(id string) *run {
 	x := r.runs[id]
 	if x == nil {
-		x = &run{addrs: map[string]bool{}, reported: map[string]bool{}}
+		x = &run{addrs: map[string]bool{}, reported: map[string]bool{}, senders: map[int]bool{}}
 		r.runs[id] = x
 	}
 	return x
@@ -203,6 +215,13 @@ func (r *Reconciler) Add(e Event) []Finding {
 				x.agentStart = e.Time
 			}
 		}
+		if li == 2 {
+			if e.Proc.Binary == r.cfg.Sensor && slices.Contains(strings.Fields(e.Proc.Flags), "clone") {
+				r.run(runID).senders[e.Proc.PID] = true
+			} else {
+				delete(r.run(runID).senders, e.Proc.PID)
+			}
+		}
 		if li == 2 && shells[filepath.Base(e.Proc.Binary)] {
 			x := r.run(runID)
 			if !x.agentStart.IsZero() && e.Time.Sub(x.agentStart) < r.cfg.Grace {
@@ -213,6 +232,9 @@ func (r *Reconciler) Add(e Event) []Finding {
 		}
 		return nil
 	case Exit:
+		if li == 2 {
+			delete(r.run(runID).senders, e.Proc.PID)
+		}
 		return nil
 	}
 	switch e.Policy {
@@ -242,6 +264,9 @@ func (r *Reconciler) Add(e Event) []Finding {
 			f.Detail = net.JoinHostPort(s.Addr, strconv.Itoa(s.Port))
 			if ip := net.ParseIP(s.Addr); ip != nil && ip.IsLoopback() {
 				if s.Port == r.cfg.SensorPort {
+					if li == 2 && e.Proc.Binary == r.cfg.Sensor && r.run(runID).senders[e.Proc.PID] {
+						return nil // hook-send, started by Claude Code
+					}
 					f.Rule = RuleSensorContact
 					return []Finding{f}
 				}

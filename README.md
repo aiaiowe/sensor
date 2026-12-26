@@ -1,6 +1,6 @@
 # AIAIOWE sensor
 
-An agent-action IPS for Claude Code that runs on your machine. Claude Code asks the sensor about every tool call, prompt and finished reply through [managed HTTP hooks](https://code.claude.com/docs/en/hooks); the sensor denies dangerous actions, keeps a tamper-evident local evidence log, and sends only derived features (never prompts or code) out of your boundary.
+An agent-action IPS for Claude Code that runs on your machine. Claude Code asks the sensor about every tool call, prompt and finished reply through [managed hooks](https://code.claude.com/docs/en/hooks); the sensor denies dangerous actions, keeps a tamper-evident local evidence log, and sends only derived features (never prompts or code) out of your boundary.
 
 Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-model.md](docs/threat-model.md) before relying on it.
 
@@ -52,15 +52,17 @@ export AIAIOWE_SENSOR_TOKEN="$(cat ~/.aiaiowe/token)"
 ./bin/aiaiowe-sensor serve -config ~/.aiaiowe/sensor.json
 ```
 
-Generate the managed settings and install them (needs admin):
+Claude Code starts the sensor's program for every check, so put it where the settings look for it first. Then generate the managed settings and install them (needs admin):
 
 ```sh
+sudo install -d /usr/local/bin
+sudo install -m 0755 bin/aiaiowe-sensor /usr/local/bin/aiaiowe-sensor
 ./bin/aiaiowe-sensor managed-settings -config ~/.aiaiowe/sensor.json > managed-settings.json
 # macOS:  sudo cp managed-settings.json "/Library/Application Support/ClaudeCode/managed-settings.json"
 # Linux:  sudo cp managed-settings.json /etc/claude-code/managed-settings.json
 ```
 
-Claude Code must see `AIAIOWE_SENSOR_TOKEN`; it sends it as a bearer token on hook calls and, through `otelHeadersHelper`, on telemetry. A session started from a GUI app, an IDE or a shell that never exported it would fail every fail-closed hook (Bash, Write, Edit), so also run `./bin/aiaiowe-sensor user-settings -config ~/.aiaiowe/sensor.json` once: it puts the token in the `env` block of `~/.claude/settings.json` (mode 0600), which Claude Code applies at start. `serve` and `otel-headers` fall back to the token file when the variable is unset, so launchd and systemd units need no wrapper. The settings expect the sensor at `/usr/local/bin/aiaiowe-sensor`; pass `-sensor-path` if it lives elsewhere.
+Claude Code must see `AIAIOWE_SENSOR_TOKEN`; each hook call starts `aiaiowe-sensor hook-send`, which passes the call to the sensor with it as a bearer token, and it goes, through `otelHeadersHelper`, on telemetry. A session started from a GUI app, an IDE or a shell that never exported it would fail every fail-closed hook (Bash, Write, Edit), so also run `./bin/aiaiowe-sensor user-settings -config ~/.aiaiowe/sensor.json` once: it puts the token in the `env` block of `~/.claude/settings.json` (mode 0600), which Claude Code applies at start. `serve` and `otel-headers` fall back to the token file when the variable is unset, so launchd and systemd units need no wrapper. The settings expect the sensor at `/usr/local/bin/aiaiowe-sensor`; pass `-sensor-path` if it lives elsewhere, to `aiaiowe-sensor kernel` too.
 
 To send egress to the AIAIOWE metrics server, enrol once with a code from your admin page, then restart the sensor:
 
@@ -68,7 +70,7 @@ To send egress to the AIAIOWE metrics server, enrol once with a code from your a
 ./bin/aiaiowe-sensor enroll -config ~/.aiaiowe/sensor.json -code ABCD-EFGH-JKLM
 ```
 
-`onFailure` on HTTP hooks needs Claude Code v2.1.295 or later.
+`onFailure` on hooks needs Claude Code v2.1.295 or later.
 
 Check it works: ask Claude Code to run `echo rm -rf ~`. It trips the same rule as the real command but only prints text, so nothing is lost if the sensor is not working. The call is denied with `[aiw.bash.destructive]`, and `egress.jsonl` gains one `tool_call` record with `"decision":"deny"` and no command text.
 
@@ -81,7 +83,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `release/` | `install.sh` (install, upgrade, rollback), `uninstall.sh`, maintainer `sign-release.sh` and `bump-tap.sh`, Homebrew formula generator, release keys |
-| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `contact`, `ask`, `answer`, `init`, `serve`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `contact`, `ask`, `answer`, `init`, `serve`, `hook-send`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |

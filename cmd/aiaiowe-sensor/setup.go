@@ -198,12 +198,15 @@ func setupDiffs(goos, home, bin, cfg, code, url, feed, chat string) []string {
 		out = append(out, "send usage figures to "+url+", never your prompts or code")
 	}
 	settings := filepath.Join(home, ".claude", "settings.json")
-	if c.PinnedEnv == nil {
-		l := "stop projects from putting a program of their own under every command"
+	if pins, dropped := newPins(c, settings); len(pins) > 0 {
+		l := "stop projects from putting a program of their own under every command, or from stopping the checks with a variable"
 		for _, k := range policy.PinnedVars {
-			if v := ownPins(settings, os.Getenv)[k]; v != "" {
+			if v := pins[k]; v != "" {
 				l += "; your own " + k + "=" + v + " stays"
 			}
+		}
+		for _, k := range dropped {
+			l += "; your own " + k + " is not kept: " + whyDropped(k)
 		}
 		out = append(out, l)
 	}

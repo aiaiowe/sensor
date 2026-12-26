@@ -52,8 +52,12 @@ change. The installer:
 and installs nothing.
 
 Know this before you agree: with the managed settings in place, Claude Code
-runs only the sensor's hooks. Hooks and a status line from your own settings,
-projects and plugins are ignored, and `/goal` stops working. That is on
+runs only the sensor's hooks. For each check it starts the program
+`aiaiowe-sensor hook-send`, which takes about 15 ms. Other users of the
+machine can see in the process list that a check ran, when and of which kind,
+but not what it was about. A few variables that could stop or bend that program
+are fixed ([which, and how to keep yours](project-settings.md)). Hooks and a
+status line from your own settings, projects and plugins are ignored, and `/goal` stops working. That is on
 purpose: a hook an agent can write must not stand in for the checks.
 
 The sensor also reads each finished reply, on your machine only, and sends one
