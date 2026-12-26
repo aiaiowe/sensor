@@ -5,6 +5,11 @@ on:
   pull_request:
 permissions:
   contents: read
+# A new push to a pull request stops the run for the old one. Every push to
+# main runs to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Only for pushes to main: on a pull request GitHub checks out its own
   # unsigned test merge, which this must reject. This job reports a bad push;
@@ -68,8 +73,35 @@ jobs:
         run: |
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=windows go vet ./...
-      - name: race detector
-        run: go test -race -count=1 ./...
+  # The two slow checks, next to the tests and not after them.
+  race:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [others, rules 1 4, rules 2 4, rules 3 4, rules 4 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: every test under the race detector
+        run: scripts/race.sh ${{ matrix.part }}
+  reproducible:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: reproducible build check
         run: make repro-check VERSION=0.0.0-ci REPRO_TMP=${{ runner.temp }}/repro
   # The rules against real start-up files and ./configure scripts, in a home
