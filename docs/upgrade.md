@@ -124,13 +124,18 @@ after such a step back. With those versions, do not use Claude Code's own
 sandbox: it cuts their checks off.
 
 An older version does not have the newer checks, and the installer says which
-ones go. If you also turn the feed or project chat on or off while going back,
+ones go. One before v0.18 also forgets the owners that you approved for
+[git push](git-owners.md) when it next saves its list of hosts, so you are asked
+again after the next upgrade. It also refuses the whole [policy](policy.md) of an
+organisation if that names an owner under `egress_allow`, and then runs on the
+settings of the machine alone, so take such entries out of the policy first. If you also turn the feed or project chat on or off while going back,
 the older version writes `sensor.json` anew and drops switches that it does not
 know, such as `app_links_off`. Look at them after the next upgrade.
 
 An older version does not start if `sensor.json` changes a rule that it does not
 know. Remove that line from `overrides` first, for example
-`aiw.bash.live_change` ([live-changes.md](live-changes.md)) or `aiw.sandbox.leave`
+`aiw.bash.live_change` ([live-changes.md](live-changes.md)),
+`aiw.egress.git_owner` ([git-owners.md](git-owners.md)) or `aiw.sandbox.leave`
 ([sandbox.md](sandbox.md)). If you forget, the installer stops before it changes
 anything and names the rules.
 

@@ -54,6 +54,24 @@ func TestEveryNoticeIsKnownToPosing(t *testing.T) {
 		res.Action, res.Hits = rules.ActionAsk, []rules.Hit{hosts}
 		copies["Model, "+name] = Model(call, res, "ask")
 	}
+	at := rules.Hit{RuleID: rules.EgressGitOwner, Action: rules.ActionAsk, Reason: rules.Registry[rules.EgressGitOwner].Reason, Found: []rules.Trigger{{Kind: rules.KindOwner, Text: "github.com/acme  https://github.com/acme/x"}}}
+	for name, res := range map[string]rules.Result{
+		"owner":      {Remember: true, NewOwners: []string{"github.com/acme"}},
+		"owner once": {NewOwners: []string{"github.com/acme"}},
+		"no owner":   {},
+	} {
+		copies["owner, "+name] = owner(at, res)
+		for _, why := range []string{"This makes a repository that anyone can read.", "The project's code would go to a place that AIAIOWE can't name.", "This changes where git sends code later, to an owner that you have not approved yet."} {
+			h := at
+			h.Shown = why
+			copies["owner, "+name+", "+why] = owner(h, res)
+		}
+		res.Action, res.Hits = rules.ActionAsk, []rules.Hit{at}
+		copies["Model, "+name] = Model(call, res, "ask")
+		if s := owner(at, res); strings.Contains(s, "and remember github.com/acme so") != res.Remember || strings.Contains(s, "hosts trust github.com/acme") != (name == "owner once") {
+			t.Errorf("%s: %s", name, s)
+		}
+	}
 	for name, s := range copies {
 		if posing.Reply(s) == "" {
 			t.Errorf("%s can be copied: %s", name, s)

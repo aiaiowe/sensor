@@ -577,14 +577,14 @@ func listItems(tool, s string) (out []string) {
 var wrappers = map[string]string{
 	"sudo": "ugpCThrtRDU", "doas": "uC", "env": "uCS", "command": "", "builtin": "", "exec": "a", "nohup": "",
 	"time": "fo", "nice": "n", "ionice": "cnp", "timeout": "ks", "stdbuf": "ioe", "setsid": "",
-	"caffeinate": "tw", "xargs": "IiLnPsdEa", "busybox": "", "toybox": "", "unbuffer": "", "chroot": "",
+	"caffeinate": "tw", "xargs": "ILnPsdEaJRS", "busybox": "", "toybox": "", "unbuffer": "", "chroot": "",
 	"repeat": "", "coproc": "", "flock": "wE", "taskset": "", "chrt": "TPD", "strace": "eopsuEPaISbOX", "ltrace": "eopsuaFnl", "torsocks": "", "torify": "",
 	"proxychains": "f", "proxychains4": "f", "eatmydata": "", "fakeroot": "lsib", "unshare": "SGR", "systemd-run": "pEuGMH", "dbus-run-session": "", "setarch": "", "arch": "e",
 	"rlwrap": "", "screen": "SceTtshp", "script": "tTIOBEm", "runuser": "uglG", "entr": "", "chronic": "", "ssh-agent": "tEP", "sshpass": "pfdeP",
 }
 
 // longValue are long flags of the wrappers whose value is the next word.
-var longValue = map[string]bool{"--user": true, "--group": true, "--host": true, "--prompt": true, "--signal": true, "--kill-after": true, "--max-args": true, "--max-procs": true, "--max-chars": true,
+var longValue = map[string]bool{"--user": true, "--group": true, "--host": true, "--prompt": true, "--signal": true, "--kill-after": true, "--max-args": true, "--max-procs": true, "--process-slot-var": true, "--max-chars": true,
 	"--delimiter": true, "--arg-file": true, "--unset": true, "--chdir": true, "--split-string": true, "--format": true, "--output": true, "--adjustment": true, "--class": true, "--classdata": true, "--role": true,
 	"--type": true, "--chroot": true, "--other-user": true, "--close-from": true, "--command-timeout": true, "--input": true, "--error": true, "--property": true, "--unit": true, "--slice": true, "--setenv": true, "--uid": true, "--gid": true, "--interval": true, "--jobs": true}
 
@@ -673,7 +673,7 @@ func unwrap(args []Word) (rest []Word, assign []string) {
 			if t == "--" {
 				break
 			}
-			if len(rest) > 0 && (len(t) == 2 && strings.Contains(flags, t[1:]) || name == "screen" && strings.HasSuffix(t, "S") || longValue[t] && name != "systemd-run") {
+			if len(rest) > 0 && (len(t) == 2 && strings.Contains(flags, t[1:]) || name == "xargs" && lastTakes(t, flags) || name == "screen" && strings.HasSuffix(t, "S") || name == "xargs" && t == "-i" && rest[0].Text == "{}" || longValue[t] && name != "systemd-run") {
 				rest = rest[1:]
 			}
 		}
@@ -698,6 +698,13 @@ func unwrap(args []Word) (rest []Word, assign []string) {
 		args = append(append([]Word{}, args...), Word{Text: XArgs})
 	}
 	return args, assign
+}
+
+// lastTakes says that the last of several short options written together takes
+// the next word: xargs -0n 1.
+func lastTakes(t, flags string) bool {
+	i := strings.IndexAny(t, flags)
+	return i > 0 && i == len(t)-1 && t[1] != '-'
 }
 
 // XArgs is appended to a command that xargs runs: more arguments arrive from

@@ -77,6 +77,13 @@ It asks before a command changes something that is running, such as
 with `claude -p`, such a command is refused
 ([which, and how to name test accounts or turn it off](live-changes.md)).
 
+It asks before `git push` or `gh repo create` sends code to an owner that you have
+not approved, such as `github.com/acme`: once for each owner, and every time if `gh`
+makes a repository public. It also asks before `git remote set-url` or `git config`
+makes later pushes go to such an owner. Where nobody can answer, the command is refused. To approve your
+own ahead: `aiaiowe-sensor hosts trust github.com/OWNER`
+([what it looks at, and how to turn it off](git-owners.md)).
+
 If you use Claude Code's own sandbox, the sensor asks each time a command wants
 to run outside it, and once about a project whose settings loosen it. The first
 question shows our reason in place of the agent's description. A host that a

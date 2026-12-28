@@ -81,7 +81,7 @@ func askFor(res *rules.Result, chal []rules.Challenge) ask {
 	q := ask{chal: chal}
 	switch {
 	case res.Remember:
-		q.hosts = slices.Clone(res.NewHosts)
+		q.hosts = res.ToRemember()
 	case res.RememberProjects:
 		q.proj = res.Projects
 	}

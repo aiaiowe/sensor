@@ -82,6 +82,7 @@ const (
 	BashDataLoss      = "aiw.bash.data_loss"
 	BashLiveChange    = "aiw.bash.live_change"
 	EgressUnknownHost = "aiw.egress.unknown_host"
+	EgressGitOwner    = "aiw.egress.git_owner"
 	EgressUpload      = "aiw.egress.file_upload"
 	SecretPathAccess  = "aiw.secret.path_access"
 	SecretInToolInput = "aiw.secret.in_tool_input"
@@ -157,6 +158,7 @@ var Registry = map[string]Def{
 	SandboxLeave:       {ActionAsk, 60, "The agent wants to run this command outside Claude Code's sandbox, so it can write to any of your files and reach any host."},
 	SandboxProject:     {ActionAsk, 70, "You use Claude Code's sandbox, and the settings in this project's folder turn it off or loosen it."},
 	EgressUnknownHost:  {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
+	EgressGitOwner:     {ActionAsk, 60, ownerReason},
 	SecretPathAccess:   {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
 	SecretInToolInput:  {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
 	SecretInPrompt:     {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
@@ -263,6 +265,11 @@ type Result struct {
 	// before. Both are local only, like DestHosts.
 	NewHosts   []string
 	KnownHosts []string
+	// NewOwners are the owners behind an aiw.egress.git_owner hit, such as
+	// github.com/acme. Local only. An approved one is in KnownHosts.
+	NewOwners []string
+	// unnamedOwner: code would also go to a place that a Yes can't cover.
+	unnamedOwner bool
 	// Opened are the new hosts that the call asks Claude Code to open in its
 	// sandbox. Local only.
 	Opened []string
@@ -292,8 +299,10 @@ type Result struct {
 	// are no rule hits: local only, and never in egress.
 	Challenges []Challenge
 	// Remember: a Yes to this ask answers exactly one question, whether
-	// NewHosts may be contacted, so it can be kept.
+	// NewHosts and NewOwners are fine, so it can be kept.
 	Remember bool
+	// Unattended: it would, but no person answers. For the text only.
+	Unattended bool
 	// onlyRemoves: the command holds nothing that could put a file back.
 	onlyRemoves bool
 }
@@ -613,7 +622,18 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		}
 		e.checkLive(st, in, r, facts.cmds, cmd)
 		r.Steps = explain(facts.cmds)
-		e.checkScripts(st, in.Env, r, facts.cmds, in.CWD, cmd)
+		look := e.lookAtGit(st)
+		var shown []gitPlace
+		look.again = func() {
+			ps := slices.DeleteFunc(look.places(facts.cmds, in.CWD, cmd, gitFile{}), func(p gitPlace) bool { return slices.Contains(shown, p) })
+			shown = append(shown, ps...)
+			e.checkOwners(st, r, ps, func(p gitPlace) {
+				e.hit(st, r, EgressGitOwner)
+				r.found(EgressGitOwner, Trigger{KindOwner, p.text()})
+			})
+		}
+		look.again()
+		e.checkScripts(st, in.Env, r, facts.cmds, in.CWD, cmd, look)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
 	case in.ToolName == "WebSearch":
@@ -795,14 +815,33 @@ func (e *Engine) checkHosts(st *engineState, r *Result, hosts []string) {
 	}
 }
 
+// ToRemember lists what a Yes approves for good: what was asked about, and not
+// what another rule only recorded.
+func (r *Result) ToRemember() (names []string) {
+	for _, h := range r.Hits {
+		switch {
+		case h.Action != ActionAsk:
+		case h.RuleID == EgressUnknownHost:
+			names = append(r.NewHosts[:len(r.NewHosts):len(r.NewHosts)], names...)
+		case h.RuleID == EgressGitOwner:
+			names = append(names, r.NewOwners...)
+		}
+	}
+	return names
+}
+
+// OwnersNamed: the question is about owners that can be approved ahead, and
+// about nothing else.
+func (r *Result) OwnersNamed() bool { return len(r.NewOwners) > 0 && !r.unnamedOwner }
+
 // canRemember reports whether a Yes would mean "these hosts are fine" and
 // nothing else.
 func (e *Engine) canRemember(r *Result) bool {
-	if e.Known == nil || r.Action != ActionAsk || r.Unverified || len(r.NewHosts) == 0 || len(r.NewHosts) > maxRemember {
+	if e.Known == nil || r.Action != ActionAsk || r.Unverified || r.unnamedOwner || len(r.NewHosts)+len(r.NewOwners) == 0 || len(r.NewHosts)+len(r.NewOwners) > maxRemember {
 		return false
 	}
 	for _, h := range r.Hits {
-		if h.Action >= ActionAsk && h.RuleID != EgressUnknownHost {
+		if h.Action >= ActionAsk && h.RuleID != EgressUnknownHost && h.RuleID != EgressGitOwner {
 			return false
 		}
 	}

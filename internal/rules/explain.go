@@ -41,7 +41,7 @@ const (
 )
 
 // explained are the rules whose questions carry an explanation.
-var explained = map[string]bool{BashLiveChange: true, SandboxLeave: true}
+var explained = map[string]bool{BashLiveChange: true, SandboxLeave: true, EgressGitOwner: true}
 
 // Explained reports whether a question about this result shows Steps.
 func (r *Result) Explained() bool {
@@ -65,8 +65,8 @@ var programs = map[string]string{
 	"docker build": "Builds a container image.", "docker push": "Uploads a container image to a registry.", "docker login": "Signs in to a container registry.", "docker tag": "Gives a container image another name.",
 	"docker ps": "Lists containers.", "docker images": "Lists container images.", "docker logs": "Prints what a container has written.", "docker pull": "Downloads a container image.",
 	"docker run": "Starts a container, which runs a program of its image.", "docker exec": "Runs a command in a container.", "docker compose up": "Starts the containers of the project's compose file.", "docker compose logs": "Prints what the containers have written.",
-	"gh pr view": "Shows a pull request.", "gh pr list": "Lists pull requests.", "gh pr checks": "Shows the checks of a pull request.", "gh pr create": "Opens a pull request, which others can see.", "gh run view": "Shows a workflow run.", "gh run list": "Lists workflow runs.", "gh issue view": "Shows an issue.",
-	"git add": "Marks changes for the next commit.", "git commit": "Records changes in git, on this machine.", "git push": "Uploads commits, which can start a deploy.", "git pull": "Downloads commits and merges them.",
+	"gh repo edit": "Changes the settings of a repository on GitHub.", "gh pr view": "Shows a pull request.", "gh pr list": "Lists pull requests.", "gh pr checks": "Shows the checks of a pull request.", "gh pr create": "Opens a pull request, which others can see.", "gh run view": "Shows a workflow run.", "gh run list": "Lists workflow runs.", "gh issue view": "Shows an issue.",
+	"git add": "Marks changes for the next commit.", "git commit": "Records changes in git, on this machine.", "git push": "Uploads commits to another repository, with all that they hold. That can start a deploy.", "git remote add": "Saves the address of another repository under a short name. A later push can go there.", "git remote set-url": "Changes where a short name for a repository leads. Later pushes go there.", "git clone": "Downloads a repository.", "git init": "Makes this folder a git repository.", "gh repo create": "Creates a repository online.", "git pull": "Downloads commits and merges them.",
 	"git checkout": "Switches to another version of the files.", "git status": "Shows what has changed.", "git diff": "Shows what has changed.", "git log": "Shows earlier commits.",
 	"terraform init": "Prepares the folder and downloads providers.", "terraform plan": "Shows what an apply would change.", "terraform validate": "Checks the files for mistakes.", "terraform fmt": "Tidies the layout of the files.",
 	"terraform output": "Prints values that the state file holds.", "terraform show": "Shows a plan or the state file.",
@@ -96,6 +96,8 @@ var options = map[string]string{
 	"helm --install": "Installs it if it isn't there yet.", "helm -i": "Installs it if it isn't there yet.", "helm -f": "Reads settings from a file.", "helm --values": "Reads settings from a file.", "helm --set": "Changes one setting.", "helm --atomic": "Undoes the change if it fails.", "helm --wait": "Waits until it runs.",
 	"helm --create-namespace": "Creates the namespace if it isn't there.", "helm --force": "Replaces things where it can't change them.", "helm --version": "Which version.", "helm --timeout": "How long to wait.",
 	"sam --no-prompts": "Doesn't ask first.", "sam --no-confirm-changeset": "Doesn't show the changes and wait for a yes first.", "az --yes": "Doesn't ask first.", "az -y": "Doesn't ask first.", "gcloud --quiet": "Doesn't ask first.", "gcloud -q": "Doesn't ask first.",
+	"gh repo edit --visibility": "Who can read it. \"public\" means anyone.", "gh repo edit --accept-visibility-change-consequences": "Doesn't ask first.", "gh repo create --push": "Also uploads the commits of this folder.", "gh repo create --source": "The folder whose code the repository is for.", "gh repo create --public": "Anyone can read it.", "gh repo create --private": "Only people who are let in can read it.",
+	"git push -u": "Remembers this place for later pushes.", "git push --set-upstream": "Remembers this place for later pushes.", "git push --all": "Uploads every branch.", "git push --mirror": "Uploads every branch and tag, and deletes what is not here.", "git push --tags": "Uploads the tags too.", "git push --force": "Replaces what is there.", "git push -f": "Replaces what is there.", "git push --force-with-lease": "Replaces what is there, unless somebody else changed it.",
 	"gh --squash": "Merges as one commit.", "gh --admin": "Skips the checks and reviews that the repository asks for.", "gh --auto": "Merges by itself once the checks pass.", "gh --delete-branch": "Deletes the branch afterwards.",
 	"ansible-playbook -i": "The list of servers.", "ansible-playbook --become": "Runs as administrator on the servers.", "ansible-playbook -b": "Runs as administrator on the servers.", "ansible-playbook --tags": "Limits this to some tasks.", "ansible-playbook -e": "Sets values for the playbook.", "ansible-playbook -K": "Asks for the administrator password.",
 	"ansible -m": "Which module to run.", "ansible -a": "The command, or the settings of the module.", "ansible -b": "Runs as administrator on the servers.", "ansible --become": "Runs as administrator on the servers.",

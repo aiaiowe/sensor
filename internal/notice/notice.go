@@ -93,6 +93,8 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		why, next := h.Why(), h.Next()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			why, next = contact(res), ""
+		} else if h.RuleID == rules.EgressGitOwner && decision == "ask" {
+			why, next = owner(h, res), ""
 		}
 		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Why:  "), why)
 		if risk := h.Risk(); risk != "" && (decision == "deny" || decision == "block") {
@@ -154,6 +156,8 @@ func Model(in *hook.Input, res rules.Result, decision string) string {
 		t := h.Why()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			t = contact(res)
+		} else if h.RuleID == rules.EgressGitOwner && decision == "ask" {
+			t = owner(h, res)
 		} else if a := h.Next(); a != "" && decision == "ask" {
 			t += " " + a
 		}
@@ -214,11 +218,30 @@ func contact(res rules.Result) string {
 		return asks + "The command cannot prove " + it + " to be real, so any earlier approval does not count. Yes: allow this call only. No: stop."
 	}
 	t := asks + "You have not approved " + them + ". Yes: allow this call only. No: stop."
-	if len(res.Opened) == 1 && len(res.NewHosts) == 1 {
+	if (len(res.Opened) == 1 || res.Unattended) && len(res.NewHosts) == 1 {
 		// In auto mode a Yes is not remembered. A pattern cannot be.
-		if h, ok := knownhosts.Normal(res.Opened[0]); ok {
+		if h, ok := knownhosts.Normal(slices.Concat(res.Opened, res.NewHosts)[0]); ok {
 			t += " To accept it for good, in your own terminal: aiaiowe-sensor hosts trust " + h
 		}
+	}
+	return t
+}
+
+// owner asks about a place that the project's code would go to, and says what
+// each answer does. The place itself is on the line above.
+func owner(h rules.Hit, res rules.Result) string {
+	t := h.Why()
+	if res.Remember {
+		return t + " Yes: allow, and remember " + HostList(res.NewOwners) + " so later pushes there pass. No: stop."
+	}
+	t += " Yes: allow this call only. No: stop."
+	if res.OwnersNamed() && len(res.NewOwners) <= 8 {
+		// Another question stands beside this one, or nobody is there to answer.
+		it := "it"
+		if len(res.NewOwners) > 1 {
+			it = "them"
+		}
+		t += " To accept " + it + " for good, in your own terminal: aiaiowe-sensor hosts trust " + strings.Join(res.NewOwners, " ")
 	}
 	return t
 }
@@ -243,7 +266,7 @@ func Tip(tips []string, s Style) string {
 
 // Remembered confirms an approval that was kept.
 func Remembered(hosts []string, s Style) string {
-	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(hosts[0], 253)
+	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(strings.Join(hosts, " "), 5*253)
 }
 
 // RememberedProject confirms that a project's settings were accepted.

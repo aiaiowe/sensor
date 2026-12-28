@@ -103,6 +103,10 @@ type Command struct {
 	Pipe, Stage int
 	// Dir is the last directory a preceding `cd` moved to, "" if none.
 	Dir string
+	// Folder is where the shell is by then. Unlike Dir it goes back at the end
+	// of a (...), with popd and cd -, and at the next branch of a case or an if.
+	// In a function it is as if the function ran where it is defined.
+	Folder string
 	// Subs are the pipelines substituted into this command, by Pipe.
 	Subs []int
 	// Depth is how deep in nested strings and substitutions it was found.
@@ -159,7 +163,7 @@ func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxComma
 // ParseScript is Parse for the text of a script file.
 func ParseScript(src string) ScriptText {
 	p, err := parseText(src, maxScript, maxScriptCommands)
-	t := ScriptText{Commands: p.out, Funcs: p.funcs, Lists: p.lists, Full: p.full() || p.more >= maxScriptCommands, Partly: p.partly}
+	t := ScriptText{Commands: p.out, Funcs: p.funcs, Lists: p.lists, Loops: p.loops, Folder: p.last, Full: p.full() || p.more >= maxScriptCommands, Partly: p.partly}
 	if u, ok := err.(*UnreadError); ok {
 		t.Unread, t.At = cmp.Or(u.Near, "?"), u.at
 	}
@@ -175,6 +179,16 @@ type ScriptText struct {
 	Partly   bool     // text that the script puts together could not be read
 	Funcs    []Func   // the functions that it defines, but not those in nested text
 	Lists    [][2]int // where each x=(...) stands. Its lines are among Commands too
+	Loops    []Loop   // but not those in nested text
+	Folder   string   // where the shell is at the end, as in Command
+}
+
+// Loop is a loop in the source. Folder is where the shell is after one round,
+// as in Command.
+type Loop struct {
+	From, To int
+	Start    string // the same before the loop
+	Folder   string
 }
 
 // Func is a function in the source, from its name to its last }. One of which
@@ -182,6 +196,7 @@ type ScriptText struct {
 type Func struct {
 	Name     string
 	From, To int
+	Folder   string // where the shell is when it reads it, as in Command
 }
 
 func parse(src string, input, commands int) ([]Command, error) {
@@ -195,7 +210,7 @@ func parseText(src string, input, commands int) (*parser, error) {
 		p.unread(src[input:], input)
 		src = src[:input]
 	}
-	_ = p.script(src, 0, "")
+	_ = p.script(src, 0, spot{})
 	type fact struct {
 		may   []string
 		unset bool
@@ -408,6 +423,10 @@ func (p *parser) unread(s string, at int) {
 type parser struct {
 	out   []Command
 	funcs []Func
+	loops []Loop
+	last  string // see ScriptText.Folder
+	// goes is where a function leaves the shell, seen from where it is called.
+	goes  map[string]string
 	lists [][2]int
 	vars  map[string]string
 	given map[string][]string // the values that each variable gets
@@ -465,7 +484,11 @@ type lexer struct {
 	s     string
 	i     int
 	depth int
-	dir   string
+	spot
+	// begin is the spot where the && list being read starts, and back those
+	// where each open ( does.
+	begin spot
+	back  []paren
 	cur   Command
 	stage int
 	pipe  int
@@ -488,7 +511,29 @@ type lexer struct {
 	fnAt int
 }
 
+// spot is where the shell is: dir for Command.Dir, the rest for Folder.
+type spot struct {
+	dir, folder, was string
+	pushed           []string // by pushd, the last one last
+	moved            bool     // so that was is known
+}
+
+// to is the spot with the folder of another one.
+func (s spot) to(o spot) spot {
+	s.folder, s.was, s.pushed, s.moved = o.folder, o.was, o.pushed, o.moved
+	return s
+}
+
+func (c *Command) spot() spot { return spot{dir: c.Dir, folder: c.Folder} }
+
+type paren struct {
+	groups      int // that are open around it
+	from, begin spot
+}
+
 type group struct {
+	from          spot
+	loop          bool
 	paren, choice bool // opened by ( or by case
 	at, out       int  // start in the source, and in p.out
 	pipe, stage   int
@@ -504,12 +549,12 @@ type pendingDoc struct {
 	cmd    int // index in p.out, or -1 for the command being read
 }
 
-func (p *parser) script(src string, depth int, dir string) error {
-	return p.scriptIn(src, "", depth, dir)
+func (p *parser) script(src string, depth int, from spot) error {
+	return p.scriptIn(src, "", depth, from)
 }
 
 // scriptIn reads a script whose standard input is known.
-func (p *parser) scriptIn(src, in string, depth int, dir string) error {
+func (p *parser) scriptIn(src, in string, depth int, from spot) error {
 	work := &p.work
 	if p.again > 0 {
 		work = &p.moreWork
@@ -519,8 +564,11 @@ func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 		p.unread(src, -1)
 		return ErrTooComplex
 	}
-	l := &lexer{p: p, s: src, depth: depth, dir: dir, in: in, pipe: p.newPipe()}
+	l := &lexer{p: p, s: src, depth: depth, spot: from, begin: from, in: in, pipe: p.newPipe()}
 	err := l.run()
+	if depth == 0 {
+		p.last = l.folder
+	}
 	if err != nil {
 		at := min(l.i, len(src))
 		start := -1
@@ -532,7 +580,7 @@ func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && !p.full() {
 			c := l.cur
 			c.Args, c.Assign = args, append(c.Assign, assign...)
-			c.Pipe, c.Stage, c.Dir, c.Depth, c.At = l.pipe, l.stage, l.dir, l.depth, p.at
+			c.Pipe, c.Stage, c.Dir, c.Folder, c.Depth, c.At = l.pipe, l.stage, l.dir, l.folder, l.depth, p.at
 			d, ok := behindAssign(&c)
 			c.Again = ok && p.more < p.commands
 			if p.keep(c); c.Again {
@@ -558,6 +606,7 @@ func (l *lexer) run() error {
 			if err := l.end(false); err != nil {
 				return err
 			}
+			l.begin = l.spot
 			if err := l.readDocs(); err != nil {
 				return err
 			}
@@ -566,6 +615,8 @@ func (l *lexer) run() error {
 				l.i++
 			}
 		case c == '(' && len(l.cur.Args)+len(l.cur.Assign)+len(l.cur.Redirs) == 0 && l.closed == nil:
+			l.back = append(l.back, paren{len(l.groups), l.spot, l.begin})
+			l.begin = l.spot
 			l.open(group{paren: true, at: l.i})
 			l.i++
 		case c == ';' || c == '(' || c == ')':
@@ -579,8 +630,19 @@ func (l *lexer) run() error {
 			if err := l.end(false); err != nil {
 				return err
 			}
-			if n := len(l.groups); c == ')' && n > 0 && !l.groups[n-1].choice {
+			if c == '(' {
+				l.back = append(l.back, paren{len(l.groups), l.spot, l.begin})
+			}
+			n := len(l.groups)
+			if c == ';' && n > 0 && l.groups[n-1].choice && strings.HasPrefix(l.s[l.i:], ";") { // the end of a branch
+				l.spot = l.to(l.groups[n-1].from)
+			}
+			if l.begin = l.spot; c == ')' && n > 0 && !l.groups[n-1].choice {
 				l.close(true, at)
+			}
+			if k := len(l.back) - 1; c == ')' && k >= 0 && l.back[k].groups == len(l.groups) {
+				l.spot, l.begin = l.to(l.back[k].from), l.back[k].begin
+				l.back = l.back[:k]
 			}
 		case strings.HasPrefix(l.s[l.i:], "&>"):
 			l.i += 2
@@ -592,11 +654,16 @@ func (l *lexer) run() error {
 			}
 		case c == '&':
 			l.i++
-			if l.i < len(l.s) && l.s[l.i] == '&' {
+			both := l.i < len(l.s) && l.s[l.i] == '&'
+			if both {
 				l.i++
 			}
 			if err := l.end(false); err != nil {
 				return err
+			}
+			if !both { // it runs in a shell of its own
+				l.spot = l.to(l.begin)
+				l.begin = l.spot
 			}
 		case c == '|':
 			l.i++
@@ -908,7 +975,7 @@ func (l *lexer) array(name string) {
 	if l.depth == 0 {
 		l.p.lists = append(l.p.lists, [2]int{l.i, end})
 	}
-	in := &lexer{p: l.p, s: l.s[l.i+1 : end], depth: l.depth, dir: l.dir}
+	in := &lexer{p: l.p, s: l.s[l.i+1 : end], depth: l.depth, spot: l.spot, begin: l.spot}
 	before, more := len(l.p.out), l.p.more
 	for in.i < len(in.s) {
 		if strings.IndexByte(" \t\r\n", in.s[in.i]) >= 0 {
@@ -1343,7 +1410,7 @@ func (l *lexer) expansion() (string, error) {
 
 // inner reads the substitutions in s, which is text and not a command.
 func (l *lexer) inner(s string) (string, error) {
-	sub := &lexer{p: l.p, s: s, depth: l.depth, dir: l.dir}
+	sub := &lexer{p: l.p, s: s, depth: l.depth, spot: l.spot, begin: l.spot}
 	var b strings.Builder
 	err := sub.doubleQuoted(&b, 0)
 	l.cur.Subs = append(l.cur.Subs, sub.cur.Subs...)
@@ -1577,7 +1644,7 @@ func skipDoc(s string, i int) (int, bool) {
 func (l *lexer) nested(src string) (string, error) {
 	first := len(l.p.out)
 	before := l.p.pipe
-	if l.p.script(src, l.depth+1, l.dir) != nil {
+	if l.p.script(src, l.depth+1, l.spot) != nil {
 		// Read on: what follows runs whatever is in here.
 		return "$(" + strings.TrimSpace(src) + ")", nil
 	}
@@ -1634,7 +1701,7 @@ func (l *lexer) readDocs() error {
 		c := Command{}
 		if !d.quoted {
 			// The shell expands an unquoted body, substitutions included.
-			sub := &lexer{p: l.p, s: text, depth: l.depth, dir: l.dir}
+			sub := &lexer{p: l.p, s: text, depth: l.depth, spot: l.spot, begin: l.spot}
 			var b strings.Builder
 			if err := sub.doubleQuoted(&b, 0); err != nil {
 				return err
@@ -1678,18 +1745,18 @@ func (l *lexer) given(c *Command) {
 		return
 	}
 	out, loose := inputScripts(c)
-	l.runAll(c.Dir, out, loose)
+	l.runAll(c.spot(), out, loose)
 	if c.body != "" && c.Input != "" {
-		_ = l.p.scriptIn(c.body, c.Input, l.depth+1, c.Dir)
+		_ = l.p.scriptIn(c.body, c.Input, l.depth+1, c.spot())
 	}
 	for _, w := range c.Args {
 		if w.into != "" {
-			_ = l.p.scriptIn(w.into, output(c), l.depth+1, c.Dir)
+			_ = l.p.scriptIn(w.into, output(c), l.depth+1, c.spot())
 		}
 	}
 	for _, r := range c.Redirs {
 		if r.Target.into != "" {
-			_ = l.p.scriptIn(r.Target.into, output(c), l.depth+1, c.Dir)
+			_ = l.p.scriptIn(r.Target.into, output(c), l.depth+1, c.spot())
 		}
 	}
 }
@@ -1711,7 +1778,7 @@ func (l *lexer) function() (f Func) {
 }
 
 func (l *lexer) open(g group) {
-	g.out, g.pipe, g.stage = len(l.p.out), l.pipe, l.stage
+	g.out, g.pipe, g.stage, g.from = len(l.p.out), l.pipe, l.stage, l.spot
 	l.groups = append(l.groups, g)
 }
 
@@ -1729,8 +1796,81 @@ func (l *lexer) close(paren bool, end int) {
 	}
 	l.closed = &g
 	if g.fn.Name != "" && !g.odd && l.depth == 0 {
-		g.fn.To = end + 1
+		g.fn.To, g.fn.Folder = end+1, g.from.folder
 		l.p.funcs = append(l.p.funcs, g.fn)
+	}
+	if g.loop && l.depth == 0 {
+		l.p.loops = append(l.p.loops, Loop{g.at, end + 1, g.from.folder, l.folder})
+	}
+	if g.fn.Name != "" && !g.odd {
+		if l.p.goes == nil {
+			l.p.goes = map[string]string{}
+		}
+		if l.p.goes[g.fn.Name] = seenFrom(g.from.folder, l.folder); l.folder == g.from.folder {
+			delete(l.p.goes, g.fn.Name)
+		}
+		l.spot = l.to(g.from)
+	} else if g.loop && g.stage > 0 { // x | while read y; do ...
+		l.spot = l.to(g.from)
+	}
+}
+
+// seenFrom is the folder to as a cd in the folder from would write it.
+func seenFrom(from, to string) string {
+	if rest, ok := strings.CutPrefix(to, from+"/"); ok && from != "" {
+		return rest
+	}
+	return to
+}
+
+// move follows the folder that c changes to, unless it only does so in a shell
+// of its own, as a part of a pipe does.
+func (l *lexer) move(c *Command, alone bool) {
+	n := c.Name()
+	if to, ok := l.p.goes[n]; ok && !alone {
+		l.was, l.folder, l.moved = l.folder, Join(l.folder, to), true
+		return
+	}
+	if alone || n != "cd" && n != "chdir" && n != "pushd" && n != "popd" {
+		return
+	}
+	to, given := "~", false
+	for _, a := range c.Args[1:] {
+		if t := a.Text; t == "-" || !strings.HasPrefix(t, "-") && (n == "cd" || n == "chdir" || !strings.HasPrefix(t, "+")) {
+			to, given = t, true
+			break
+		} else if n != "cd" && n != "chdir" && t != "--" { // pushd +2
+			l.was, l.folder, l.moved = l.folder, "$pushed", true
+			return
+		}
+	}
+	k := len(l.pushed) - 1
+	from, back := l.folder, l.was
+	if !l.moved {
+		back = "$OLDPWD"
+	}
+	l.was, l.moved = from, true
+	switch {
+	case n == "popd":
+		if k < 0 {
+			l.folder = "$pushed"
+			break
+		}
+		l.folder, l.pushed = l.pushed[k], l.pushed[:k:k]
+	case n == "pushd" && !given:
+		if k < 0 { // it fails
+			break
+		}
+		l.folder, l.pushed = l.pushed[k], append(l.pushed[:k:k], from)
+	case to == "-":
+		l.folder = back
+	default:
+		if n == "pushd" {
+			l.pushed = append(l.pushed[:k+1:k+1], from)
+		}
+		if l.folder = Join(from, to); from == "" && to == "." {
+			l.folder = ""
+		}
 	}
 }
 
@@ -1751,7 +1891,7 @@ func (l *lexer) nest(words []Word) {
 			l.close(false, l.from)
 		case openers[w.Text]:
 			l.closed = nil
-			g := group{choice: w.Text == "case", at: l.from, brace: w.Text == "{"}
+			g := group{choice: w.Text == "case", at: l.from, brace: w.Text == "{", loop: w.Text != "case" && w.Text != "{" && w.Text != "if"}
 			if g.brace && i == 0 && l.fn.Name != "" && l.fnAt == l.from {
 				g.fn = l.fn
 			}
@@ -1768,6 +1908,10 @@ func (l *lexer) nest(words []Word) {
 		case !keywords[w.Text]:
 			l.mayClose(words[i:])
 			return
+		case w.Text == "else" || w.Text == "elif":
+			if n := len(l.groups); n > 0 && !l.groups[n-1].paren && !l.groups[n-1].brace && !l.groups[n-1].loop {
+				l.spot = l.to(l.groups[n-1].from)
+			}
 		}
 	}
 }
@@ -1782,7 +1926,7 @@ func (l *lexer) mayClose(words []Word) {
 }
 
 // runAll reads scripts that a command in dir runs.
-func (l *lexer) runAll(dir string, out, loose []string) {
+func (l *lexer) runAll(from spot, out, loose []string) {
 	if l.p.input == maxScript {
 		// In a script, eval "$1=$2" is text that is half known. What breaks it
 		// is as a rule our guess at a value.
@@ -1791,12 +1935,12 @@ func (l *lexer) runAll(dir string, out, loose []string) {
 	}
 	for _, s := range out {
 		if strings.TrimSpace(s) != "" {
-			_ = l.p.script(s, l.depth+1, dir) // notes a failure itself
+			_ = l.p.script(s, l.depth+1, from) // notes a failure itself
 		}
 	}
 	l.p.loose++
 	for _, s := range loose {
-		_ = l.p.script(s, l.depth+1, dir)
+		_ = l.p.script(s, l.depth+1, from)
 	}
 	l.p.loose--
 }
@@ -1827,13 +1971,14 @@ func (l *lexer) end(piped bool) error {
 	all := c.Args
 	args, assign := unwrap(c.Args)
 	c.Args, c.Assign = args, append(c.Assign, assign...)
+	defer l.move(&c, piped || l.stage > 0)
 	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 && c.body == "" {
 		return nil
 	}
 	if l.p.full() {
 		return ErrTooComplex
 	}
-	c.Pipe, c.Stage, c.Dir, c.Depth, c.At = l.pipe, l.stage, l.dir, l.depth, l.p.at
+	c.Pipe, c.Stage, c.Dir, c.Folder, c.Depth, c.At = l.pipe, l.stage, l.dir, l.folder, l.depth, l.p.at
 	c.Input = c.Heredoc
 	for _, r := range c.Redirs {
 		if r.Op == "<" || r.Op == "<>" {
@@ -1928,17 +2073,17 @@ func (l *lexer) end(piped bool) error {
 	if len(c.Args) > 0 && !c.Args[0].Quoted {
 		if v, ok := l.p.alias[c.Args[0].Text]; ok {
 			delete(l.p.alias, c.Args[0].Text) // an alias does not expand itself
-			_ = l.p.script(v+" "+quoted(c.Args[1:]), l.depth+1, c.Dir)
+			_ = l.p.script(v+" "+quoted(c.Args[1:]), l.depth+1, c.spot())
 			l.p.alias[c.Args[0].Text] = v
 		}
 	}
 	out, loose := scripts(&c, all)
-	l.runAll(c.Dir, out, loose)
+	l.runAll(c.spot(), out, loose)
 	l.given(&c)
 	if both {
 		l.p.second(func() {
 			out, loose := scripts(&again, again.Args)
-			l.runAll(c.Dir, out, loose)
+			l.runAll(c.spot(), out, loose)
 			l.given(&again)
 		})
 	}

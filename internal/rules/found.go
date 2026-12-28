@@ -24,6 +24,7 @@ const (
 	KindSecret  = "SECRET"
 	KindSetting = "SETTING"
 	KindTarget  = "TARGET"
+	KindOwner   = "SENDS CODE TO"
 )
 
 // Trigger is the exact part of a call that set a rule off. It holds text the

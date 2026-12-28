@@ -238,19 +238,21 @@ func TestRenderServiceRefusesOddPaths(t *testing.T) {
 // switch in the wrong place must not look like one that works.
 func TestChecksState(t *testing.T) {
 	for in, want := range map[string]string{
-		`{}`:                                  "on ask ask on ask ask ask",
-		`{"posing_check_off":true}`:           "off ask ask on ask ask ask",
-		`{"app_links_off":true}`:              "on ask ask on ask ask ask",
-		`{"rules":{"posing_check_off":true}}`: "on ask ask on ask ask ask",
-		`{"rules":{"app_links_off":true}}`:    "on ask off on ask ask ask",
-		`{"rules":{"scripts_off":true}}`:      "on off ask on ask ask ask",
-		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny on ask ask ask",
-		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy policy policy policy policy",
-		`{"rules":{"old_images_off":true}}`:                                                             "on ask ask off ask ask ask",
-		`{"rules":{"overrides":{"aiw.sandbox.leave":"record"}}}`:                                        "on ask ask on record ask ask",
-		`{"rules":{"project_settings_off":true}}`:                                                       "on ask ask on ask off ask",
-		`{"rules":{"overrides":{"aiw.sandbox.project":"record"}}}`:                                      "on ask ask on ask record ask",
-		`{"rules":{"overrides":{"aiw.bash.live_change":"record"}}}`:                                     "on ask ask on ask ask record",
+		`{}`:                                  "on ask ask on ask ask ask ask",
+		`{"posing_check_off":true}`:           "off ask ask on ask ask ask ask",
+		`{"app_links_off":true}`:              "on ask ask on ask ask ask ask",
+		`{"rules":{"posing_check_off":true}}`: "on ask ask on ask ask ask ask",
+		`{"rules":{"app_links_off":true}}`:    "on ask off on ask ask ask ask",
+		`{"rules":{"scripts_off":true}}`:      "on off ask on ask ask ask ask",
+		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny on ask ask ask ask",
+		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy policy policy policy policy policy",
+		`{"rules":{"old_images_off":true}}`:                                                             "on ask ask off ask ask ask ask",
+		`{"rules":{"overrides":{"aiw.sandbox.leave":"record"}}}`:                                        "on ask ask on record ask ask ask",
+		`{"rules":{"project_settings_off":true}}`:                                                       "on ask ask on ask off ask ask",
+		`{"rules":{"overrides":{"aiw.sandbox.project":"record"}}}`:                                      "on ask ask on ask record ask ask",
+		`{"rules":{"overrides":{"aiw.bash.live_change":"record"}}}`:                                     "on ask ask on ask ask record ask",
+		`{"rules":{"overrides":{"aiw.egress.git_owner":"deny"}}}`:                                       "on ask ask on ask ask ask deny",
+		`{"known_hosts":{"disabled":true}}`:                                                             "on ask ask on ask ask ask off",
 	} {
 		c := config.Default()
 		if err := json.Unmarshal([]byte(in), c); err != nil {

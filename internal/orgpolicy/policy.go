@@ -158,9 +158,12 @@ func Rank(a string) int {
 }
 
 var (
-	reTenant   = regexp.MustCompile(`^t_[a-z0-9]{16,32}$`)
-	reRuleID   = regexp.MustCompile(`^aiw\.[a-z_]+\.[a-z_]+$`)
-	reCredID   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,1000}$`)
+	reTenant = regexp.MustCompile(`^t_[a-z0-9]{16,32}$`)
+	reRuleID = regexp.MustCompile(`^aiw\.[a-z_]+\.[a-z_]+$`)
+	reCredID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,1000}$`)
+	// reOwner is a host with an owner of repositories on it, or * for all of
+	// them, for aiw.egress.git_owner.
+	reOwner    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*/(\*|~|~?[a-z0-9_.][a-z0-9_.-]*)$`)
 	reHost     = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 	reNpmScope = regexp.MustCompile(`^@[a-z0-9][a-z0-9._-]*$`)
 	ecosystems = map[string]bool{"npm": true, "pypi": true, "go": true, "cargo": true, "rubygems": true}
@@ -190,7 +193,7 @@ func (p *Policy) Validate() error {
 		}
 	}
 	for _, h := range p.Rules.EgressAllow {
-		if !reHost.MatchString(h) {
+		if !reHost.MatchString(h) && !reOwner.MatchString(h) {
 			return fmt.Errorf("policy: bad egress_allow entry %q", h)
 		}
 	}

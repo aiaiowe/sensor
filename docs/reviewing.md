@@ -12,7 +12,7 @@ Whatever a program can check, a program checks. These run in CI, and before you 
 | `scripts/startup-files.sh` | A wrong answer on real start-up files (nvm, oh-my-zsh, pyenv) and `./configure`, and a test that only passes in an empty home folder. About 20 seconds, fetches 15 projects |
 | `go run ./cmd/rulescompare -base origin/main` | Every decision that differs from the base, stricter or weaker. About 10 seconds |
 
-With `-scripts FOLDER`, `rulescompare` also judges every script below that folder. Give it a few thousand scripts of projects that you did not tune the rules on. 17,000 scripts take about three minutes on four cores; `-every 4` takes one script in four.
+With `-scripts FOLDER`, `rulescompare` also judges every script below that folder. It judges calls through `hook-eval`, so it does not see [the check of owners](git-owners.md), which needs a memory: the tests in `gitowner_test.go` cover that one. Give it a few thousand scripts of projects that you did not tune the rules on. 17,000 scripts take about three minutes on four cores; `-every 4` takes one script in four.
 
 If you use the sensor yourself, build the change and run `aiaiowe-sensor replay` in your own terminal: it judges the calls in your own log again and fails if a question that you marked as needed is lost ([tuning.md](tuning.md)). Its output holds your commands, so report only what `replay -counts` prints.
 

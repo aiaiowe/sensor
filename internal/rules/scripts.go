@@ -58,6 +58,7 @@ var scriptActions = map[string]Action{
 	BashForcePush:      ActionAsk,
 	BashDataLoss:       ActionAsk,
 	BashLiveChange:     ActionAsk,
+	EgressGitOwner:     ActionAsk,
 	HostPersistence:    ActionAsk,
 	GuardAgentSettings: ActionAsk,
 }
@@ -78,9 +79,11 @@ type scriptRef struct {
 	name    string // as the command spells it
 	lang    string // "sh", the name of an interpreter, "make", "npm", or "" for whatever the file says
 	args    []string
-	inline  bool    // it stands in for the text after -c or -e
-	cwd     string  // where it runs
-	text    *string // the content, if the same command wrote the file
+	given   []string // the words behind its name, for the check of git pushes
+	sure    bool     // it gets no others
+	inline  bool     // it stands in for the text after -c or -e
+	cwd     string   // where it runs
+	text    *string  // the content, if the same command wrote the file
 	// depth is 1 for a file that the command itself runs.
 	depth int
 	// startup: it is one of the person's shell start-up files, or one of
@@ -117,14 +120,16 @@ type scriptWalk struct {
 	given func(path string) func() []scriptRun
 	// live are the files that hold a live change.
 	live map[string]bool
+	// git finds where pushes go, once the scripts are read.
+	git *gitLook
 }
 
-func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []shell.Command, cwd, line string) {
+func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []shell.Command, cwd, line string, look *gitLook) {
 	if st.cfg.ScriptsOff {
 		return
 	}
 	until := time.Now().Add(scriptTime)
-	w := &scriptWalk{e: e, st: st, r: r, env: env, seen: map[string]bool{}, read: map[string]readBefore{}, until: until, live: map[string]bool{}}
+	w := &scriptWalk{e: e, st: st, r: r, env: env, seen: map[string]bool{}, read: map[string]readBefore{}, until: until, live: map[string]bool{}, git: look}
 	w.inline(cmds, "")
 	refs := scriptsRun(cmds, cwd, until)
 	moved := sync.OnceValue(func() move { return movesTarget(cmds, line) })
@@ -190,6 +195,7 @@ func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []s
 		w.judge(s)
 	}
 	w.nameScripts(cmds, refs)
+	w.git.runLater()
 	if w.missed != "" {
 		e.unread(st, r, w.missed, scriptsReason, scriptsAdvice)
 	} else if w.unread != "" {
@@ -224,7 +230,7 @@ func (w *scriptWalk) add(refs []scriptRef, depth int) {
 		if s.text != nil {
 			text = "text " + sha256Hex([]byte(*s.text))
 		}
-		key := text + "\x00" + s.cwd + "\x00" + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, "\x01") + fmt.Sprint(s.changed, s.inline)
+		key := text + "\x00" + s.cwd + "\x00" + s.path + "\x00" + s.lang + "\x00" + strings.Join(s.args, "\x01") + fmt.Sprint(s.changed, s.inline, s.given, s.sure)
 		if w.e.Targets != nil && !w.e.Targets.Empty() && s.moved != nil {
 			key += fmt.Sprint(s.moved()) // a trusted target counts from one place only
 		}
@@ -689,6 +695,19 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 		hit(BashLiveChange, l.c.At, Trigger{KindCommand, hideIn(l.c.Text(), []*shell.Command{l.c})})
 		w.r.found(BashLiveChange, Trigger{KindTarget, l.c.Name() + ": " + targetOf(l, w.env, moved())})
 		w.r.Steps = limitSteps(append(w.r.Steps, inScript(s.name, explainOne(l.c), l.fill)...))
+	}
+	if !startup {
+		text, file := p.text, gitFile{path: s.path, args: s.given, known: s.sure}
+		if p.lang == "sh" {
+			text, file.shape = whole.text, &whole.ScriptText
+		}
+		w.git.later = append(w.git.later, func() {
+			w.e.checkOwners(w.st, w.r, w.git.places(cmds, s.cwd, text, file), func(o gitPlace) {
+				c := &cmds[o.at]
+				hit(EgressGitOwner, c.At, Trigger{KindOwner, o.text()})
+				w.r.Steps = limitSteps(append(w.r.Steps, inScript(s.name, explainOne(c), nil)...))
+			})
+		})
 	}
 	for _, m := range w.e.startsLater(w.st, cmds, s.cwd, w.until) {
 		n := len(w.r.Hits)
@@ -1210,6 +1229,10 @@ func scriptsRun(cmds []shell.Command, cwd string, until time.Time) (out []script
 		asCode := false // the text of the file follows -c or -e
 		add := func(p, lang string, args ...string) {
 			s := scriptRef{path: full(p), name: p, lang: lang, args: args, inline: asCode, cwd: scriptPath(".", dir, cwd), by: i}
+			if at := slices.IndexFunc(c.Args, func(w shell.Word) bool { return w.Text == p }); at >= 0 {
+				s.given = texts(c.Args[at+1:])
+				s.sure = at < 3 && !slices.Contains([]string{"xargs", "parallel", "find"}, c.Name())
+			}
 			out = append(out, s)
 			if s.path == "" {
 				return

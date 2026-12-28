@@ -335,6 +335,8 @@ grep -qF hook-send "$managed" || fail "the checks do not go through the sensor's
 printed "NEW: more commands are refused: mkswap, mke2fs and sfdisk on a disk"
 printed "NEW: once in a session, a command that lends your ssh keys to a server" "NEW: more ways to write a command are read, also in scripts"
 recorded "new: a tip next to a command that lends your ssh keys to a server"
+printed "NEW: the sensor asks you about a git push or gh repo create that sends" "aiaiowe-sensor hosts trust github.com/OWNER"
+recorded "new check: code that goes to an owner that you have not approved"
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"
 grep -qF '"CLAUDE_CODE_SHELL_PREFIX": ""' "$managed" || fail "no pins"

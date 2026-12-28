@@ -159,7 +159,7 @@ func (r *Result) add(o *Result) {
 		}
 		r.found(h.RuleID, h.Found...)
 	}
-	for _, x := range []struct{ to, from *[]string }{{&r.DestHosts, &o.DestHosts}, {&r.NewHosts, &o.NewHosts}, {&r.KnownHosts, &o.KnownHosts}} {
+	for _, x := range []struct{ to, from *[]string }{{&r.DestHosts, &o.DestHosts}, {&r.NewHosts, &o.NewHosts}, {&r.KnownHosts, &o.KnownHosts}, {&r.NewOwners, &o.NewOwners}} {
 		for _, h := range *x.from {
 			*x.to = appendUnique(*x.to, h)
 		}
@@ -167,6 +167,7 @@ func (r *Result) add(o *Result) {
 	r.Scripts = append(r.Scripts, o.Scripts...)
 	r.Steps = limitSteps(append(r.Steps, o.Steps...))
 	r.Unverified = r.Unverified || o.Unverified
+	r.unnamedOwner = r.unnamedOwner || o.unnamedOwner
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

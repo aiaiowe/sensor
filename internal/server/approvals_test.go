@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/notice"
+	"github.com/aiaiowe/sensor/internal/rules"
 )
 
 const (
@@ -79,6 +81,52 @@ func TestYesIsRemembered(t *testing.T) {
 	}
 	if strings.Contains(r.spool.String(), "docs.example") {
 		t.Error("host name left in egress")
+	}
+}
+
+// So is a Yes to an owner of repositories, and it is no approval of the host.
+func TestYesToOwner(t *testing.T) {
+	r := knownRig(t)
+	const cmd = "git push https://git.example/Acme/x main"
+	r.srv.Known.Add(knownhosts.SourceCommand, "git.example")
+	if out := r.say(t, pre, "PreToolUse", "cli", "s1", "t1", cmd); !strings.Contains(out, `SENDS CODE TO:  git.example/acme  https://git.example/Acme/x`) || !strings.Contains(out, "Yes: allow, and remember git.example/acme so later pushes there pass.") || !strings.Contains(out, "git push https://git.example/Acme/x main: Uploads commits") {
+		t.Fatal(out)
+	}
+	r.say(t, perm, "PermissionRequest", "cli", "s1", "", cmd)
+	if out := r.say(t, post, "PostToolUse", "cli", "s1", "t1", cmd); !strings.Contains(out, "will not ask about git.example/acme again") {
+		t.Fatal(out)
+	}
+	if out := r.say(t, pre, "PreToolUse", "cli", "s2", "t2", "git push https://git.example/acme/y main"); strings.TrimSpace(out) != "" {
+		t.Errorf("asked again: %s", out)
+	}
+	if out := r.say(t, pre, "PreToolUse", "cli", "s2", "t3", "git push https://git.example/evil/y main"); !strings.Contains(out, "git.example/evil") {
+		t.Errorf("another owner: %s", out)
+	}
+	// A new host and a new owner are one question, and one Yes.
+	const both = "git push https://new.example/me/x"
+	if out := r.say(t, pre, "PreToolUse", "cli", "s3", "t4", both); !strings.Contains(out, "First contact") || !strings.Contains(out, "new.example/me") {
+		t.Fatal(out)
+	}
+	r.say(t, perm, "PermissionRequest", "cli", "s3", "", both)
+	r.say(t, post, "PostToolUse", "cli", "s3", "t4", both)
+	if !r.srv.Known.Known("new.example") || !r.srv.Known.Known("new.example/me") {
+		t.Error("not both remembered")
+	}
+	// A Yes keeps nothing that a rule only recorded, and names all that it keeps.
+	if got := (&rules.Result{Hits: []rules.Hit{{RuleID: rules.EgressUnknownHost, Action: rules.ActionAsk}, {RuleID: rules.EgressGitOwner, Action: rules.ActionRecord}}, NewHosts: []string{"a.example"}, NewOwners: []string{"b.example/c"}}).ToRemember(); fmt.Sprint(got) != "[a.example]" {
+		t.Errorf("keeps %v", got)
+	}
+	if got := notice.Remembered([]string{"a.example", "a.example/me"}, notice.Style{}); !strings.HasSuffix(got, "hosts forget a.example a.example/me") {
+		t.Error(got)
+	}
+	// With nobody there a Yes is not kept, so the text doesn't promise it.
+	for c, trust := range map[string]string{"git push https://git.example/evil/y main": "hosts trust git.example/evil", "curl https://other.example": "hosts trust other.example"} {
+		if out := r.say(t, pre, "PreToolUse", "sdk-cli", "s4", "t5"+trust, c); strings.Contains(out, "and remember") || !strings.Contains(out, trust) {
+			t.Errorf("nobody there: %s", out)
+		}
+	}
+	if strings.Contains(r.spool.String(), "acme") {
+		t.Error("owner left in egress")
 	}
 }
 

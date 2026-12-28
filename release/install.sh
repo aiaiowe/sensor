@@ -413,25 +413,28 @@ if checks_posts "$next_bin"; then
 fi
 # checks_state PROGRAM: what the settings make of its newer checks, on words
 # that look like our notices, packed scripts, mails and links for other apps,
-# base images, commands that leave Claude Code's own sandbox, and commands that
-# change something live. Nothing if that
+# base images, commands that leave Claude Code's own sandbox, commands that
+# change something live, and code that goes to a new owner. Nothing if that
 # version has none of them, and fewer words if it lacks the last ones.
 checks_state() { "$1" setup -checks-state 2>/dev/null || :; }
 poses=0 old_poses=0 how_poses='' how_packed='' how_links=''
 images=0 old_images=0 how_images=''
 boxes=0 old_boxes=0 how_box='' how_loose=''
 lives=0 old_lives=0 how_live=''
+owners=0 old_owners=0 how_owner=''
 checks_are=$(checks_state "$next_bin")
 if [ -n "$checks_are" ]; then
   # shellcheck disable=SC2086 # split into its words
   set -- $checks_are
-  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-} how_box=${5:-} how_loose=${6:-} how_live=${7:-}
+  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-} how_box=${5:-} how_loose=${6:-} how_live=${7:-} how_owner=${8:-}
   if [ -n "$how_images" ]; then images=1; fi
   if [ -n "$how_box" ]; then boxes=1; fi
   if [ -n "$how_live" ]; then lives=1; fi
+  if [ -n "$how_owner" ]; then owners=1; fi
 fi
 if [ -n "$old_ver" ]; then case "$(checks_state "$bin")" in
   '') ;;
+  *' '*' '*' '*' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 old_lives=1 old_owners=1 ;;
   *' '*' '*' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 old_lives=1 ;;
   *' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 ;;
   *' '*' '*' '*) old_poses=1 old_images=1 ;;
@@ -467,6 +470,7 @@ checks() {
   if [ "$images" -eq 1 ]; then image_checks "$1" "$2"; fi
   if [ "$boxes" -eq 1 ]; then box_checks "$1" "$2"; fi
   if [ "$lives" -eq 1 ]; then live_checks "$1" "$2"; fi
+  if [ "$owners" -eq 1 ]; then owner_checks "$1" "$2"; fi
   if ! before_17 "$ver"; then tip_checks "$1" "$2"; fi
 }
 # tip_checks FIRST NEXT: what came with 0.17.
@@ -483,6 +487,85 @@ tip_checks() {
     echo "$2How to change a rule: $docs/detection.md"
     echo "$1NEW: a question about a deploy script shows what the script is given"
   fi
+}
+# owner_checks FIRST NEXT: about code that goes to an owner not seen before.
+owner_checks() {
+  if [ "$how_owner" = off ]; then
+    echo "$1$(mark "$old_owners")the sensor can ask before code goes to a new owner on github.com or"
+    echo "$2another host. That is off, because your settings turn off the list of"
+    echo "$2hosts that you approved. An organisation's policy can still refuse it."
+    echo "$2More: $docs/git-owners.md"
+    return
+  fi
+  echo "$1$(mark "$old_owners")the sensor $(does "$how_owner") a git push or gh repo create that sends"
+  echo "$2code to an owner that you have not approved, such as github.com/acme,"
+  if [ "$how_packed" = off ]; then echo "$2but not from a script, as your settings turn that off. The same for a git"
+    echo "$2remote set-url or git config that makes your later pushes go there, and"
+    echo "$2for gh making a repository public."
+  else echo "$2also from a script. The same for a git remote set-url or git config that"
+    echo "$2makes your later pushes go there, and for gh making a repository public."; fi
+  echo "$2Everybody's repositories are on github.com, so the host alone does not"
+  echo "$2say where your code goes."
+  case "$how_owner" in
+    deny)
+      echo "$2That is what your settings say for this rule. Only owners that they"
+      echo "$2list under egress_allow pass, not those that you approved yourself."
+      echo "$2gh making a repository public is refused for every owner." ;;
+    record) echo "$2That is what your settings say for this rule." ;;
+    policy)
+      echo "$2Your organisation's policy can change that: refuse it, only record it,"
+      echo "$2or allow owners. Where nobody can answer, as with claude -p, a question"
+      echo "$2is a refusal. If it asks, that is once for each owner, and every time"
+      echo "$2if gh makes a repository public or it can't tell the owner. It can't"
+      echo "$2see if a repository that you push to is public."
+      later "$old_owners" "$2"
+      echo "$2If it asks, approve an owner ahead:"
+      echo "$2aiaiowe-sensor hosts trust github.com/OWNER"
+      echo "$2That is kept in ~/.aiaiowe/known_hosts.json. To take it back:"
+      echo "$2aiaiowe-sensor hosts forget github.com/OWNER" ;;
+    *)
+      echo "$2It asks once for each owner, so expect it at your next push. It asks"
+      echo "$2every time if gh makes a repository public or it can't tell the owner."
+      echo "$2It can't see if a repository that you push to is public."
+      echo "$2IF AN AGENT DOES THIS WITH NOBODY THERE, as with claude -p, these"
+      echo "$2commands are refused."
+      later "$old_owners" "$2"
+      echo "$2Approve your own owner ahead: aiaiowe-sensor hosts trust github.com/OWNER"
+      echo "$2A Yes is kept in ~/.aiaiowe/known_hosts.json, until 90 days after its"
+      echo "$2last use, unless your settings say otherwise. To take it back:"
+      echo "$2aiaiowe-sensor hosts forget github.com/OWNER"
+      if [ -n "$old_ver" ] && [ "$old_owners" -eq 0 ]; then
+        echo "$2If you turn this rule off in sensor.json, $old_ver does not start again"
+        echo "$2until that line is gone."
+      fi ;;
+  esac
+  case "$how_owner" in deny) then="is refused" ;; record) then="is recorded" ;; *) then=asks ;; esac
+  if [ "$how_packed" = off ]; then
+    echo "$2With scripts_off it reads no settings of git. A push to the name of a"
+    echo "$2remote, such as origin, is then not checked, and git remote add"
+    echo "$2$then. gh repo create NAME $then every time: write OWNER/NAME."
+  elif [ "$os" = Darwin ]; then
+    echo "$2In Desktop, Documents, Downloads, iCloud and on other disks it reads no"
+    echo "$2settings of git. There a push to the name of a remote, such as origin,"
+    echo "$2is not checked, and git remote add $then instead."
+  fi
+  case "$how_owner" in
+    record) ;;
+    deny) echo "$2The refusal names the owner and the address. The agent sees that too." ;;
+    *) echo "$2The question names the owner and the address. The agent sees that too." ;;
+  esac
+  if [ "$how_packed" != off ]; then
+    echo "$2To see where a push goes, the sensor reads git's settings, its list of"
+    echo "$2branches and its log of checkouts, and for a loop over folders it lists"
+    echo "$2them. If gh makes the repository, or gets a copy of it, the sensor also"
+    echo "$2reads your account name in"
+    echo "$2~/.config/gh/hosts.yml. That file can hold gh's token as well, which the"
+    echo "$2sensor does not keep."
+  fi
+  echo "$2If this sensor is connected to a dashboard, that gets the name of the"
+  echo "$2rule, not the owner or the address."
+  if [ "$how_owner" = policy ]; then echo "$2More: $docs/git-owners.md"
+  else echo "$2How to turn it off: $docs/git-owners.md"; fi
 }
 # live_checks FIRST NEXT: about commands that change something that is running.
 live_checks() {
@@ -744,6 +827,13 @@ gone_checks() {
   elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then
     echo "$1$ver gives no tip on ssh -A, and reads fewer ways to write a"
     echo "$2command"
+  fi
+  if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
+    echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
+    echo "$2forgets the owners that you approved when it next saves its list of hosts"
+    echo "$1IF YOUR ORGANISATION'S POLICY NAMES OWNERS under egress_allow, such as"
+    echo "$2github.com/acme, $ver refuses that whole policy when it starts. It then"
+    echo "$2runs on this machine's own settings alone. Ask your organisation first"
   fi
 }
 # about_vars FIRST NEXT: variables that could stop or bend that program.
@@ -1134,6 +1224,7 @@ EOF
     elif [ "$images" -eq 1 ] && [ "$hears" -eq 1 ] && [ "$now_hears" -eq 0 ]; then answer_log '  -  ' '     ' 0; fi
     if [ "$boxes" -eq 1 ] && [ "$old_boxes" -eq 0 ]; then box_checks '  -  ' '     '; fi
     if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then live_checks '  -  ' '     '; fi
+    if [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then owner_checks '  -  ' '     '; fi
   fi
   gone_checks '  -  ' '     '
 }
@@ -1549,6 +1640,22 @@ if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then note "new check: commands 
 elif [ "$lives" -eq 0 ] && [ "$old_lives" -eq 1 ]; then note "$ver does not check for commands that change something that is running"; fi
 if [ -n "$old_ver" ] && before_17 "$old_ver" && ! before_17 "$ver"; then note "new: a tip next to a command that lends your ssh keys to a server; it stops nothing: $docs/explanations.md. More ways to write a command are read, also in scripts, so the rules can ask about or refuse commands that went through before; where nobody can answer, a question is a refusal: $docs/detection.md"
 elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then note "$ver gives no tip on ssh -A, and reads fewer ways to write a command"; fi
+if [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ] && [ "$how_owner" = off ]; then note "new check: code that goes to a new owner. It is off, because your settings turn off the list of approved hosts: $docs/git-owners.md"
+elif [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then
+  case "$how_owner" in
+    deny) then="Your settings refuse it: only owners under egress_allow pass, not those that you approve." ;;
+    record) then="Your settings only record it." ;;
+    policy) then="Your organisation's policy decides if it asks, refuses or only records." ;;
+    *) then="Where nobody can answer, the command is refused, unless you approved the owner ahead. gh making a repository public, or a place that can't be named, is then refused each time." ;;
+  esac
+  if [ "$how_packed" = off ]; then
+    reads="With scripts_off it reads no settings of git, so a push to the name of a remote is not checked."
+  else
+    reads="The sensor reads git's settings, its list of branches and log of checkouts, the names of folders that a loop goes through, and the account name in the file of gh."
+    if [ "$os" = Darwin ]; then reads="$reads In Desktop, Documents, Downloads, iCloud and on other disks it reads none of git's settings, so a push to the name of a remote is not checked there."; fi
+  fi
+  note "new check: code that goes to an owner that you have not approved, as with git push or gh repo create, a git remote set-url or git config that makes later pushes go there, and gh making a repository public. $then $reads Why, and how to turn it off: $docs/git-owners.md"
+elif [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then note "$ver does not check which owner code goes to, and forgets the owners that you approved when it next saves its list of hosts. If the policy of an organisation names owners under egress_allow, $ver refuses that whole policy and runs on this machine's own settings"; fi
 gap='every command is refused, and file reads and edits, prompts and replies are not checked'
 case "$now_sends:$then_sends" in
   itself:program)

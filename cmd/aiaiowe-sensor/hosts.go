@@ -55,7 +55,7 @@ func hosts(w io.Writer, s *knownhosts.Store, args []string) error {
 			return err
 		}
 		if len(entries) == 0 {
-			fmt.Fprintln(w, "No approved hosts yet. Claude Code asks the first time an agent contacts one.")
+			fmt.Fprintln(w, "No approved hosts or code owners yet. Claude Code asks the first time an agent contacts one.")
 			return nil
 		}
 		for i, e := range entries {
@@ -90,7 +90,7 @@ func hosts(w io.Writer, s *knownhosts.Store, args []string) error {
 		}
 		return report(w, "forgot", gone, "nothing to forget")
 	}
-	return errors.New("hosts: use list, trust HOST..., forget HOST... or forget -all")
+	return errors.New("hosts: use list, trust HOST..., trust HOST/OWNER... (for git push), forget NAME... or forget -all")
 }
 
 func report(w io.Writer, verb string, hosts []string, none string) error {

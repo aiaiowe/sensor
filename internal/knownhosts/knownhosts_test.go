@@ -99,3 +99,12 @@ func TestNormal(t *testing.T) {
 		}
 	}
 }
+
+func TestName(t *testing.T) {
+	for in, want := range map[string]string{"A.Example": "a.example", "GitHub.com/Acme": "github.com/acme", "git.example/*": "git.example/*", "git.example/~me": "git.example/~me",
+		"*/acme": "", "*.example/acme": "", "github.com/": "", "github.com/..": "", "github.com/a/b": "", "github.com/a b": "", "github.com/a*": "", "github.com/аcme": "", "/acme": "", "github.com/-x": "", "github.com/$X": ""} {
+		if got, ok := Name(in); ok != (want != "") || ok && got != want {
+			t.Errorf("Name(%q) = %q, %v", in, got, ok)
+		}
+	}
+}

@@ -263,6 +263,9 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		}
 		in.Env = hook.EnvFrom(r.Header.Get(hook.EnvHeader))
 		res := s.Engine.Evaluate(&in)
+		if _, person := personAt(r.Header.Get(notice.Header)); !person && res.Remember {
+			res.Remember, res.Unattended = false, true // approve would not keep it
+		}
 		decision, kept := "none", ""
 		style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
 		var out any

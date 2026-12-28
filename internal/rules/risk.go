@@ -17,6 +17,7 @@ var Risk = map[string]string{
 	BashLiveChange:        "If this is production, people who use it may notice at once: something can go down, be replaced or be deleted.",
 	BashForcePush:         "Commits of other people can disappear from the shared branch.",
 	EgressUnknownHost:     "What the command sends, such as code or keys, reaches someone you may not know, and what it fetches may hold orders for the agent.",
+	EgressGitOwner:        "Whoever owns that place can read the code, its whole history and any key in it. Deleting it later may not take it back.",
 	EgressUpload:          "Once the file is sent you can't take it back. It may hold code, keys or data about people.",
 	SecretPathAccess:      "The keys in this file would be in the agent's conversation, which leaves this computer. Whoever has them can sign in as you.",
 	SecretInToolInput:     "The key would be passed on in clear text, and can end up in logs, in the shell's history or with someone else.",

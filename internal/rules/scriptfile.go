@@ -212,7 +212,7 @@ func globFiles(p string, skip func(string) bool, limit time.Duration) (files []s
 	until := time.Now().Add(limit)
 	go func() {
 		defer func() { <-scriptReads }()
-		files, more := globIn(p, skip, until)
+		files, more := globIn(p, skip, until, fileExists)
 		done <- found{files, more}
 	}()
 	t := time.NewTimer(limit)
@@ -225,7 +225,7 @@ func globFiles(p string, skip func(string) bool, limit time.Duration) (files []s
 	}
 }
 
-func globIn(p string, skip func(string) bool, until time.Time) (at []string, more bool) {
+func globIn(p string, skip func(string) bool, until time.Time, wanted func(string) bool) (at []string, more bool) {
 	at = []string{filepath.VolumeName(p) + string(filepath.Separator)}
 	parts := strings.Split(strings.Trim(filepath.ToSlash(p[len(filepath.VolumeName(p)):]), "/"), "/")
 	for i, part := range parts {
@@ -236,7 +236,7 @@ func globIn(p string, skip func(string) bool, until time.Time) (at []string, mor
 				return nil, true
 			}
 			if !strings.ContainsAny(part, "*?[") {
-				if f := filepath.Join(dir, part); !last || fileExists(f) {
+				if f := filepath.Join(dir, part); !last || wanted(f) {
 					next = append(next, f)
 				}
 				continue
@@ -257,7 +257,7 @@ func globIn(p string, skip func(string) bool, until time.Time) (at []string, mor
 				if ok, _ := path.Match(pattern, n); !ok || n[0] == '.' && part[0] != '.' {
 					continue
 				}
-				if f := filepath.Join(dir, n); !last || fileExists(f) {
+				if f := filepath.Join(dir, n); !last || wanted(f) {
 					next = append(next, f)
 				}
 				if len(next) > maxGlobNames {

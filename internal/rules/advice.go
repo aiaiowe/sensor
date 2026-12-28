@@ -18,6 +18,7 @@ var Advice = map[string]string{
 	BashLiveChange:        liveAdvice,
 	BashForcePush:         "Push to a branch and open a pull request.",
 	EgressUnknownHost:     "Say yes only if you know this host and expected the agent to use it. See approved hosts: aiaiowe-sensor hosts",
+	EgressGitOwner:        "Say yes only if you know this owner and want the project's code to go there. See approved owners: aiaiowe-sensor hosts",
 	EgressUpload:          "Check which file is leaving and where it is going. Say no if you did not ask for this.",
 	SecretPathAccess:      "If the agent needs one setting from this file, look it up yourself and pass on that value, not the secret.",
 	SecretInToolInput:     "Take the secret out of the command and replace it at its source: it is already in the transcript.",

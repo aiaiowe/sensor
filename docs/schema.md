@@ -27,7 +27,7 @@ One JSON object per line, append-only, file mode `0600`.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v7.json`](../schema/egress-event.v7.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v8.json`](../schema/egress-event.v8.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -94,6 +94,7 @@ A change to the egress contract is a breaking change to a public promise. It nee
 
 | Version | Date | Change |
 | :- | :- | :- |
+| `aiaiowe.egress.v8` | 2026-12-28 | One rule ID, `aiw.egress.git_owner`, for code that goes to a new owner ([git-owners.md](git-owners.md)). No new fields. The owner, the address and the approved owners are not in it. Kept: v7 at [`schema/egress-event.v7.json`](../schema/egress-event.v7.json). |
 | `aiaiowe.egress.v7` | 2026-12-26 | Three fields for shell calls, `sandbox`, `sandbox_left` and `sandbox_loosened`, and two rule IDs, `aiw.sandbox.leave` and `aiw.sandbox.project`, for Claude Code's own sandbox ([sandbox.md](sandbox.md)). Enums and a bool. The settings behind them, and their values, stay on the machine. One more rule ID, `aiw.bash.live_change`, for commands that change something live ([live-changes.md](live-changes.md)). The command, its target and the names of test targets stay on the machine. Kept: v6 at [`schema/egress-event.v6.json`](../schema/egress-event.v6.json). |
 | `aiaiowe.egress.v6` | 2026-12-21 | Eleven rule IDs for the attack-surface audit ([detection.md](detection.md)): four more `aiw.bash.*`, `aiw.egress.file_upload`, `aiw.secret.command`, three `aiw.host.*` and two `aiw.guard.*`. No new fields. Kept: v5 at [`schema/egress-event.v5.json`](../schema/egress-event.v5.json). |
 | `aiaiowe.egress.v5` | 2026-12-21 | Four rule IDs `aiw.policy.*` for the organisation policy ([policy.md](policy.md)). No new fields. The package or MCP server behind a hit stays in local evidence. Kept: v4 at [`schema/egress-event.v4.json`](../schema/egress-event.v4.json). |

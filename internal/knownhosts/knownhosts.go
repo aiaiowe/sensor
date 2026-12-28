@@ -98,7 +98,7 @@ func (s *Store) reload() error {
 		return fmt.Errorf("known hosts: %s: %w", s.Path, err)
 	}
 	for _, e := range d.Hosts {
-		if h, ok := Normal(e.Host); ok {
+		if h, ok := Name(e.Host); ok {
 			e.Host = h
 			s.hosts[h] = e
 		}
@@ -147,7 +147,7 @@ func (s *Store) live(e Entry) bool {
 // Known reports whether host is approved and has not lapsed, and notes the
 // use (to the day, so that a busy host does not mean constant writes).
 func (s *Store) Known(host string) bool {
-	h, ok := Normal(host)
+	h, ok := Name(host)
 	if !ok {
 		return false
 	}
@@ -178,9 +178,9 @@ func (s *Store) Add(source string, hosts ...string) ([]string, error) {
 	var added []string
 	now := s.now().UTC()
 	for _, host := range hosts {
-		h, ok := Normal(host)
+		h, ok := Name(host)
 		if !ok {
-			return nil, fmt.Errorf("known hosts: %q is not a plain host name or IP address", host)
+			return nil, fmt.Errorf("known hosts: %q is not a host or HOST/OWNER, such as github.com/acme", host)
 		}
 		if e, ok := s.hosts[h]; ok && s.live(e) {
 			continue
@@ -203,7 +203,7 @@ func (s *Store) Forget(hosts ...string) ([]string, error) {
 	}
 	var gone []string
 	for _, host := range hosts {
-		h, _ := Normal(host)
+		h, _ := Name(host)
 		if _, ok := s.hosts[h]; ok {
 			delete(s.hosts, h)
 			gone = append(gone, h)
@@ -250,4 +250,20 @@ func Normal(h string) (string, bool) {
 		return "", false
 	}
 	return h, true
+}
+
+// reOwner matches the owner of repositories on a host, or * for all of them.
+var reOwner = regexp.MustCompile(`^(?:\*|~|~?[a-z0-9_.][a-z0-9_.-]{0,99})$`)
+
+// Name is Normal for all that the list holds: a host, or an owner of
+// repositories as host/owner. An owner answers for pushes to that owner and
+// never for the host, and the host never for its owners.
+func Name(s string) (string, bool) {
+	h, o, is := strings.Cut(s, "/")
+	h, ok := Normal(h)
+	if !is {
+		return h, ok
+	}
+	o = strings.ToLower(o)
+	return h + "/" + o, ok && reOwner.MatchString(o) && strings.Trim(o, ".") != ""
 }

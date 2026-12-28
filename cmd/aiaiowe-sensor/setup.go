@@ -391,11 +391,11 @@ func installService(goos, home, bin, cfg, dir string) error {
 
 // checksState says for install.sh what these settings make of the checks on
 // imitated notices, packed scripts, mails and links for other apps, old base
-// images, commands that leave Claude Code's sandbox, projects that loosen it, and
-// commands that change something live:
+// images, commands that leave Claude Code's sandbox, projects that loosen it,
+// commands that change something live, and code that goes to a new owner:
 // off, on, record, ask, deny, or policy if an organisation decides.
 func checksState(c *config.Config) string {
-	poses, packed, links, images, leave, loosen, live := "on", "ask", "ask", "on", "ask", "ask", "ask"
+	poses, packed, links, images, leave, loosen, live, owner := "on", "ask", "ask", "on", "ask", "ask", "ask", "ask"
 	if o := c.Rules.Overrides[rules.BashObfuscated]; o != "" {
 		packed = o
 	}
@@ -407,6 +407,9 @@ func checksState(c *config.Config) string {
 	}
 	if o := c.Rules.Overrides[rules.BashLiveChange]; o != "" {
 		live = o
+	}
+	if o := c.Rules.Overrides[rules.EgressGitOwner]; o != "" {
+		owner = o
 	}
 	if c.Rules.Overrides[rules.SandboxProject] == "record" { // it never refuses
 		loosen = "record"
@@ -424,10 +427,13 @@ func checksState(c *config.Config) string {
 		images = "off"
 	}
 	if c.Policy.AdminPin != "" {
-		packed, links, images, leave, loosen, live = "policy", "policy", "policy", "policy", "policy", "policy"
+		packed, links, images, leave, loosen, live, owner = "policy", "policy", "policy", "policy", "policy", "policy", "policy"
+	}
+	if c.KnownHosts.Disabled && owner != "deny" { // it would ask at every push
+		owner = "off"
 	}
 	if c.PosingCheckOff {
 		poses = "off"
 	}
-	return strings.Join([]string{poses, packed, links, images, leave, loosen, live}, " ")
+	return strings.Join([]string{poses, packed, links, images, leave, loosen, live, owner}, " ")
 }

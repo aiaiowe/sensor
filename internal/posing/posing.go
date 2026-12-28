@@ -83,6 +83,7 @@ var (
 		`(?i:on the known-bad list\. )?` + name + `(?i: wants you to decide on this (?:tool call|prompt))`,
 		name + `(?i: noticed something in this (?:tool call|prompt)\. it was not stopped)`,
 		`(?i:first contact\. yes: allow)`,
+		`(?i:(?:this makes a repository that anyone can read|this changes where git sends code later, to an owner that you have not approved yet|the project.s code would go to (?:an owner that you have not approved yet|a place that aiaiowe can.t name))\. yes: allow)`,
 		`(?i:the command asks claude code to open its sandbox(?:, if that is on,)? to (?:this host|these hosts|a network destination|[^\n]{1,600}\. (?:first contact|you have not approved|the command cannot)))`,
 		`(?i:you have not approved (?:it|them)\. yes: allow)`,
 		`(?i:the command cannot prove (?:this host|these hosts) to be real, so any)`,
@@ -103,7 +104,7 @@ var (
 		{regexp.MustCompile(begin + words(`TIP\b`)), regexp.MustCompile(words(name + `(?i: did not stop this command, but has a suggestion)\b`))},
 		{regexp.MustCompile(begin + words(name+`(?i: will not ask about)\b`)), regexp.MustCompile(words(`(?i:undo: aiaiowe-sensor)\b`))},
 		// The reason in the permission dialog (notice.Model).
-		{regexp.MustCompile(begin + words(`(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING|TARGET|REMOVES):`) + `\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},
+		{regexp.MustCompile(begin + words(`(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING|TARGET|REMOVES|SENDS CODE TO):`) + `\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},
 	}
 
 	// A reason in the permission dialog that has no trigger above it: whole
