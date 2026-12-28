@@ -72,6 +72,18 @@ func secretAdvice(p string) string {
 	return Advice[SecretPathAccess]
 }
 
+// forFolder sets what a hit for a credential folder says. copies is for a
+// command that takes all of it.
+func (h *Hit) forFolder(folder string, copies bool) {
+	h.Advice = secretAdvice(folder + "/")
+	if copies {
+		h.risk = folderRisk
+		h.Advice += " If you want a copy of the folder, make it yourself."
+	}
+}
+
+const folderRisk = "This takes every key and login in the folder. Whoever gets hold of the copy, or of the agent's conversation, can sign in as you."
+
 var secretKinds = []struct {
 	re   *regexp.Regexp
 	next string

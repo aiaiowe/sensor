@@ -133,7 +133,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 			}
 			if w != program {
 				vis.WriteByte(' ')
-				vis.WriteString(w)
+				vis.WriteString(withoutSelfKey(c, w, cmd))
 			}
 			// Quoted code or an unknown program's argument: match the text.
 			if strings.ContainsAny(w, " \n;(") {

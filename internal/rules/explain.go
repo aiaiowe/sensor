@@ -112,7 +112,7 @@ func explain(cmds []shell.Command) []Step {
 	var out []Step
 	for i := range cmds {
 		c := started(&cmds[i])
-		if cmds[i].Again || len(c.Args) == 0 && len(c.Redirs) == 0 {
+		if cmds[i].Again || cmds[i].Redone || len(c.Args) == 0 && len(c.Redirs) == 0 {
 			continue
 		}
 		out = append(out, explainOne(c)...)

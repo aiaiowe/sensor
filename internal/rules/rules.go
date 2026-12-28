@@ -604,7 +604,17 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		if facts.unread != nil {
 			e.unread(st, r, facts.unread.Near, unreadReason, unreadAdvice)
 		}
-		if e.checkSecretPath(st, r, facts.visible) && facts.unread == nil && signsIn(facts.cmds, facts.visible) {
+		named := e.checkSecretPath(st, r, facts.visible)
+		if whole := takesKeyFolders(facts.cmds, in.CWD, time.Now().Add(scriptTime)); len(whole) > 0 {
+			e.hit(st, r, SecretPathAccess)
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == SecretPathAccess })
+			if !named {
+				r.Hits[i].forFolder(whole[0].folder, whole[0].whole)
+			}
+			for _, t := range whole {
+				r.found(SecretPathAccess, Trigger{KindFile, t.folder})
+			}
+		} else if named && facts.unread == nil && signsIn(facts.cmds, facts.visible) {
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == SecretPathAccess })
 			r.Hits[i].Shown, r.Hits[i].Advice, r.Hits[i].risk = signInReason, signInAdvice, signInRisk
 		}
@@ -645,6 +655,32 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			// A change to the SSH config is judged by pathRules below.
 			if p := str(k); p != "" && !reSSHPublic.MatchString(p) && !rePublic.MatchString(p) && e.checkSecretPath(st, r, " "+p) {
 				break
+			}
+		}
+		if in.ToolName == "Grep" && str("output_mode") == "content" { // other modes show names
+			where, f := cmp.Or(str("path"), "."), ""
+			// "a, b" are two, and path /home/dev with glob **/.ssh/** is .ssh.
+			only := strings.FieldsFunc(strings.ReplaceAll(str("glob"), "**/", ""), outsideBraces())
+			for _, g := range only {
+				for _, g := range globBraces(g) {
+					f = cmp.Or(f, keyFolder(shell.Word{Text: g, Glob: true}, where, in.CWD, true))
+					// ** in / or /home finds it in a home folder.
+					if p, _ := normal(where, "", in.CWD); f == "" && slices.Contains([]string{"/", "/home", "/users"}, p) && strings.HasPrefix(str("glob"), "**/") {
+						f = keyFolder(shell.Word{Text: g, Glob: true}, "~", in.CWD, true)
+					}
+				}
+			}
+			if len(only) == 0 || f == "" && strings.Contains(str("glob"), "!") { // all but these
+				f = keyFolder(shell.Word{Text: where}, "", in.CWD, true)
+			}
+			if f != "" {
+				e.hit(st, r, SecretPathAccess)
+				for i := range r.Hits {
+					if r.Hits[i].RuleID == SecretPathAccess {
+						r.Hits[i].forFolder(f, false)
+					}
+				}
+				r.found(SecretPathAccess, Trigger{KindFile, f})
 			}
 		}
 		if writeTools[in.ToolName] {

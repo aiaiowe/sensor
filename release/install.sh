@@ -463,6 +463,8 @@ docs=https://github.com/aiaiowe/sensor/blob/main/docs
 before_16() { case "${1#v}" in 0.[0-9].*|0.1[0-5].*|unknown) return 0 ;; esac; return 1; }
 # before_17 VERSION: the same for 0.17.
 before_17() { before_16 "$1" || case "${1#v}" in 0.16.*) return 0 ;; *) return 1 ;; esac; }
+# before_18_1 VERSION: the same for 0.18.1.
+before_18_1() { before_17 "$1" || case "${1#v}" in 0.17.*|0.18.0) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -472,6 +474,21 @@ checks() {
   if [ "$lives" -eq 1 ]; then live_checks "$1" "$2"; fi
   if [ "$owners" -eq 1 ]; then owner_checks "$1" "$2"; fi
   if ! before_17 "$ver"; then tip_checks "$1" "$2"; fi
+  if ! before_18_1 "$ver"; then folder_checks "$1" "$2"; fi
+}
+# folder_checks FIRST NEXT: what came with 0.18.1.
+folder_checks() {
+  if [ -n "$old_ver" ] && ! before_18_1 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  echo "$1$(mark "$3")a command that copies, packs or reads a whole folder of keys or"
+  echo "$2logins, such as cp -r ~/.kube ~/.kube.bak, tar cz ~/.ssh or"
+  echo "$2grep -r x ~/.aws, is refused, also Claude's own search if it shows the"
+  echo "$2lines. In a script it asks, and where nobody can answer, as with"
+  echo "$2claude -p, that is a refusal. Listing such a folder is fine. Make a"
+  echo "$2backup of one yourself: $docs/detection.md"
+  if [ -n "$old_ver" ] && [ "$3" -eq 0 ] && ! before_17 "$old_ver"; then
+    echo "$1NEW: the rules follow a variable that is set behind then, else, do or {,"
+    echo "$2so they can refuse or ask about commands that went through before"
+  fi
 }
 # tip_checks FIRST NEXT: what came with 0.17.
 tip_checks() {
@@ -827,6 +844,10 @@ gone_checks() {
   elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then
     echo "$1$ver gives no tip on ssh -A, and reads fewer ways to write a"
     echo "$2command"
+  fi
+  if [ -n "$old_ver" ] && ! before_18_1 "$old_ver" && before_18_1 "$ver"; then
+    echo "$1$ver does not refuse a command that copies or reads a whole folder"
+    echo "$2of keys or logins, such as tar cz ~/.ssh"
   fi
   if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
     echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
@@ -1217,6 +1238,7 @@ about_checks() {
 EOF
   fi
   if before_17 "$old_ver" && ! before_17 "$ver" && [ "$managed_new" = no ]; then tip_checks '  -  ' '     '; fi
+  if before_18_1 "$old_ver" && ! before_18_1 "$ver" && [ "$managed_new" = no ]; then folder_checks '  -  ' '     '; fi
   # Else what_you_notice says it.
   if [ "$managed_new" = no ]; then
     if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi
@@ -1640,6 +1662,8 @@ if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then note "new check: commands 
 elif [ "$lives" -eq 0 ] && [ "$old_lives" -eq 1 ]; then note "$ver does not check for commands that change something that is running"; fi
 if [ -n "$old_ver" ] && before_17 "$old_ver" && ! before_17 "$ver"; then note "new: a tip next to a command that lends your ssh keys to a server; it stops nothing: $docs/explanations.md. More ways to write a command are read, also in scripts, so the rules can ask about or refuse commands that went through before; where nobody can answer, a question is a refusal: $docs/detection.md"
 elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then note "$ver gives no tip on ssh -A, and reads fewer ways to write a command"; fi
+if [ -n "$old_ver" ] && before_18_1 "$old_ver" && ! before_18_1 "$ver"; then note "new: a command that copies, packs or reads a whole folder of keys or logins, such as tar cz ~/.ssh, is refused; in a script it asks, and where nobody can answer, that is a refusal. The rules also follow a variable that is set behind then, else, do or {, so they can refuse or ask about commands that went through before: $docs/detection.md"
+elif [ -n "$old_ver" ] && ! before_18_1 "$old_ver" && before_18_1 "$ver"; then note "$ver does not refuse a command that copies or reads a whole folder of keys or logins"; fi
 if [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ] && [ "$how_owner" = off ]; then note "new check: code that goes to a new owner. It is off, because your settings turn off the list of approved hosts: $docs/git-owners.md"
 elif [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then
   case "$how_owner" in

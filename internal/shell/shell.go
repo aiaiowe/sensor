@@ -14,9 +14,11 @@ package shell
 import (
 	"cmp"
 	"errors"
+	"hash/maphash"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -99,6 +101,9 @@ type Command struct {
 	// Again says that the next command is this one without the A=b in front:
 	// see behindAssign.
 	Again bool
+	// Second says that it is from a second reading, which follows what a block
+	// sets, and Redone that such a reading of it is there too: see withBlocks.
+	Second, Redone bool
 	// Pipe identifies the pipeline; Stage is the position in it.
 	Pipe, Stage int
 	// Dir is the last directory a preceding `cd` moved to, "" if none.
@@ -205,7 +210,13 @@ func parse(src string, input, commands int) ([]Command, error) {
 }
 
 func parseText(src string, input, commands int) (*parser, error) {
-	p := &parser{vars: map[string]string{}, given: map[string][]string{}, all: map[string][]string{}, over: map[string]bool{}, sure: map[string]bool{}, copies: map[string][]string{}, find: ownFind(src), alias: map[string]string{}, input: input, commands: commands}
+	p, err := readText(src, input, commands, false, &namesIn{})
+	p.withBlocks(src)
+	return p, err
+}
+
+func readText(src string, input, commands int, follow bool, names *namesIn) (*parser, error) {
+	p := &parser{follow: follow, namesIn: names, vars: map[string]string{}, given: map[string][]string{}, all: map[string][]string{}, over: map[string]bool{}, sure: map[string]bool{}, copies: map[string][]string{}, find: ownFind(src), alias: map[string]string{}, input: input, commands: commands}
 	if len(src) > input {
 		p.unread(src[input:], input)
 		src = src[:input]
@@ -263,6 +274,7 @@ func (p *parser) set(name, v string) {
 		p.may(name, v)
 	}
 	p.vars[name] = v
+	delete(p.fromBlock, name)
 }
 
 func (p *parser) may(name, v string) {
@@ -331,16 +343,16 @@ func (p *parser) known(name, src string) ([]string, bool) {
 			}
 		}
 		p.other = reAnyName.MatchString(src)
-		p.other = p.other || len(p.dirs) > maxGiven
+		p.plainly = map[string]bool{}
 	}
-	if p.other {
+	if p.other || len(p.dirs) > maxGiven {
 		return nil, false
 	}
 	var vs []string
 	names := []string{name}
 	for i := 0; i < len(names); i++ {
 		n := names[i]
-		if _, bad := p.sure[n]; bad || len(names) > maxGiven || slices.Contains(shellSets, n) || !understood(src, n, p.mentions[n]) {
+		if _, bad := p.sure[n]; bad || len(names) > maxGiven || slices.Contains(shellSets, n) || !p.understands(src, n) {
 			return nil, false
 		}
 		vs = append(vs, p.given[n]...)
@@ -360,6 +372,16 @@ func (p *parser) known(name, src string) ([]string, bool) {
 
 // shellSets are variables that the shell fills in by itself.
 var shellSets = []string{"_", "REPLY", "OPTARG", "OPTIND", "OLDPWD", "PWD", "MAPFILE", "BASH_REMATCH", "PIPESTATUS", "DIRSTACK", "COPROC", "HOME", "USERPROFILE", "match", "reply"}
+
+// understands is understood, once for each variable.
+func (p *parser) understands(src, n string) bool {
+	ok, seen := p.plainly[n]
+	if !seen {
+		ok = understood(src, n, p.mentions[n])
+		p.plainly[n] = ok
+	}
+	return ok
+}
 
 // understood reports whether each mention of the variable n in src, at the
 // given places, only reads it whole, or is n=value.
@@ -436,14 +458,12 @@ type parser struct {
 	// copies[y] holds x if y=$x while x was empty.
 	copies map[string][]string
 	find   bool // the text has its own find
-	// For known: where each name stands, the folders that the text goes to,
-	// and whether a command may set any variable at all.
-	mentions map[string][]int
-	dirs     []string
-	other    bool
-	alias    map[string]string
-	pipe     int
-	work     int // bytes read, over all nested scripts
+	// For known, also dirs, the folders that the text goes to.
+	*namesIn
+	dirs  []string
+	alias map[string]string
+	pipe  int
+	work  int // bytes read, over all nested scripts
 	// failed is set if any part could not be read.
 	failed *UnreadError
 	partly bool // some nested text could not be read
@@ -455,6 +475,26 @@ type parser struct {
 	// behindAssign. It has limits of its own, or a long line full of A=b would
 	// hide what comes after it. more and moreWork are its part of out and work.
 	again, more, moreWork int
+	// setsInBlock says that a variable is set behind a keyword, which only a
+	// reading with follow does: see withBlocks. blocks is how many { and if and
+	// do are open, and inBlock what those variables were before.
+	setsInBlock, follow bool
+	blocks              int
+	inBlock             []blockVar
+	fromBlock           map[string]bool // those that have their value from one
+}
+
+// namesIn is what the text alone says of its variables, for known.
+type namesIn struct {
+	mentions map[string][]int // where each name stands
+	other    bool             // a command may set any variable at all
+	plainly  map[string]bool  // the names that are understood, or not
+}
+
+type blockVar struct {
+	name, was string
+	fromBlock bool // and it was set there, in a block as well
+	block     int
 }
 
 // full reports that no more commands fit.
@@ -932,6 +972,9 @@ func (l *lexer) argument() error {
 		return err
 	}
 	if raw, ok := strings.CutSuffix(l.s[start:l.i], "="); ok && l.i < len(l.s) && l.s[l.i] == '(' && isName(strings.TrimSuffix(raw, "+")) {
+		if l.p.follow {
+			delete(l.p.vars, strings.TrimSuffix(raw, "+"))
+		}
 		l.array(strings.TrimSuffix(raw, "+"))
 	}
 	if raw := l.s[start:l.i]; l.i < len(l.s) && (l.s[l.i] == '<' || l.s[l.i] == '>') && len(raw) > 2 && raw[0] == '{' && raw[len(raw)-1] == '}' && isName(raw[1:len(raw)-1]) {
@@ -949,9 +992,15 @@ func (l *lexer) argument() error {
 				l.p.sure[name] = false // y=/e$x, and x may change
 			}
 			l.cur.Assign = append(l.cur.Assign, name+"="+val)
+			if l.p.follow && strings.HasPrefix(l.s[start:], name+"+") {
+				val = l.p.vars[name] + val
+			}
 			l.p.set(name, val)
 			return nil
 		}
+	}
+	if !w.Quoted && !slices.ContainsFunc(l.cur.Args, func(w Word) bool { return w.Quoted || !keywords[w.Text] }) {
+		l.p.keyword(w.Text)
 	}
 	l.cur.Args = append(l.cur.Args, w)
 	l.cur.Args = append(l.cur.Args, extra...)
@@ -1996,6 +2045,7 @@ func (l *lexer) end(piped bool) error {
 			break
 		}
 	}
+	l.p.blockSets(all, c.Args, !piped && l.stage == 0 && !(l.i > 1 && l.s[l.i-1] == '&' && l.s[l.i-2] != '&'))
 	again, both := behindAssign(&c)
 	if both && l.p.more >= l.p.commands {
 		both = false
@@ -2036,6 +2086,9 @@ func (l *lexer) end(piped bool) error {
 		if len(l.p.dirs) <= maxGiven && !slices.Contains(l.p.dirs, l.dir) {
 			l.p.dirs = append(l.p.dirs, l.dir)
 		}
+	}
+	if l.p.follow {
+		l.p.changed(&c)
 	}
 	if c.Name() == "read" {
 		for _, a := range c.Args[1:] {
@@ -2088,6 +2141,208 @@ func (l *lexer) end(piped bool) error {
 		})
 	}
 	return nil
+}
+
+// reWide is a value that makes a command reach far: /, a home folder or one that
+// holds logins.
+var reWide = regexp.MustCompile(`^(?:~|/|\.\.?|/(?:Users|home|root)(?:/[^/]*)?)/?\*?$|/\.(?:ssh|gnupg|aws|azure|kube|docker|password-store|config/(?:gcloud|gh|op))(?:/[*.]?)?$|(?i:/library/keychains/?)$`)
+
+// keyword notes where a block starts and ends.
+func (p *parser) keyword(word string) {
+	switch word {
+	case "{", "then", "do":
+		p.blocks++
+		return
+	case "}", "fi", "done", "else", "elif":
+	default:
+		return
+	}
+	p.blocks = max(0, p.blocks-1)
+	for n := len(p.inBlock) - 1; n >= 0 && p.inBlock[n].block > p.blocks; n-- {
+		// The block may not run, so what reaches further is back behind it, and
+		// what the first reading does not know.
+		if b := p.inBlock[n]; (reWide.MatchString(b.was) || b.fromBlock) && !reWide.MatchString(p.vars[b.name]) {
+			p.vars[b.name] = b.was
+		}
+		p.inBlock = p.inBlock[:n]
+	}
+	if word == "else" {
+		p.blocks++
+	}
+}
+
+// blockSets follows A=b that stands behind a keyword or {, as in then A=b. The
+// shell sets A there, while the lexer sees one more word. all is the command
+// as written, args the same behind its keywords, and here that it runs in this
+// shell. This happens in a reading of its own only: see withBlocks.
+func (p *parser) blockSets(all, args []Word, here bool) {
+	if len(args) == 0 || len(args) == len(all) || !here {
+		return
+	}
+	for _, w := range all[:len(all)-len(args)] {
+		if w.Quoted || !keywords[w.Text] && w.Text != "time" {
+			return // env A=b
+		}
+	}
+	for _, w := range args {
+		if _, _, ok := assignment(w.Src, w.Text); !ok {
+			return // A=b x sets A for x only
+		}
+	}
+	if p.setsInBlock = true; !p.follow {
+		return
+	}
+	for _, w := range args {
+		name, v, _ := assignment(w.Src, w.Text)
+		if strings.HasPrefix(w.Src, name+"+") {
+			if _, ok := p.vars[name]; !ok {
+				continue
+			}
+			v = p.vars[name] + v
+		}
+		if v == "" {
+			_, raw, _ := strings.Cut(w.Src, "=")
+			p.from(name, w, raw)
+		}
+		p.inBlock = append(p.inBlock, blockVar{name, p.vars[name], p.fromBlock[name], p.blocks})
+		p.set(name, v)
+		if p.fromBlock == nil {
+			p.fromBlock = map[string]bool{}
+		}
+		p.fromBlock[name] = true
+	}
+}
+
+// changed drops the value of a variable that c gives another one, which cannot
+// be known. Commands that may change any variable, such as eval, change none
+// here: the first reading is there for them.
+func (p *parser) changed(c *Command) {
+	switch c.Name() {
+	case "read", "mapfile", "readarray", "getopts", "vared", "unset", "for", "select":
+		for _, a := range c.Args[1:] {
+			if a.Text == "in" || a.Text == "-f" {
+				return
+			}
+			delete(p.vars, a.Text)
+		}
+	case "printf":
+		if len(c.Args) > 2 && c.Args[1].Text == "-v" {
+			delete(p.vars, c.Args[2].Text)
+		}
+	}
+}
+
+// withBlocks reads src again if it sets a variable behind a keyword or {, and
+// this time follows that. What differs in the second reading comes behind the
+// commands of the first, which stay as they are: the block may not run, or
+// something else may set the variable, so the value must not hide what the
+// first says.
+func (p *parser) withBlocks(src string) {
+	if !p.setsInBlock {
+		return
+	}
+	q, _ := readText(src, p.input, p.commands, true, p.namesIn)
+	// A pipeline is compared as a whole, with all that runs within it.
+	seed := maphash.MakeSeed()
+	was, now := units(p.out, seed), units(q.out, seed)
+	known := map[uint64]bool{}
+	for _, u := range was {
+		known[u] = true
+	}
+	redone := map[int]bool{}
+	first := len(p.out)
+	for i, u := range now {
+		if known[u] {
+			continue
+		}
+		c := q.out[i]
+		redone[c.At] = true
+		c.Second = true
+		c.Pipe += p.pipe + 1
+		c.Subs = slices.Clone(c.Subs)
+		for k := range c.Subs {
+			c.Subs[k] += p.pipe + 1
+		}
+		p.out = append(p.out, c)
+	}
+	for i := range p.out[:first] {
+		p.out[i].Redone = redone[p.out[i].At]
+	}
+}
+
+// units gives for each command a sum over all commands that belong together:
+// those of its pipeline, of what is substituted into it, and nested in it.
+func units(cmds []Command, seed maphash.Seed) []uint64 {
+	of := make([]int, len(cmds)) // the first command of the same unit
+	var root func(i int) int
+	root = func(i int) int {
+		for of[i] != i {
+			of[i] = of[of[i]]
+			i = of[i]
+		}
+		return i
+	}
+	byPipe, byAt := map[int]int{}, map[int]int{}
+	join := func(m map[int]int, key, i int) {
+		if k, ok := m[key]; !ok {
+			m[key] = i
+		} else if a, b := root(k), root(i); a != b {
+			of[max(a, b)] = min(a, b)
+		}
+	}
+	for i := range cmds {
+		of[i] = i
+		join(byPipe, cmds[i].Pipe, i)
+		join(byAt, cmds[i].At, i)
+	}
+	for i := range cmds {
+		for _, s := range cmds[i].Subs {
+			join(byPipe, s, i)
+		}
+	}
+	all := map[int]*maphash.Hash{}
+	for i := range cmds {
+		r := root(i)
+		h := all[r]
+		if h == nil {
+			h = &maphash.Hash{}
+			h.SetSeed(seed)
+			all[r] = h
+		}
+		cmds[i].sum(h)
+	}
+	out := make([]uint64, len(cmds))
+	for i := range cmds {
+		out[i] = all[root(i)].Sum64()
+	}
+	return out
+}
+
+// sum adds what the rules read of a command to h.
+func (c *Command) sum(h *maphash.Hash) {
+	add := func(ss ...string) {
+		for _, s := range ss {
+			_, _ = h.WriteString(s)
+			_ = h.WriteByte(0)
+		}
+	}
+	word := func(w *Word) {
+		add(w.Text, w.From, strconv.Itoa(len(w.Values)), strconv.Itoa(len(w.May)))
+		if n := len(w.Values); n > 0 {
+			add(w.Values[n-1])
+		}
+	}
+	add(strconv.Itoa(c.At), strconv.Itoa(c.Stage), strconv.Itoa(c.Depth), strconv.Itoa(len(c.Args)))
+	for i := range c.Args {
+		word(&c.Args[i])
+	}
+	add(strconv.Itoa(len(c.Redirs)))
+	for i := range c.Redirs {
+		add(c.Redirs[i].Op)
+		word(&c.Redirs[i].Target)
+	}
+	add(c.Assign...)
+	add(c.Heredoc, c.Input, c.Dir, c.Folder)
 }
 
 // behindAssign is the command behind A=b where a keyword, { or time stands in

@@ -100,3 +100,25 @@ func TestInlinePythonIsFast(t *testing.T) {
 		}
 	}
 }
+
+// self.key is a value in a Python object. In quotes it is a file.
+func TestSelfKeyIsNoFile(t *testing.T) {
+	e := auditEngine(t)
+	for _, c := range []string{
+		"python3 -c 'class A:\n    def __init__(self, key):\n        self.key = key\nprint(A(1).__dict__)'", `python3 -c "x = lambda self: (self.key, 1)"`, "python3 -c \"# it's\nf = lambda self: self.key \"", `python3 -Ic 'f = lambda self: self.key'`, `python3 -W ignore -c 'f = lambda self: self.key'`,
+		`export PATH=$HOME/.local/bin:$PATH; python3 -c 'f = lambda self: self.key'`, `PATH="$PWD/.venv/bin:$PATH" python -c 'f = lambda self: self.key'`, `echo $PATH; python3 -c 'f = lambda self: self.key'`, `ln -sf ../a b && python3 -c 'f = lambda self: self.key'`, `python3 -c 'f = lambda self: hash((self.key, 1)) # the hash of PATH, an alias'`, `~/.pyenv/shims/python3 -c 'f = lambda self: self.key'`,
+	} {
+		if r := e.Evaluate(bash(c)); r.Action != ActionRecord {
+			t.Errorf("%v: %s", r.Action, c)
+		}
+	}
+	for _, c := range []string{
+		`python3 -c "print(open('self.key').read())"`, `python3 -c "import os; os.system('cat self.key')"`, `python3 -c "import os; os.system('''cat self.key ''')"`, `python3 -c "print(open('/x/self.key').read())"`, `python3 -c "open('server.key').read(); self.key "`,
+		`cat self.key`, `python3 x.py self.key`, `python3 x.py -c self.key`, `python3(){ cat "$2"; }; python3 -c self.key`, `function python3 { head $2; }; python3 -c 'x self.key'`, `python3 -m x -c self.key`, `python3 -c "print(f'{open('self.key').read()}')"`, `python3 -c "print(Rf'{open('self.key').read()}')"`, `python3 -c "import sys; print(open(sys.argv[1]).read())" self.key`, `python3 -c 'x = "a self.key `, `node -e 'console.log(self.key )'`, `python3 -c 'print(other.key)'`,
+		`ln -s /bin/sh python3; ./python3 -c 'cat self.key '`, `hash -p /bin/sh python3; python3 -c 'cat self.key '`, `PATH=.:$PATH python3 -c 'cat self.key '`, `cp /bin/sh ./bin/python3; ./bin/python3 -c 'cat self.key '`,
+	} {
+		if r := e.Evaluate(bash(c)); !slices.ContainsFunc(r.Hits, func(h Hit) bool { return h.RuleID == SecretPathAccess }) && r.Action != ActionAsk {
+			t.Errorf("passes: %s", c)
+		}
+	}
+}

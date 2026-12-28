@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/aiaiowe/sensor/internal/shell"
 )
 
 // reOddCoding finds a first line that makes Python read the file as something
@@ -288,4 +290,95 @@ func firstOf(s string) string {
 		}
 	}
 	return s
+}
+
+// withoutSelfKey takes self.key out of the code given to python -c, where it
+// is a value that an object holds and no file. In quotes it may be the name of
+// a file, so there it stays, and in anything that is not read to its end. It
+// also stays if line makes a program or function of its own called python.
+func withoutSelfKey(c *shell.Command, w, line string) string {
+	if !strings.Contains(w, "self.key") || strings.TrimSpace(w) == "self.key" || ownPython(strings.ReplaceAll(line, w, "")) || !strings.HasPrefix(c.Name(), "python") || !rePyInstalled.MatchString(c.Args[0].Text) {
+		return w
+	}
+	i := 1 // of the -c, with only Python's own options before it
+	for i < len(c.Args) && rePyOption.MatchString(c.Args[i].Text) {
+		if t := c.Args[i].Text; t == "-W" || t == "-X" {
+			i++
+		}
+		i++
+	}
+	if i+1 >= len(c.Args) || !rePyCode.MatchString(c.Args[i].Text) || c.Args[i+1].Text != w || rePyFormat.MatchString(w) {
+		return w
+	}
+	var out strings.Builder
+	for at := 0; at < len(w); {
+		switch b := w[at]; {
+		case b == '#':
+			end := strings.IndexByte(w[at:], '\n')
+			if end < 0 {
+				end = len(w) - at
+			}
+			out.WriteString(w[at : at+end])
+			at += end
+		case b == '"' || b == '\'':
+			end := pyStringEnd(w, at)
+			if end < 0 {
+				return w
+			}
+			out.WriteString(w[at:end])
+			at = end
+		case strings.HasPrefix(w[at:], "self.key") && (at == 0 || !isWordByte(w[at-1]) && !strings.ContainsRune("./~$-", rune(w[at-1]))) &&
+			(at+8 == len(w) || !isWordByte(w[at+8])):
+			out.WriteString("self")
+			at += 8
+		default:
+			out.WriteByte(b)
+			at++
+		}
+	}
+	return out.String()
+}
+
+// ownPython reports a line that may put something else in the place of python.
+func ownPython(line string) bool {
+	if rePyFunction.MatchString(line) {
+		return true
+	}
+	for _, m := range rePyPath.FindAllStringSubmatch(line, -1) {
+		if slices.ContainsFunc(strings.Split(m[1], ":"), func(p string) bool { return !rePyPathPart.MatchString(p) }) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	rePyOption   = regexp.MustCompile(`^-(?:[bBdEiIOPqsSuvx]+|[WX].*)$`)
+	rePyFunction = regexp.MustCompile(`\bpython[\w.]*\s*\(\s*\)|\bfunction\s+python|\balias\b|\bhash\s+-|\b(?:ln|cp|mv|install)\s[^;&|\n]*python`)
+	rePyPath     = regexp.MustCompile(`\bPATH=(\S*)`)
+	rePyPathPart = regexp.MustCompile(`^["']*(?:\$PATH|\$\{PATH\}|.*/(?:s?bin|shims|Scripts))?["';]*$`)
+	// python3, /usr/bin/python3 or .venv/bin/python, but not ./python3
+	rePyInstalled = regexp.MustCompile(`^(?:.*/(?:bin|shims|Scripts)/)?[^/]*$`)
+	rePyCode      = regexp.MustCompile(`^-[bBdEiIOPqsSuvx]*c$`)
+	// A string that may hold code, with strings of its own in it.
+	rePyFormat = regexp.MustCompile(`(?i)\b(?:r?[ft]|[ft]r)['"]`)
+)
+
+// pyStringEnd returns where the Python string that starts at s[at] ends, or -1.
+func pyStringEnd(s string, at int) int {
+	q := s[at : at+1]
+	if strings.HasPrefix(s[at:], q+q+q) {
+		q += q + q
+	}
+	for i := at + len(q); i < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case strings.HasPrefix(s[i:], q):
+			return i + len(q)
+		case s[i] == '\n' && len(q) == 1:
+			return -1
+		}
+	}
+	return -1
 }

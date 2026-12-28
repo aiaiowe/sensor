@@ -868,6 +868,9 @@ func judgeScript(cmds []shell.Command, cwd string, protected *regexp.Regexp, unt
 			}
 		}
 	}
+	for _, t := range takesKeyFolders(cmds, cwd, until) {
+		out = append(out, scriptFound{id: SecretPathAccess, at: cmds[t.at].At, found: Trigger{KindFile, t.folder}})
+	}
 	return out
 }
 

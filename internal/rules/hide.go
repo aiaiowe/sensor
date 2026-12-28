@@ -65,7 +65,7 @@ func secretsIn(c *shell.Command) (out []string) {
 		switch {
 		case i > 1 && reSecretIn.MatchString(last), name == "sshpass" && last == "-p",
 			last == "-p" && strings.HasPrefix(name, "mongo"), last == "-a" && name == "redis-cli",
-			last == "--value" && name == "aws" && c.Has("put-parameter"),
+			name == "zip" && reZipPassword.MatchString(last), last == "--value" && name == "aws" && c.Has("put-parameter"),
 			isDownload(c) && (last == "-b" || last == "--cookie") && strings.Contains(a, "="):
 			out = append(out, a)
 			continue
@@ -220,3 +220,6 @@ func HideInFile(s string) string {
 func CredentialFile(path string) bool {
 	return !reSSHPublic.MatchString(path) && secretPath(path) != "" || reSecretName.MatchString(path)
 }
+
+// -P PASSWORD of zip, also as in -rqP
+var reZipPassword = regexp.MustCompile(`^(?:-[a-zA-Z0-9]*P|--password)$`)
