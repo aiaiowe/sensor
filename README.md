@@ -18,6 +18,8 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Pulls signed threat intel.** An AV-style feed of hostile destinations and packages, signed under a hardware root key and matched in memory: no lookup leaves your machine ([docs/intel.md](docs/intel.md)). The installer turns on the free community feed; `-no-feed` keeps it off. The format and code are open; the feed data has its own licence.
 * **Watches the kernel (Linux).** Optional [Tetragon](https://tetragon.io) policies see what the agent's processes actually do, however a command was spelled: they refuse credential reads, kernel-code loading and squatting on the sensor's port, and the sensor reports any shell or connection that no hook call accounts for ([docs/ebpf.md](docs/ebpf.md)).
 * **Watches the kernel (macOS).** Apple's `eslogger` (Endpoint Security) feeds the same reconciler: credential reads, settings writes, task-port requests and agents started without the launcher are reported. Detection only for now ([docs/macos.md](docs/macos.md)).
+* **Shows it live.** `aiaiowe-sensor watch` fills your terminal with what was blocked, what raised an alert, and what every Claude session on this machine is doing. It changes nothing ([docs/watch.md](docs/watch.md)).
+* **Measures the rules on your own calls, on your machine.** `aiaiowe-sensor review` lets you mark logged questions as needed or not, and `aiaiowe-sensor replay` shows which answers another version of the rules would change ([docs/tuning.md](docs/tuning.md)).
 * **Lets you ask someone you trust.** `aiaiowe-sensor ask last` seals one blocked call, without the command unless you add it, for a contact to give an opinion on. You send the file; no server of ours sees it ([docs/ask-a-contact.md](docs/ask-a-contact.md)).
 * **Checks it is really Anthropic.** The names Claude Code talks to must resolve inside Anthropic's published address ranges, with no hosts-file or base-URL redirect, and present a certificate chain from the expected CA. Corporate TLS inspection is told apart from interception ([docs/endpoints.md](docs/endpoints.md)).
 * **Measures usage and cost.** Claude Code's own OpenTelemetry export goes to the sensor, which keeps only the numbers (tokens, estimated cost, errors, active time, commits) and rolls them up per minute. Content, emails and account IDs are dropped before anything leaves ([docs/usage.md](docs/usage.md)).
@@ -104,6 +106,8 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | `internal/policy` | Managed settings generator (failure policy) |
 | `internal/readable` | Finds commands and links in a reply that a person could not read |
 | `internal/store` | Hash-chained evidence log |
+| `internal/tuning` | Judges logged calls again, for `review` and `replay` ([docs/tuning.md](docs/tuning.md)) |
+| `internal/watch` | Follows the evidence log for `watch` and `check` ([docs/watch.md](docs/watch.md)) |
 | `internal/tlog` | Transparency-log verifier and witness ([docs/transparency-log.md](docs/transparency-log.md)) |
 | `internal/siem` | CEF/syslog, OCSF, webhook export |
 | `schema/` | Published egress JSON Schema |

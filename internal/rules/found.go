@@ -17,6 +17,7 @@ import (
 const (
 	KindHost    = "HOST"
 	KindFile    = "FILE"
+	KindRemoved = "REMOVES"
 	KindCommand = "COMMAND"
 	KindPackage = "PACKAGE"
 	KindServer  = "MCP SERVER"

@@ -19,6 +19,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/store"
 	"github.com/aiaiowe/sensor/internal/tlog"
 	"github.com/aiaiowe/sensor/internal/upload"
+	"github.com/aiaiowe/sensor/internal/watch"
 )
 
 func tlogPaths(c *config.Config) (state, receipts string) {
@@ -67,6 +68,49 @@ func newWitness(c *config.Config, ev *store.Log, s *server.Server, log *slog.Log
 	}, nil
 }
 
+// receiptKey is the key of the log that this sensor's receipts come from.
+func receiptKey(c *config.Config) (string, error) {
+	if c.TLog.LogKey != "" {
+		return c.TLog.LogKey, nil
+	}
+	if origin, err := tlogOrigin(c); err == nil {
+		if k := tlog.BuiltinKey(origin); k != "" {
+			return k, nil
+		}
+	}
+	statePath, _ := tlogPaths(c)
+	b, err := os.ReadFile(statePath)
+	if err != nil {
+		return "", fmt.Errorf("no log key: pass -key or run the witness first: %w", err)
+	}
+	var st tlog.State
+	if err := json.Unmarshal(b, &st); err != nil {
+		return "", err
+	}
+	return st.LogKey, nil
+}
+
+// readAnchors lists the chain heads of this sensor that the transparency log
+// has signed for. A receipt that does not check out proves nothing, so it is
+// left out, as if somebody had deleted it: verify-receipts reports those.
+func readAnchors(c *config.Config) (out []tlog.Anchor) {
+	key, err := receiptKey(c)
+	if err != nil {
+		return nil
+	}
+	_, path := tlogPaths(c)
+	_ = (&watch.Tail{Path: path}).Poll(func(line []byte) {
+		var r tlog.Receipt
+		if json.Unmarshal(line, &r) != nil || tlog.VerifyReceiptHistoric(r, key) != nil {
+			return
+		}
+		if a, err := tlog.ParseAnchor(r.Anchor); err == nil && a.Sensor == c.SensorID {
+			out = append(out, a)
+		}
+	})
+	return out
+}
+
 // cmdVerifyReceipts checks every stored inclusion receipt offline.
 func cmdVerifyReceipts(args []string) error {
 	fs := flag.NewFlagSet("verify-receipts", flag.ExitOnError)
@@ -77,27 +121,13 @@ func cmdVerifyReceipts(args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath, receipts := tlogPaths(c)
+	_, receipts := tlogPaths(c)
 	verify := tlog.VerifyReceipt // -key means that key and no other
 	if *key == "" {
 		verify = tlog.VerifyReceiptHistoric
-		*key = c.TLog.LogKey
-	}
-	if *key == "" {
-		if origin, err := tlogOrigin(c); err == nil {
-			*key = tlog.BuiltinKey(origin)
-		}
-	}
-	if *key == "" {
-		b, err := os.ReadFile(statePath)
-		if err != nil {
-			return fmt.Errorf("no log key: pass -key or run the witness first: %w", err)
-		}
-		var st tlog.State
-		if err := json.Unmarshal(b, &st); err != nil {
+		if *key, err = receiptKey(c); err != nil {
 			return err
 		}
-		*key = st.LogKey
 	}
 	f, err := os.Open(receipts)
 	if err != nil {

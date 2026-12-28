@@ -513,7 +513,9 @@ func CodeCommands(code string) (out []CodeCall, full bool) {
 				continue
 			}
 			s := code[i:min(len(code), i+callWindow)]
-			if m := reListHere.FindStringSubmatch(s); m != nil {
+			if open := strings.IndexByte(s, '['); open < 0 || strings.IndexByte(s[open:], ']') < 0 {
+				// no list
+			} else if m := reListHere.FindStringSubmatch(s); m != nil {
 				out = append(out, CodeCall{listCommand(m), i})
 			}
 			if m := reCallHere.FindStringSubmatch(s); m != nil {

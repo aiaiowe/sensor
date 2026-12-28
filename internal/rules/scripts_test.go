@@ -360,7 +360,7 @@ func FuzzScript(f *testing.F) {
 	f.Add("import os\nos.system('x')", "python")
 	f.Fuzz(func(t *testing.T, src, lang string) {
 		for _, p := range pieces(lang, src, []string{"a"}, false) {
-			codeMatches(p.text)
+			codeMatches(p.text, codePlace{})
 		}
 	})
 }

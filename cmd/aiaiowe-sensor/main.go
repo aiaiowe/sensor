@@ -6,7 +6,10 @@
 //	aiaiowe-sensor setup [-code CODE]     per-user install: init, user-settings,
 //	                                      enroll, launchd/systemd service
 //	aiaiowe-sensor check                  print the running version, block a harmless
-//	                                      test command and list recent blocks
+//	                                      test command and list recent blocks and alerts
+//	aiaiowe-sensor watch                  follow blocks, alerts and Claude sessions live
+//	aiaiowe-sensor review                 mark logged questions and blocks as needed or not
+//	aiaiowe-sensor replay                 judge the logged calls again with this version's rules
 //	aiaiowe-sensor hosts [list | trust HOST... | forget HOST... | forget -all]
 //	                                      hosts you have approved
 //	aiaiowe-sensor targets [list | trust TARGET... | forget TARGET... | forget -all]
@@ -93,6 +96,12 @@ func main() {
 		err = cmdEnroll(os.Args[2:])
 	case "check":
 		err = cmdCheck(os.Args[2:])
+	case "watch":
+		err = cmdWatch(os.Args[2:])
+	case "review":
+		err = cmdReview(os.Args[2:])
+	case "replay":
+		err = cmdReplay(os.Args[2:])
 	case "hook-eval":
 		err = cmdHookEval(os.Args[2:])
 	case "project":
@@ -139,7 +148,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|hook-eval|hook-send|hosts|targets|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|watch|review|replay|hook-eval|hook-send|hosts|targets|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 

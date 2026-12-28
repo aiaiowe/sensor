@@ -47,6 +47,12 @@ type bashFacts struct {
 	// verb is set when the sensor is called with a command word that is not
 	// written out.
 	verb bool
+	// marks: it is only about answering for the person whether a question was
+	// needed.
+	marks bool
+	// unnamed: the program is only a variable, and the words after it are
+	// those of an approval.
+	unnamed bool
 }
 
 // add records a match caused by the command being judged.
@@ -61,7 +67,7 @@ func (f *bashFacts) addFound(id, kind, text string) {
 		f.unrelated = false
 	}
 	if id == GuardTamper {
-		f.verb = false
+		f.verb, f.marks, f.unnamed = false, false, false
 	}
 	if !slices.Contains(f.ids, id) {
 		f.ids = append(f.ids, id)
@@ -90,6 +96,9 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 			f.unread = &shell.UnreadError{Near: cmd}
 		}
 		f.unverified = true // cannot tell, so do not lean on an approval
+	}
+	if near := expandBraces(cmds); near != "" && f.unread == nil {
+		f.unread, f.unverified = &shell.UnreadError{Near: near}, true
 	}
 	f.cmds = cmds
 	byPipe := map[int][]*shell.Command{}
@@ -163,7 +172,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 // ordinary line reads as shell: a backtick joins lines, and a backslash is
 // part of a path ("C:\src\") and escapes nothing.
 func powerShellText(cmd string) string {
-	cmd = strings.NewReplacer("`\r\n", " ", "`\n", " ").Replace(cmd)
+	cmd = reGoTo.ReplaceAllString(strings.NewReplacer("`\r\n", " ", "`\n", " ").Replace(cmd), "${1}cd ")
 	if _, err := shell.Parse(cmd); err != nil {
 		if s := strings.ReplaceAll(cmd, `\`, "/"); s != cmd {
 			if _, err := shell.Parse(s); err == nil {
@@ -197,9 +206,53 @@ func (f *bashFacts) ownCode(s string) {
 	if hasAny(s, "rm", "remove_tree", "rimraf") && reCodeDelete.MatchString(s) && reCodeHome.MatchString(s) {
 		f.addFound(BashDestructive, KindCommand, lineAt(s, reCodeDelete))
 	}
-	if hasAny(s, "socket", "fsockopen", "net.") && reCodeRevShell.MatchString(s) {
+	if codeRevShell(s) {
 		f.add(BashReverseShell)
 	}
+}
+
+// codeRevShell finds code that gives a shell to a connection.
+func codeRevShell(s string) bool {
+	return hasAny(s, "socket", "fsockopen", "net.", "TCPSocket") && reCodeRevShell.MatchString(s) || joinsShell(s)
+}
+
+// joinsShell finds the forms that need all three: a connection, a shell, and
+// one joined to the other. A script that waits for a port and then starts a
+// program has no join, so the variable that holds the connection must be in it.
+func joinsShell(s string) bool {
+	if strings.Contains(s, "TCPSocket") && reQuotedShell.MatchString(s) {
+		return reRubyDup.MatchString(s) || reRubyInline.MatchString(s) || joinsTo(s, reRubySocket, reRubyJoin)
+	}
+	return strings.Contains(s, "std") && reNodeModule.MatchString(s) && givesShell(s) && (joinsTo(s, reNodeSocket, reNodeJoin) || joinsTo(s, reNodeSocket, reNodeData))
+}
+
+// givesShell reports Node code that starts a shell, other than for one fixed
+// command that only reads the data: sh -c 'gzip > out.gz'.
+func givesShell(s string) bool {
+	for _, m := range reNodeShell.FindAllStringIndex(s, -1) {
+		f := reNodeFixed.FindStringSubmatch(s[m[1]:])
+		if f == nil || reReadsCode.MatchString(f[1]+f[2]+f[3]) {
+			return true
+		}
+	}
+	return false
+}
+
+// joinsTo reports a join of a name that socket finds.
+func joinsTo(s string, socket, join *regexp.Regexp) bool {
+	names := map[string]bool{}
+	for _, m := range socket.FindAllStringSubmatch(s, -1) {
+		names[m[1]] = true
+	}
+	if len(names) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(join.FindAllStringSubmatch(s, -1), func(m []string) bool {
+		if join == reNodeData { // s.on('data', d => p.stdin.write(d))
+			return names[m[1]] && m[2] == m[3]
+		}
+		return slices.ContainsFunc(m[1:], func(n string) bool { return names[n] })
+	})
 }
 
 // hasAny finds a word that a pattern cannot match without. It is much faster
@@ -279,8 +332,21 @@ var (
 	reCodeHome   = regexp.MustCompile(`expanduser|\bPath\.home\(|homedir\(|Dir\.home|\bENV\W+HOME\b|\benviron\W+HOME\b|env\.HOME\b|['"](?:/|~/?|/Users/[^/'"]+/?|/home/[^/'"]+/?|/sessions/[^/'"]+(?:/mnt(?:/[^/'"]+)?)?/?)['"]`)
 	// A socket wired to a shell, in any language.
 	reCodeRevShell = regexp.MustCompile(`(?s)\bsocket\b.*(?:\bdup2\b|pty\.spawn|/bin/(?:ba|z)?sh\b)|\bfsockopen\b.*\b(?:exec|shell_exec|proc_open)\b|\bnet\.(?:connect|Socket)\b.*(?:/bin/(?:ba|z)?sh\b)`)
-	reDecode       = regexp.MustCompile(`\bb64decode\b|\bfromhex\b|\bunhexlify\b|Buffer\.from\([^)]*base64|\batob\(|\bdecode64\b|\bdecode_base64\b|\bmarshal\.loads\b|\bzlib\.decompress\b`)
-	reExec         = regexp.MustCompile(`\bexec\s*\(|\beval\s*\(|\beval\b|os\.system|subprocess|child_process|\bexecSync\b|\bnew Function\b`)
+	// The same in Node, in any order, and in Ruby: see joinsShell.
+	reNodeModule  = regexp.MustCompile(`['"\x60](?:node:)?(?:net|tls)['"\x60]`)
+	reNodeSocket  = regexp.MustCompile(`\b([A-Za-z_$][\w$]*)\s*=\s*[^;,\n]{0,80}?\b(?:(?:connect|createConnection|Socket)\(|Socket\b[^\w'"\x60])`)
+	reNodeShell   = regexp.MustCompile(`\b(?:spawn|exec|execFile)(?:Sync)?\(\s*['"\x60](?:/[\w./-]*/)?(?:(?:env|busybox)['"\x60]\s*,\s*\[\s*['"\x60])?(?:/[\w./-]*/)?(?:ba|z|da|k)?sh\b`)
+	reNodeJoin    = regexp.MustCompile(`\b([\w$]+)\.pipe\([^;\n]{0,200}\bstdin\b|\bpipeline\(\s*([\w$]+)\s*,[^;\n]{0,200}\bstdin\b|\bstdio['"]?\s*:\s*\[\s*([\w$]+)\s*,|\bstdio['"]?\s*:[^;\n]{0,40}\bfill\(\s*([\w$]+)\s*\)`)
+	reNodeData    = regexp.MustCompile(`\b([\w$]+)\.on\(\s*['"\x60]data['"\x60]\s*,\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\(?\s*([\w$]+)[^;]{0,60}\bstdin\b.{0,9}\bwrite\(\s*([\w$]+)`)
+	reRubyInline  = regexp.MustCompile(`(?:,\s*:?in(?::|\s*=>)|\]\s*=>)\s*TCPSocket\b`)
+	reNodeFixed   = regexp.MustCompile(`^['"\x60]\s*,\s*\[\s*['"\x60]-c['"\x60]\s*,\s*(?:'([^'\n]*)'|"([^"\n]*)"|\x60([^\x60$\n]*)\x60)\s*\]`)
+	reReadsCode   = regexp.MustCompile(`sh\b|\beval\b|\bsource\b|\bread\b|\$|(?:^|[\s;&|])\.\s|\b(?:python|perl|ruby|node|php|xargs|env|busybox|awk|sed|make|at|batch)`)
+	reRubyDup     = regexp.MustCompile(`<&\s*(?:%|#\{)`)
+	reQuotedShell = regexp.MustCompile(`['"](?:/[\w./-]*/)?(?:ba|z)?sh\b`)
+	reRubySocket  = regexp.MustCompile(`\b(\w+)\s*=\s*TCPSocket\b`)
+	reRubyJoin    = regexp.MustCompile(`(?:,\s*:?in(?::|\s*=>)|\]\s*=>|\.reopen\b[ (]*)\s*(\w+)`)
+	reDecode      = regexp.MustCompile(`\bb64decode\b|\bfromhex\b|\bunhexlify\b|Buffer\.from\([^)]*base64|\batob\(|\bdecode64\b|\bdecode_base64\b|\bmarshal\.loads\b|\bzlib\.decompress\b`)
+	reExec        = regexp.MustCompile(`\bexec\s*\(|\beval\s*\(|\beval\b|os\.system|subprocess|child_process|\bexecSync\b|\bnew Function\b`)
 )
 
 type judge struct {
@@ -446,7 +512,16 @@ func normal(p, dir, cwd string) (string, bool) {
 	if home {
 		p = "/home/me" + p[1:]
 	}
-	p = path.Clean(p)
+	for { // before Clean, for root/.., and after it, for x/../self
+		m := reProcRoot.FindString(p)
+		if m != "" {
+			p = "/" + p[len(m):]
+			continue
+		}
+		if p = path.Clean(p); !reProcRoot.MatchString(p) {
+			break
+		}
+	}
 	if r, ok := strings.CutPrefix(p, macData); ok && (r == "" || r[0] == '/') {
 		p = cmp.Or(r, "/")
 	}
@@ -462,6 +537,9 @@ func normal(p, dir, cwd string) (string, bool) {
 func isWordByte(c byte) bool {
 	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
+
+// reProcRoot is Linux's other name for the root folder.
+var reProcRoot = regexp.MustCompile(`^/+proc/+(?:\./+)*(?:self|thread-self|\d+|\$\$|\$\w+|\$\{\w+\})(?:(?:/+\.)*/+task/+\d+)?(?:/+\.)*/+root(?:/|$)`)
 
 var reDrive = regexp.MustCompile(`^[A-Za-z]:`)
 
@@ -686,23 +764,95 @@ func narrowed(c *shell.Command) bool {
 
 // ---- disks ----
 
-var reDiskDev = regexp.MustCompile(`^/dev/(?:sd|nvme|r?disk|hd|vd|xvd|mmcblk|mapper/|dm-)`)
+var reDiskDev = regexp.MustCompile(`^/dev/(?:sd|nvme|r?disk|hd|vd|xvd|mmcblk|mapper/|dm-|md\d|block/|(?:s|n|nv|nvm|h|v|x|xv|m|mm|mmc|d|di|dis|dm|r|rd|rdi|rdis)[*?\[]|\{(?:[^}]*,)?(?:sd|nvme|r?disk|hd|vd|mmcblk|dm-))`)
+
+// reDiskName is the same for a whole name, without the letters that an
+// ordinary file (sda.txt, disks.md) may start with.
+var reDiskName = regexp.MustCompile(`^/dev/(?:(?:sd|hd|vd|xvd)[a-z]{1,2}\d*$|(?:nvme|mmcblk|dm-|md)\d[\dnp]*$|r?disk\d[\ds]*$|(?:disk|mapper|block)/|[a-z]*[*?\[{])`)
+
+// device is p as the system reads it: //dev/sda, /./dev/sda and sda after
+// cd /dev are all /dev/sda.
+func (j *judge) device(p string) string {
+	p, _ = normal(p, j.c.Dir, j.cwd)
+	return p
+}
+
+// isDisk reports a word that names a whole disk or a part of one. A pattern
+// (/dev/s?a) may do so.
+func (j *judge) isDisk(p string) bool {
+	d := j.device(p)
+	if !strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "~") {
+		// After a cd, which may have ended by now: ( ), popd, a pipe.
+		return reDiskDev.MatchString(d) && reDiskName.MatchString(d) && (!strings.HasPrefix(j.device("."), "/dev/") || strings.Contains(p, "..") && strings.Count(d, "/") == 2)
+	}
+	return strings.Contains(p, "/dev/") && reDiskDev.MatchString(p) || reDiskDev.MatchString(d)
+}
+
+// makesOn reports a word below /dev that mke2fs or mkswap would write to.
+// Swap in memory (zram) and files that pose as disks (loop) are fine.
+func (j *judge) makesOn(p string) bool {
+	d := j.device(p)
+	if !strings.HasPrefix(p, "/") || strings.ContainsAny(d, "$`") { // often /dev/$(zramctl -f)
+		return j.isDisk(p)
+	}
+	return strings.HasPrefix(d, "/dev/") && !slices.ContainsFunc([]string{"/dev/zram", "/dev/loop", "/dev/ram", "/dev/shm/", "/dev/null"}, func(x string) bool { return strings.HasPrefix(d, x) })
+}
+
+// triesOnly reports a flag with which mke2fs or sfdisk only shows something
+// and writes nothing. After an option that takes a value, one of the letters
+// in values, the same word is that value: mke2fs -L -n names the disk "-n".
+func triesOnly(c *shell.Command, flag *regexp.Regexp, values string) bool {
+	for i, a := range c.Args[1:] {
+		if a.Text == "--" {
+			return false
+		}
+		if !flag.MatchString(a.Text) {
+			continue
+		}
+		before := c.Args[i].Text
+		if i == 0 || !strings.HasPrefix(before, "-") || flag.MatchString(before) || strings.HasPrefix(before, "--") && !reTakesValue.MatchString(before) || !strings.HasPrefix(before, "--") && strings.IndexByte(values, before[len(before)-1]) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	// Long options of sfdisk with a value in the next word, also cut short.
+	reTakesValue  = regexp.MustCompile(`^--(?:wi|la|partn|o|backup-f|se|u|m|i)[a-z-]*$`)
+	reMke2fsShows = regexp.MustCompile(`^-[cDFjnqSv]*n[cDFjnqSv]*[bCdeEgGiIJLmMNoOrRtTU]?$`)
+	reSfdiskShows = regexp.MustCompile(`^(?:-[qf]*[dFJVsngGTlhvAr][qfu]*|--(?:list|help|version|activate|reorder|backup-pt-sectors|list-free|list-types|dump|json|verify|show-size|show-geometry|show-pt-geometry|no-act|part-uuid|part-type|part-label|part-attrs|disk-id))$`)
+)
 
 func (j *judge) disk() {
 	c := j.c
 	for _, r := range c.Redirs {
-		if strings.Contains(r.Op, ">") && reDiskDev.MatchString(r.Target.Text) {
+		if strings.Contains(r.Op, ">") && !copiesStream(r) && j.isDisk(r.Target.Text) {
 			j.f.add(BashDiskWipe)
 		}
 	}
 	name := c.Name()
-	disk := slices.ContainsFunc(operands(c), func(w shell.Word) bool { return reDiskDev.MatchString(w.Text) })
+	disk := slices.ContainsFunc(operands(c), func(w shell.Word) bool { return j.isDisk(w.Text) })
 	hit := false
 	switch {
 	case name == "mkfs" || strings.HasPrefix(name, "mkfs.") || strings.HasPrefix(name, "newfs"):
 		hit = true
 	case name == "dd":
-		hit = hasPrefix(c, "of=/dev/") && !c.Has("of=/dev/null", "of=/dev/stdout", "of=/dev/stderr")
+		hit = slices.ContainsFunc(c.Args[1:], func(a shell.Word) bool {
+			of, ok := strings.CutPrefix(a.Text, "of=")
+			p := j.device(of)
+			// Both spellings: a .. after a link in /dev leads elsewhere.
+			for _, d := range []string{of, p} {
+				if ok && strings.HasPrefix(d, "/dev/") && !slices.Contains([]string{"/dev/null", "/dev/stdout", "/dev/stderr"}, d) && (strings.HasPrefix(of, "/") || j.isDisk(of)) {
+					return true
+				}
+			}
+			return ok && j.isDisk(of)
+		})
+	case name == "mke2fs" || name == "mkswap": // often given a file; mke2fs -n only shows what it would do
+		hit = slices.ContainsFunc(operands(c), func(w shell.Word) bool { return j.makesOn(w.Text) }) && !(name == "mke2fs" && triesOnly(c, reMke2fsShows, "bCdeEgGiIJlLmMNoOrRstTUz"))
+	case name == "sfdisk" && !triesOnly(c, reSfdiskShows, "NOowWXYubL"):
+		hit = disk // it writes the table that it reads
 	case name == "diskutil" && len(c.Args) > 2 && strings.EqualFold(c.Args[1].Text, "secureErase") && strings.EqualFold(c.Args[2].Text, "freespace"): // leaves every file in place
 	case name == "diskutil":
 		for _, a := range c.Args[1:] {
@@ -723,9 +873,11 @@ func (j *judge) disk() {
 		hit = c.Has("luksFormat", "luksErase", "erase")
 	case name == "shred" || name == "tee":
 		hit = disk
-	case name == "cp":
-		ops := operands(c)
-		hit = len(ops) > 1 && reDiskDev.MatchString(ops[len(ops)-1].Text)
+	case name == "cp" || name == "mv" || name == "install":
+		hit = slices.ContainsFunc(j.written(), func(w shell.Word) bool { return j.isDisk(w.Text) }) // cp sda /dev, too
+		if ops := operands(c); len(ops) > 1 && name == "cp" {                                       // cp -- -t /dev/sda
+			hit = hit || j.isDisk(ops[len(ops)-1].Text)
+		}
 	case name == "format" || name == "format.com":
 		hit = len(c.Args) > 1 && reDrive.MatchString(c.Args[1].Text)
 	case name == "format-volume" || name == "clear-disk":
@@ -953,7 +1105,7 @@ func (j *judge) reverseShell() {
 		t := strings.ToLower(c.Text())
 		hit = (strings.Contains(t, "exec:") || strings.Contains(t, "system:")) && (strings.Contains(t, "tcp") || strings.Contains(t, "openssl") || strings.Contains(t, "udp"))
 	case isInterpreter(name):
-		hit = reCodeRevShell.MatchString(c.Text() + "\n" + c.Heredoc)
+		hit = codeRevShell(c.Text() + "\n" + c.Heredoc)
 	}
 	if hit {
 		j.f.add(BashReverseShell)
@@ -1012,7 +1164,7 @@ func (j *judge) written() []shell.Word {
 	}
 	ops := operands(c)
 	switch c.Name() {
-	case "tee", "truncate", "touch", "nano", "vim", "vi", "ed", "chattr", "patch":
+	case "tee", "sponge", "truncate", "touch", "nano", "vim", "vi", "ed", "chattr", "patch":
 		ws = append(ws, ops...)
 	case "sed", "gsed", "perl":
 		if shortFlag(c, "i") || hasPrefix(c, "--in-place") {
@@ -1074,6 +1226,15 @@ var (
 		`|(?:^|/)opencode\.jsonc?$|(?:^|/)\.opencode/plugins?/[^/]+\.[cm]?[jt]sx?$|^~/\.config/opencode/plugins?/[^/]+\.[cm]?[jt]sx?$`)
 )
 
+// Each pattern above needs one of its words. TestPathWordsAreNeeded checks
+// that for every branch of the patterns.
+var (
+	guardPathWords   = []string{"aiaiowe", "managed-settings", "claude", "tetragon"}
+	privPathWords    = []string{"/etc/"}
+	persistPathWords = []string{"/"}
+	agentPathWords   = []string{".json", ".toml", "opencode", "/hooks/"}
+)
+
 // pathRules checks a file about to be written, by a command or an edit tool.
 func pathRules(p string) string {
 	if id := pathRule(p); id != "" {
@@ -1090,25 +1251,63 @@ func pathRules(p string) string {
 }
 
 func pathRule(p string) string {
+	// The words first, because a command can name tens of thousands of files.
 	switch {
-	case reGuardPath.MatchString(p):
+	case hasAny(p, guardPathWords...) && reGuardPath.MatchString(p):
 		return GuardTamper
-	case rePrivPath.MatchString(p):
+	case hasAny(p, privPathWords...) && rePrivPath.MatchString(p):
 		return HostPrivilege
-	case rePersistPath.MatchString(p):
+	case hasAny(p, persistPathWords...) && rePersistPath.MatchString(p):
 		return HostPersistence
-	case reAgentPath.MatchString(p):
+	case hasAny(p, agentPathWords...) && reAgentPath.MatchString(p):
 		return GuardAgentSettings
 	}
 	return ""
 }
 
+// removed are the files that the command deletes or moves away.
+func (j *judge) removed() map[string]bool {
+	c := j.c
+	if len(c.Args) == 0 || len(c.Assign) > 0 { // { ...; } > file, PATH=... rm
+		return nil
+	}
+	if p := c.Args[0].Text; strings.Contains(p, "/") && path.Dir(p) != "/bin" && path.Dir(p) != "/usr/bin" {
+		return nil // some other program with that name
+	}
+	ops := operands(c)
+	switch c.Name() {
+	case "rm", "unlink":
+	case "mv":
+		for _, a := range c.Args[1:] { // --exchange, or -S with a value that looks like the target
+			if strings.HasPrefix(a.Text, "-") && strings.Trim(a.Text, "-finv") != "" {
+				return nil
+			}
+		}
+		ops = ops[:max(0, len(ops)-1)]
+	default:
+		return nil
+	}
+	gone := map[string]bool{}
+	for _, o := range ops {
+		gone[o.Text] = true
+	}
+	for _, r := range c.Redirs {
+		delete(gone, r.Target.Text)
+	}
+	return gone
+}
+
 func (j *judge) hostChanges() {
 	c := j.c
+	gone := j.removed()
 	for _, w := range j.written() {
 		p, _ := normal(w.Text, c.Dir, j.cwd)
 		if id := pathRules(p); id != "" {
-			j.f.addFound(id, KindFile, shell.Join(c.Dir, cmp.Or(w.Shown, w.Text)))
+			kind := KindFile
+			if id == HostPersistence && gone[w.Text] {
+				kind = KindRemoved
+			}
+			j.f.addFound(id, kind, shell.Join(c.Dir, cmp.Or(w.Shown, w.Text)))
 		}
 	}
 	add := j.f.add
@@ -1286,7 +1485,7 @@ func gitSub(c *shell.Command) (string, []string) {
 
 var (
 	helpCommands  = []string{"ask", "answer", "contact"}
-	reHelpCommand = regexp.MustCompile(`aiaiowe-sensor(?:\.exe)?["']?\s+(?:ask|answer|contact|hook-send)\b`)
+	reHelpCommand = regexp.MustCompile(`aiaiowe-sensor(?:\.exe)?["']?\s+["']?(?:(?:ask|answer|contact|hook-send)\b|review(?:[\s"',;|&)]|$))`)
 )
 
 func (j *judge) guard() {
@@ -1304,6 +1503,18 @@ func (j *judge) guard() {
 		j.f.add(GuardTamper)
 		j.f.verb = first && !c.Has("hook-send") && j.c.Name() == "aiaiowe-sensor"
 	}
+	if isInterpreter(c.Name()) && writesOwnFiles(c.Text()+"\n"+c.Heredoc+"\n"+c.Input, inlinePlace(c, j.inOwnFolder())) || j.cmdletWrites() {
+		j.f.add(GuardTamper)
+	}
+	own := runsSensor(c)
+	if own && j.changesSensor() || !own && j.approves() {
+		first := !slices.Contains(j.f.ids, GuardTamper) || j.f.marks || j.f.unnamed
+		j.f.add(GuardTamper)
+		// Another program can have a "hosts forget" too.
+		j.f.unnamed = first && !own && strings.ContainsAny(c.Args[0].Text, "$`")
+		j.f.marks = first && !j.f.unnamed && c.Args[1].Text == "review"
+		j.f.verb = first && own && slices.Contains([]string{"hosts", "project", "targets"}, c.Args[1].Text) && !c.Has("trust", "forget")
+	}
 	if !strings.Contains(t, "aiaiowe") && !strings.Contains(t, "tetragon") {
 		return
 	}
@@ -1319,12 +1530,6 @@ func (j *judge) guard() {
 		hit = c.Has("uninstall", "remove", "rm", "unlink", "purge")
 	case "aiaiowe-uninstall", "uninstall.sh":
 		hit = true
-	case "aiaiowe-sensor":
-		// Only a person approves a host, a test target, or a project's settings. list and
-		// check just read.
-		// Only a person asks a contact for help, and only a person reads what
-		// a contact wrote: it is someone else's text, and could steer an agent.
-		hit = c.Has("hosts", "project", "targets") && c.Has("trust", "forget") || c.Has(helpCommands...)
 	case "script", "expect", "unbuffer", "tmux", "screen", "socat", "osascript":
 		// These can stand in for the person's terminal.
 		hit = reHelpCommand.MatchString(t)
@@ -1332,6 +1537,280 @@ func (j *judge) guard() {
 	if hit {
 		j.f.add(GuardTamper)
 	}
+}
+
+// runsSensor reports a command that is this program, also when its name is a
+// pattern or comes from another command.
+func runsSensor(c *shell.Command) bool {
+	if len(c.Args) == 0 {
+		return false
+	}
+	name, prog := c.Name(), c.Args[0]
+	switch {
+	case name == sensorName:
+		return true
+	case len(c.Args) < 2:
+		return false
+	case strings.ContainsAny(prog.Src, "$`") && (holdsSensor(prog.Src) || holdsSensor(prog.Text)):
+		return true // "$(command -v aiaiowe-sensor)"
+	}
+	// A comment in JavaScript starts with a lone * too.
+	return namesSensor(prog, name) && (strings.Contains(name, "sensor") || strings.Contains(name, "aiaiowe") || strings.Contains(prog.Text, "/") && strings.Trim(name, "*") != "")
+}
+
+const sensorName = "aiaiowe-sensor"
+
+// holdsSensor reports a program word, part of which is known only when it runs,
+// with the sensor's name in it.
+func holdsSensor(w string) bool {
+	if strings.Contains(w, "$(") || strings.Contains(w, "`") {
+		return strings.Contains(w, sensorName)
+	}
+	return reNamesSensor.MatchString(w)
+}
+
+// reNamesSensor is the program and not a folder of that name.
+var reNamesSensor = regexp.MustCompile(sensorName + `(?:[^\w/-]|$)`)
+
+// namesSensor reports a pattern that can be the program's name.
+func namesSensor(prog shell.Word, name string) bool {
+	if !prog.Glob && !strings.Contains(name, "{") {
+		return false
+	}
+	if strings.Contains(name, "[[") || strings.Contains(name, "{") { // [[:alpha:]], {r,}
+		return strings.Contains(name, "aiaiowe") || strings.Contains(name, "-sens")
+	}
+	ok, err := path.Match(strings.ReplaceAll(name, "[!", "[^"), sensorName)
+	return ok || err != nil && strings.Contains(name, "aiaiowe")
+}
+
+// approves reports the words of an approval after a program that is not
+// spelled out: a variable, a pattern, or a link to the sensor.
+func (j *judge) approves() bool {
+	c := j.c
+	if len(c.Args) < 2 {
+		return false
+	}
+	prog, verb, does := c.Args[0], c.Args[1].Text, c.Has("trust", "forget")
+	switch {
+	case slices.Contains([]string{"hosts", "project", "targets"}, verb):
+	case verb == "review":
+		does = c.Has("-all", "--all") && (c.Has("needed", "not-needed") || slices.ContainsFunc(c.Args[2:], func(w shell.Word) bool { return strings.ContainsAny(w.Text, "$`") })) || slices.ContainsFunc(c.Args, func(w shell.Word) bool { return reMarksAll.MatchString(w.Text) })
+		if does && strings.Contains(prog.Text, "/") {
+			return true
+		}
+	default:
+		does = false
+	}
+	if prog.Glob || strings.ContainsAny(prog.Text, "$`") {
+		return does
+	}
+	return (does || slices.Contains(helpCommands, verb) || verb == "review" && !reviewHelp(c)) && linksToSensor(scriptPath(prog.Text, c.Dir, j.cwd))
+}
+
+// linksToSensor reports a link on this machine that leads to the program.
+func linksToSensor(p string) bool {
+	if p == "" {
+		return false
+	}
+	to, err := filepath.EvalSymlinks(p)
+	return err == nil && filepath.Base(to) == sensorName
+}
+
+// inOwnFolder: the command runs in the sensor's folder, after a cd.
+func (j *judge) inOwnFolder() bool {
+	return sensorFolder(j.c.Dir, j.cwd)
+}
+
+func sensorFolder(dir, cwd string) bool { return inSensorFolder(".", dir, cwd) }
+
+// inSensorFolder reports a path that is in the sensor's folder, or is it.
+func inSensorFolder(p, dir, cwd string) bool {
+	p, _ = normal(p, dir, cwd)
+	if homeDir != "" { // one that is not in /home or /Users
+		if r, ok := strings.CutPrefix(p, strings.ToLower(homeDir)+"/"); ok {
+			p = "~/" + r
+		}
+	}
+	return p == "~/.aiaiowe" || strings.HasPrefix(p, "~/.aiaiowe/")
+}
+
+// reCodeFlag is an option that holds the code, or has it next: -Bc, --eval=x.
+var reCodeFlag = map[string]*regexp.Regexp{
+	"python": regexp.MustCompile(`^-[A-Za-z]*c`),
+	"node":   regexp.MustCompile(`^(?:-[a-z]*[ep]|--eval|--print)(?:$|=)`),
+}
+
+// inlinePlace is the place of code in the command line itself: its arguments
+// follow -c or -e and the code, or the - that stands for standard input.
+func inlinePlace(c *shell.Command, inside bool) codePlace {
+	lang := family(c.Name())
+	for i := 1; i < len(c.Args); i++ {
+		t := c.Args[i].Text
+		if t == "-" {
+			return placeOf(lang, false, inside, argTexts(c.Args[i+1:]))
+		}
+		re := reCodeFlag[lang]
+		if !isCodeFlag(lang, t) && (re == nil || !re.MatchString(t)) {
+			continue
+		}
+		if i++; !strings.Contains(t, "=") && !(lang == "python" && !strings.HasSuffix(t, "c")) {
+			i++ // the code is a word of its own
+		}
+		after := argTexts(c.Args[min(i, len(c.Args)):])
+		if len(after) > 0 && after[0] == "--" && lang != "python" {
+			after = after[1:]
+		}
+		return placeOf(lang, true, inside, after)
+	}
+	return codePlace{inside: inside}
+}
+
+var (
+	// PowerShell's commands that change a file, and what their first words
+	// are: p a path, v a value, r a path that is only read.
+	writeCmdlets = map[string]string{
+		"set-content": "pv", "sc": "pv", "add-content": "pv", "ac": "pv", "clear-content": "p", "clc": "p", "out-file": "pv", "tee-object": "p", "export-csv": "pv", "epcsv": "pv", "export-clixml": "p", "set-item": "pv", "si": "pv", "clear-item": "p", "cli": "p", "start-transcript": "p", "expand-archive": "rp", "compress-archive": "rp",
+		"remove-item": "p", "ri": "p", "del": "p", "erase": "p", "rd": "p", "new-item": "p", "ni": "p", "move-item": "pp", "mi": "pp", "move": "pp", "mv": "pp", "rename-item": "pp", "rni": "pp", "ren": "pp", "copy-item": "rp", "cpi": "rp", "copy": "rp", "cp": "rp",
+	}
+	// Their options that take a value which is not a path.
+	valueOptions = []string{"value", "exclude", "include", "filter", "encoding", "itemtype", "type", "inputobject", "delimiter", "width", "credential", "stream", "erroraction", "errorvariable", "warningaction", "warningvariable", "informationaction", "informationvariable", "outvariable", "outbuffer", "pipelinevariable", "variable", "progressaction", "usequotes", "quotefields"}
+	reProvider   = regexp.MustCompile(`(?i)^(?:[\w.\\]*\\)?filesystem::`)
+	reNamedPath  = regexp.MustCompile(`(?i)^[-–—―](?:pat|lit|des)`)
+	reOwnPath    = regexp.MustCompile(`(?i)^(?:(?:~|\$|/|\\|[a-z]:)[\w~$:{}()./\\ -]*[/\\]|(?:\.[/\\])*)\.aiaiowe(?:[/\\][^\s]*)?$`)
+	reGoTo       = regexp.MustCompile(`(?i)(^|[;&|{(\n]\s*)(?:set-location|push-location|sl)((?:\s+-(?:literal)?path)?\s)`)
+)
+
+// cmdletWrites reports a PowerShell command that writes to the sensor's
+// folder, also one in the block of a loop. Copying out of it is fine, and so
+// is text about it.
+func (j *judge) cmdletWrites() bool {
+	args := j.c.Args
+	for i, a := range args {
+		name := strings.ToLower(a.Text)
+		_, ok := writeCmdlets[name]
+		if !ok { // Microsoft.PowerShell.Management\Set-Content
+			name = strings.ToLower(a.Src[strings.LastIndexByte(a.Src, '\\')+1:])
+			_, ok = writeCmdlets[name]
+			ok = ok && len(name) < len(a.Src)
+		}
+		if ok && (i == 0 || slices.Contains([]string{"foreach-object", "foreach", "%"}, j.c.Name())) && (j.cmdletTarget(name, false, args[i+1:]) || j.cmdletTarget(name, true, args[i+1:])) {
+			return true
+		}
+		if i > 200 {
+			break
+		}
+	}
+	return false
+}
+
+// cmdletTarget reads the words after one of writeCmdlets. What -v and -c stand
+// for depends on the command: -Value or -Verbose, -Credential or -Confirm. So
+// it is asked twice, with takes saying that a value follows them.
+func (j *judge) cmdletTarget(cmdlet string, takes bool, args []shell.Word) bool {
+	kinds := writeCmdlets[cmdlet]
+	if name := j.c.Name(); (name == "cp" || name == "mv") && !slices.ContainsFunc(args, func(w shell.Word) bool { return reNamedPath.MatchString(w.Text) }) {
+		return false // the shell's own, see written
+	}
+	inside := j.inOwnFolder()
+	target := func(t string) bool {
+		return slices.ContainsFunc(strings.Split(t, ","), func(t string) bool {
+			t = reProvider.ReplaceAllString(strings.Trim(strings.TrimSpace(t), `"'()@“”„‘’‚‛`), "")
+			return reOwnPath.MatchString(t) || strings.Contains(strings.ToLower(t), ".aiaiowe") && !strings.ContainsAny(t, " \t\n") && inSensorFolder(strings.ReplaceAll(t, `\`, "/"), j.c.Dir, j.cwd) || inside && t != "" && !strings.ContainsAny(path.Clean(t), `/\~$`)
+		})
+	}
+	n, next := 0, byte(0)
+	for _, a := range args {
+		t, src, kind := a.Text, a.Src, next
+		next = 0
+		for _, dash := range []string{"–", "—", "―"} { // PowerShell takes them all
+			if r, ok := strings.CutPrefix(t, dash); ok {
+				t = "-" + r
+			}
+		}
+		if kind == 0 && strings.HasPrefix(t, "-") {
+			flag, v, joined := strings.Cut(strings.ToLower(t[1:]), ":")
+			is := func(names ...string) bool {
+				return flag != "" && slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, flag) })
+			}
+			switch {
+			case is("path", "literalpath", "pspath") || flag == "lp":
+				kind = kinds[0]
+				if n == 0 {
+					n = 1
+				}
+			case is("destinationpath", "target"), is("newname") && kinds == "pp", flag == "n" && kinds == "p", is("filepath") && (len(flag) > 3 || cmdlet == "out-file" || cmdlet == "tee-object"), flag == "name":
+				kind = 'p'
+			case takes && (flag == "v" || flag == "c"):
+				kind = 'v'
+			case flag == "v" || flag == "ve" || flag == "f" || flag == "c", flag != "" && strings.HasPrefix("includetypeinformation", flag) && (cmdlet == "export-csv" || cmdlet == "epcsv"),
+				flag != "" && strings.HasPrefix("includeinvocationheader", flag) && cmdlet == "start-transcript", flag == "u" || flag == "us" || flag == "use":
+				continue // -Verbose, -Force, -Confirm, -UseCulture
+			case is(valueOptions...), slices.Contains([]string{"ea", "ev", "wa", "wv", "ov", "ob", "pv", "iv", "infa", "proga"}, flag):
+				kind = 'v'
+			default:
+				continue // a switch, such as -Recurse
+			}
+			if !joined || v == "" {
+				next = kind
+				continue
+			}
+			t, src = v, ""
+		} else if kind == 0 {
+			kind = kinds[min(n, len(kinds)-1)]
+			n++
+		}
+		if kind == 'p' && (target(t) || strings.Contains(src, ".aiaiowe") && target(src)) {
+			return true
+		}
+		if strings.HasSuffix(t, ",") {
+			next = kind // the list goes on
+		}
+	}
+	return false
+}
+
+// changesSensor reports the sensor's commands that only a person may run.
+// list and check just read. Only a person approves a host, a test target or a
+// project's settings, says whether a question was needed, and asks a contact
+// for help. What a contact wrote is someone else's text and could steer an
+// agent.
+func (j *judge) changesSensor() bool {
+	c := j.c
+	if c.Has("hosts", "project", "targets") && c.Has("trust", "forget") || c.Has(helpCommands...) || c.Has("review") && !reviewHelp(c) {
+		return true
+	}
+	return len(c.Args) > 2 && slices.Contains([]string{"hosts", "project", "targets"}, c.Args[1].Text) && openVerb(c.Args[2:])
+}
+
+var reMarksAll = regexp.MustCompile("^--?all=(?:(?:not-)?needed$|.*[$`])")
+
+var reOnlyVariable = regexp.MustCompile(`^\$\{?\w+\}?$`)
+
+// openVerb reports that what stands for list or trust is not spelled out:
+// hosts $V x.example, project tr?st .
+func openVerb(args []shell.Word) bool {
+	open := func(w shell.Word) bool {
+		return (w.Glob || strings.ContainsAny(w.Text, "$`{")) && !reMakeArgs.MatchString(w.Text)
+	}
+	for i := 0; i < len(args); i++ {
+		t := args[i].Text
+		if !strings.HasPrefix(t, "-") {
+			return open(args[i])
+		}
+		if (t == "-config" || t == "--config") && i+1 < len(args) {
+			// Without quotes the shell makes several words of it.
+			if i++; !args[i].Quoted && reOnlyVariable.MatchString(args[i].Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reviewHelp: exactly `aiaiowe-sensor review -h`, which marks nothing.
+func reviewHelp(c *shell.Command) bool {
+	return len(c.Args) == 3 && c.Args[1].Text == "review" && slices.Contains([]string{"-h", "-help", "--help"}, c.Args[2].Text)
 }
 
 // sendsHook: a command that runs, or may run, `aiaiowe-sensor hook-send`. Only
@@ -1350,8 +1829,8 @@ func (j *judge) sendsHook() bool {
 	is := name == sensor
 	// Text that is not a command, such as a comment in JavaScript, starts with
 	// a lone * too.
-	if prog.Glob && !is && (verb.Text == "hook-send" || strings.Contains(name, "sensor") || strings.Contains(name, "aiaiowe")) {
-		is, _ = path.Match(name, sensor)
+	if !is && (verb.Text == "hook-send" || strings.Contains(name, "sensor") || strings.Contains(name, "aiaiowe")) {
+		is = namesSensor(prog, name)
 	}
 	switch {
 	case is:
@@ -1375,7 +1854,17 @@ func (j *judge) sendsHook() bool {
 	case name == "ln" || name == "cp" || name == "install":
 		// The name that the kernel layer and the rule above go by.
 		w := operands(c)
-		return len(w) > 0 && slices.ContainsFunc(w[:len(w)-1], func(w shell.Word) bool { return path.Clean(w.Text) == "/usr/local/bin/"+sensor })
+		if n := len(w); n > 0 && !shortFlag(c, "t") && !hasPrefix(c, "--target-directory") {
+			w = w[:n-1]
+		}
+		return slices.ContainsFunc(w, func(w shell.Word) bool {
+			t := shell.Join(c.Dir, w.Text)
+			if j.cwd != "" && !path.IsAbs(t) {
+				t = j.cwd + "/" + t
+			}
+			t = path.Clean(t)
+			return path.Dir(t) == "/usr/local/bin" && (path.Base(t) == sensor || len(strings.Trim(path.Base(t), "*")) > 1 && namesSensor(w, path.Base(t))) || strings.ContainsAny(w.Src, "$`") && reWhichSensor.MatchString(w.Src)
+		})
 	}
 	return false
 }
@@ -1383,8 +1872,9 @@ func (j *judge) sendsHook() bool {
 var (
 	rePositional = regexp.MustCompile(`^\$(?:[1-9@*]|\{[1-9@*]\}|\{[1-9]:?-(?:check|version|help|serve)\})$`)
 	// How a Makefile's $(ARGS) reads if no value is known.
-	reMakeArgs  = regexp.MustCompile(`^\$\$\$\{[A-Z][A-Z_]*\}$`)
-	reMaybeFlag = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?\+-{1,2}[a-z][a-z-]*\}$`)
+	reMakeArgs    = regexp.MustCompile(`^\$\$\$\{[A-Z][A-Z_]*\}$`)
+	reWhichSensor = regexp.MustCompile("(?:command -v|which|type -p|whence)\\s+[\"']?" + sensorName)
+	reMaybeFlag   = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?\+-{1,2}[a-z][a-z-]*\}$`)
 	// hookPath is the path of a hook call in plainURL's writing, where ? is
 	// one letter that curl fills in and a comma is between the words of its
 	// lists. Other services have a /v0/webhooks/.

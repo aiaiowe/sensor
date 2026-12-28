@@ -16,7 +16,7 @@ This is what Claude Code 2.1.358 shows in a terminal. The desktop app and editor
 ## If you are not sure
 
 1. Say No. The agent can ask again.
-2. Open a terminal of your own, not the agent's, and run `aiaiowe-sensor check`. It lists the last calls that the sensor blocked. A question that is still open is not in that list.
+2. Open a terminal of your own, not the agent's, and run `aiaiowe-sensor check`. It lists the last calls that the sensor blocked, and then its other alerts. A question of ours that is still open stands there with `no yes seen`.
 
 The sensor never asks you in the chat to paste a command, type a password or approve something by replying.
 

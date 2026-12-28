@@ -164,37 +164,106 @@ var runnerSwitches = map[string]bool{"-y": true, "--yes": true, "-s": true, "--s
 // started is the command without npx, pnpm exec and the like in front, if what
 // they start is a program of the live table. Otherwise it is c.
 func started(c *shell.Command) *shell.Command {
-	return plainArgs(unstarted(braces(c), 0))
+	work := maxBraceWork * 31 / 32 // most were expanded before
+	c, _ = braces(c, &work)
+	return plainArgs(unstarted(c, 0))
 }
 
 // reBrace is a word that the shell turns into several: {apply,-auto-approve}.
-var reBrace = regexp.MustCompile(`^([^{}$]*)\{([^{}]*,[^{}]*)\}([^{}]*)$`)
+var reBrace = regexp.MustCompile(`^((?:[^{}$]|\$\w)*)\{([^{}]*,[^{}]*)\}(.*)$`)
 
-func braces(c *shell.Command) *shell.Command {
-	is := func(w shell.Word) bool {
-		return !w.Quoted && strings.Contains(w.Text, "{") && reBrace.MatchString(w.Text)
+// maxBraceText ends the work on lists that multiply: {a,b}{a,b}{a,b}...
+const (
+	maxBraceText = 64 << 10
+	maxBraceWork = 2 << 20 // of text that is read for them, in one script or line
+)
+
+// listsBraces reports a word that the shell turns into several. Quotes inside
+// the list change nothing, quotes around it do.
+func listsBraces(w shell.Word) bool {
+	if !strings.Contains(w.Text, "{") || !reBrace.MatchString(w.Text) {
+		return false
 	}
-	if !slices.ContainsFunc(c.Args, is) {
-		return c
+	if !w.Quoted {
+		return true
 	}
-	d := *c
-	d.Args = nil
-	for _, w := range c.Args {
-		if !is(w) {
-			d.Args = append(d.Args, w)
-			continue
+	open, comma, quote := false, false, byte(0)
+	for i := 0; i < len(w.Src); i++ {
+		switch b := w.Src[i]; {
+		case b == '\\' && quote != '\'':
+			i++
+		case quote != 0:
+			if b == quote {
+				quote = 0
+			}
+		case b == '"' || b == '\'':
+			quote = b
+		case b == '{':
+			open, comma = i == 0 || w.Src[i-1] != '$', false
+		case b == ',':
+			comma = true
+		case b == '}' && open && comma:
+			return true
 		}
-		m := reBrace.FindStringSubmatch(w.Text)
-		for _, x := range strings.Split(m[2], ",") {
-			if w.Text = m[1] + x + m[3]; w.Text != "" {
+	}
+	return false
+}
+
+// braces is c with the words that its lists in braces stand for. more says
+// that there are too many of them, so that some were left as they are.
+func braces(c *shell.Command, work *int) (all *shell.Command, more bool) {
+	for size := 0; slices.ContainsFunc(c.Args, listsBraces); {
+		if size > maxBraceText {
+			return c, true
+		}
+		d := *c
+		d.Args, size = nil, 0
+		for _, w := range c.Args {
+			*work += 3 * len(w.Text) // it is matched three times
+			if size += len(w.Text); size > maxBraceText || *work > maxBraceWork {
+				return c, true
+			}
+			if !listsBraces(w) {
 				d.Args = append(d.Args, w)
+				continue
+			}
+			w.Quoted, w.Src = w.Quoted && strings.ContainsAny(w.Text, " \t\n"), ""
+			m := reBrace.FindStringSubmatch(w.Text)
+			items := strings.Split(m[2], ",")
+			if size += len(items) * (len(m[1]) + len(m[3])); size > maxBraceText {
+				return c, true
+			}
+			for i, x := range items {
+				// {,}{,}{,} gives one word many times over.
+				if w.Text = m[1] + x + m[3]; w.Text != "" && !slices.Contains(items[:i], x) {
+					d.Args = append(d.Args, w)
+				}
 			}
 		}
+		if len(d.Args) == 0 {
+			return c, false
+		}
+		c = &d
 	}
-	if len(d.Args) == 0 {
-		return c
+	return c, false
+}
+
+// expandBraces does so for all commands of a line, and gives the start of the
+// first one that has too many.
+func expandBraces(cmds []shell.Command) (near string) {
+	work := 0
+	for i := range cmds {
+		if !slices.ContainsFunc(cmds[i].Args, listsBraces) {
+			continue
+		}
+		c, more := braces(&cmds[i], &work)
+		work += 4 * len(c.Args) * len(c.Args[0].Text) // the rules read each word
+		if more && near == "" {
+			near = cutText(cmds[i].Text())
+		}
+		cmds[i] = *c
 	}
-	return &d
+	return near
 }
 
 func unstarted(c *shell.Command, depth int) *shell.Command {

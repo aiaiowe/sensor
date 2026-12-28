@@ -19,17 +19,20 @@ var (
 	// The same without the last semicolon, or with the word function. The
 	// names are compared, because a function may well pipe other programs.
 	reSelfPipe = regexp.MustCompile(`(?:\bfunction\s+(\w+)\s*(?:\(\s*\)\s*)?|\b(\w+)\s*\(\s*\)\s*)\{\s*(\w+)\s*\|\s*(\w+)\s*&\s*\}`)
+	// Any function, up to where its body starts.
+	reFuncHead = regexp.MustCompile(`(?:\bfunction[ \t]+([\w-]+)\s*(?:\(\s*\)\s*)?|\b([\w-]+)[ \t]*\([ \t]*\)\s*)[{(]`)
+	reNoJob    = regexp.MustCompile(`&&|[<>]&|&>`) // an & that starts nothing in the background
+	reBlanks   = regexp.MustCompile(`\s{2,}`)
 	reGoExec   = regexp.MustCompile(`"(?:os/exec|syscall|plugin|C)"|go:generate`)
 )
 
 // forkBomb returns the line of s with a function that starts itself twice,
 // or "".
 func forkBomb(s string) string {
-	if !strings.Contains(s, "{") {
-		return ""
-	}
-	if l := lineAt(s, reForkBomb); l != "" {
-		return l
+	if strings.Contains(s, "{") {
+		if l := lineAt(s, reForkBomb); l != "" {
+			return l
+		}
 	}
 	if !strings.Contains(s, "&") {
 		return ""
@@ -39,7 +42,54 @@ func forkBomb(s string) string {
 			return m[0]
 		}
 	}
-	return ""
+	s = reBlanks.ReplaceAllString(s, " ") // they would push the calls out of maxBombBody
+	for at := 0; ; {
+		m := reFuncHead.FindStringSubmatchIndex(s[at:])
+		if m == nil {
+			return ""
+		}
+		name := ""
+		for _, i := range []int{2, 4} {
+			if m[i] >= 0 {
+				name = s[at+m[i] : at+m[i+1]]
+			}
+		}
+		from, to := at+m[0], at+m[1]
+		body, _, _ := strings.Cut(s[to:min(len(s), to+maxBombBody)], "}")
+		if strings.Count(body, name) > 1 && doubles(body, name) {
+			return s[from : to+len(body)]
+		}
+		at = to
+	}
+}
+
+const maxBombBody = 200
+
+// doubles reports a function body that does nothing but start the function
+// name again, twice or more and in the background. With anything else in it,
+// it may be honest: source code in C or Rust has functions and an & too, and
+// so does a menu that starts a program and then shows itself again.
+func doubles(body, name string) bool {
+	calls, redirect := 0, false
+	for w := range strings.FieldsFuncSeq(body, func(r rune) bool { return strings.ContainsRune(" \t\r\n;&|(){}", r) }) {
+		if redirect { // the file in > file, the 1 in 2>&1
+			redirect = false
+			continue
+		}
+		if i := strings.IndexAny(w, "<>"); i >= 0 {
+			redirect = strings.HasSuffix(w, ">") || strings.HasSuffix(w, "<")
+			if w = strings.TrimRight(w[:i], "0123456789"); w == "" {
+				continue
+			}
+		}
+		switch {
+		case strings.Trim(w, `\"'`) == name:
+			calls++
+		case w != "wait" && w != "sleep" && w != "true" && w != ":" && strings.Trim(w, "0123456789.") != "":
+			return false
+		}
+	}
+	return calls > 1 && strings.Contains(reNoJob.ReplaceAllString(body, ""), "&")
 }
 
 // addBomb records a fork bomb, which has its own wording unless the command

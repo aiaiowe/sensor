@@ -456,6 +456,8 @@ later() {
   fi
 }
 docs=https://github.com/aiaiowe/sensor/blob/main/docs
+# before_16 VERSION: it is older than 0.16.
+before_16() { case "${1#v}" in 0.[0-9].*|0.1[0-5].*|unknown) return 0 ;; esac; return 1; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -1095,6 +1097,14 @@ EOF
 # about_checks: which of the checks above are new, or go away.
 about_checks() {
   if [ -z "$old_ver" ]; then return 0; fi
+  if before_16 "$old_ver" && ! before_16 "$ver"; then cat <<'EOF'
+  -  NEW: more commands are refused: mkswap, mke2fs and sfdisk on a disk, cp,
+     mv, install or > onto one, more forms of a fork bomb and a reverse shell,
+     and code that writes to ~/.aiaiowe
+  -  NEW: aiaiowe-sensor watch shows live what your Claude sessions do, and
+     aiaiowe-sensor check lists what was blocked and what was let through
+EOF
+  fi
   # Else what_you_notice says it.
   if [ "$managed_new" = no ]; then
     if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi

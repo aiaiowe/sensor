@@ -101,7 +101,7 @@ var (
 		{regexp.MustCompile(begin + words(`REMEMBERED\b`)), regexp.MustCompile(words(name + `(?i: will not ask about)\b`))},
 		{regexp.MustCompile(begin + words(name+`(?i: will not ask about)\b`)), regexp.MustCompile(words(`(?i:undo: aiaiowe-sensor)\b`))},
 		// The reason in the permission dialog (notice.Model).
-		{regexp.MustCompile(begin + words(`(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING):`) + `\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},
+		{regexp.MustCompile(begin + words(`(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING|TARGET|REMOVES):`) + `\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},
 	}
 
 	// A reason in the permission dialog that has no trigger above it: whole

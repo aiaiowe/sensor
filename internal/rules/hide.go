@@ -43,7 +43,7 @@ var (
 	reDashP    = regexp.MustCompile(`^(?:mysql\w*|mariadb\w*|sshpass)$`)
 	rePort     = regexp.MustCompile(`^\d+(?:/|$)`)
 	// In a line of code, or what the above did not see.
-	reCodeIs = regexp.MustCompile(`(?i)((?:[\w-]*(?:password|passwd|passphrase|pwd|secret|token|api[-_]?key|access[-_]?key|credential)s?["']?\s*[=:]\s*)(?:(?:bearer|basic|token)\s+)?)(` + notSecret + `|"""[^\n]*|\'\'\'[^\n]*|"[^"\n]*"?|'[^'\n]*'?|` + "`[^`\n]*`?" + `|[^\s"';&|(]*\([^\n]*|[^\s"';&|]+)`)
+	reCodeIs = regexp.MustCompile(`(?i)((?:[\w-]*(?:password|passwd|passphrase|[-_]pass|pwd|secret|token|api[-_]?key|access[-_]?key|credential)s?["']?\s*[=:]\s*)(?:(?:bearer|basic|token)\s+)?)(` + notSecret + `|"""[^\n]*|\'\'\'[^\n]*|"[^"\n]*"?|'[^'\n]*'?|` + "`[^`\n]*`?" + `|[^\s"';&|(]*\([^\n]*|[^\s"';&|]+)`)
 	reScheme = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization["']?\s*[:=,]\s*["']?|bearer\s+|basic\s+)(` + notSecret + `|[^\n"']+)`)
 	// The parser takes it for part of the command that it starts.
 	reSSHPass = regexp.MustCompile(`(\bsshpass\s+(?:-[ev]\s+)*-p\s*)(` + notSecret + `|'[^'\n]*'?|"[^"\n]*"?|[^\s"']+)`)
@@ -146,6 +146,24 @@ func HideInSetting(s string) string {
 	return hideIn(HidePasswords(s), ps)
 }
 
+// HideLimit is how much of a command HideInCommand reads. Past it, only the
+// general forms of a password are hidden.
+const HideLimit = maxPart
+
+// HideInCommand does the same for a whole command line, or a web address.
+func HideInCommand(s string) string {
+	cmds, _ := shell.Parse(s[:min(len(s), maxPart)])
+	var ps []*shell.Command
+	for i := range cmds {
+		ps = append(ps, &cmds[i])
+	}
+	for _, m := range reQueryKey.FindAllStringSubmatchIndex(s, -1) {
+		// In an address of its own there is no command to find it in.
+		ps = append(ps, &shell.Command{Assign: []string{"key=" + s[m[2]:m[3]]}})
+	}
+	return hideIn(HidePasswords(s), ps)
+}
+
 // HidePasswords does the same for text whose parts are not known.
 func HidePasswords(s string) string {
 	s = RedactSecrets(reKeyBody.ReplaceAllString(s, hidden), hidden)
@@ -158,4 +176,39 @@ func HidePasswords(s string) string {
 		}
 	}
 	return s
+}
+
+var (
+	reKeyBlock = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY.*?(?:-----END [A-Z ]*PRIVATE KEY[^\n]{0,5}|\z)`)
+	// Names that often hold passwords, but are too common for a rule to stop.
+	reSecretName = regexp.MustCompile(`(?i)(?:^|[/\\])(?:[^/\\]*\.env|credentials[^/\\]*\.(?:json|ya?ml|toml|ini|xml)|\.(?:npmrc|yarnrc\.yml|pypirc|netrc|pgpass|my\.cnf|git-credentials)|secrets?\.(?:json|ya?ml|toml|ini|env)|[^/\\]*\.tfstate(?:\.backup)?|[^/\\]*\.tfvars(?:\.json)?|\.envrc)$`)
+)
+
+// maxFileLine is how much of one line HideInFile reads.
+const maxFileLine = 16 << 10
+
+// HideInFile hides the passwords in the text of a file, and keeps its lines
+// where they are, up to 16 KB of each. Each line is read by itself, so that a short name in a web
+// address on one line is not taken out of all the others.
+func HideInFile(s string) string {
+	s = reKeyBlock.ReplaceAllStringFunc(s, func(k string) string { return hidden + strings.Repeat("\n", strings.Count(k, "\n")) })
+	var b strings.Builder
+	b.Grow(len(s))
+	for l := range strings.Lines(s) {
+		if len(l) <= maxFileLine {
+			b.WriteString(HidePasswords(l))
+			continue
+		}
+		// Each password in a line costs a pass over it. The last piece of what
+		// was read goes too, because the cut may have split a password.
+		l = strings.ToValidUTF8(HidePasswords(l[:maxFileLine]), "")
+		b.WriteString(strings.ToValidUTF8(l[:max(0, len(l)-1<<10)], "") + " ... (long line, cut here)\n")
+	}
+	return b.String()
+}
+
+// CredentialFile reports whether path looks like a file with passwords or keys
+// in it: by the rules, or by its name.
+func CredentialFile(path string) bool {
+	return !reSSHPublic.MatchString(path) && secretPath(path) != "" || reSecretName.MatchString(path)
 }

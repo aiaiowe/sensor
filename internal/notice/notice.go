@@ -87,7 +87,7 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		if l := headline(h, s); i > 0 && l != "" {
 			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Also: "), l)
 		}
-		why, next := h.Reason, h.Next()
+		why, next := h.Why(), h.Next()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			why, next = contact(res), ""
 		}
@@ -145,7 +145,7 @@ const NoRetry = " Do not retry this in another form. That includes a part of it.
 func Model(in *hook.Input, res rules.Result, decision string) string {
 	var parts []string
 	for i, h := range shown(res) {
-		t := h.Reason
+		t := h.Why()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			t = contact(res)
 		} else if a := h.Next(); a != "" && decision == "ask" {

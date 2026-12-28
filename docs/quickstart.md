@@ -113,8 +113,12 @@ rollback: [upgrade.md](upgrade.md).
 
 It prints the running version, a canary test (a harmless command the sensor
 must refuse), whether Claude Code is wired to the sensor, the last calls it
-blocked, and whether [Claude Code's own sandbox](sandbox.md) is on in this
-folder:
+blocked, the last alerts that were not blocked, how many calls it checked,
+blocked and asked about in the last 24 hours, whether the evidence log is
+[intact](watch.md#is-the-log-intact), and whether
+[Claude Code's own sandbox](sandbox.md) is on in this folder. The two lists hold
+parts of commands, file paths and web addresses, so read them before you paste
+them anywhere. The second list is shown only in a terminal, not into a pipe:
 
 ```
 RUNNING  aiaiowe-sensor 0.6.0 on http://127.0.0.1:47811
@@ -132,6 +136,9 @@ RECORD   What the installer changed on this machine, and why, is written down he
 Claude Code's own sandbox, in ~/src/app:
 OFF      Nothing turns it on, which is Claude Code's default. To turn it on: /sandbox
 ```
+
+To follow all of this live, with every Claude session on this machine:
+`aiaiowe-sensor watch` ([watch.md](watch.md)).
 
 The quotes are there so that you can paste the path into a shell. Claude Code
 [reads the file only from that place](https://code.claude.com/docs/en/managed-settings).

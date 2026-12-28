@@ -233,9 +233,18 @@ type Hit struct {
 	// Found is what set the rule off, most telling first. Shown to the
 	// person and the agent; never written to evidence or sent anywhere.
 	Found []Trigger `json:"-"`
+	// Shown, if set, takes the place of Reason on the screen: it names the
+	// one thing that was found. Static text; never written to evidence or
+	// sent anywhere, which get Reason.
+	Shown string `json:"-"`
 	// project: about the project's settings, not about this call.
 	project bool
+	// removes: it deletes what the rule is about.
+	removes bool
 }
+
+// Why is the reason as a person reads it.
+func (h Hit) Why() string { return cmp.Or(h.Shown, h.Reason) }
 
 // Next is what the person should do about this hit.
 func (h Hit) Next() string { return cmp.Or(h.Advice, Advice[h.RuleID]) }
@@ -280,6 +289,8 @@ type Result struct {
 	// Remember: a Yes to this ask answers exactly one question, whether
 	// NewHosts may be contacted, so it can be kept.
 	Remember bool
+	// onlyRemoves: the command holds nothing that could put a file back.
+	onlyRemoves bool
 }
 
 // maxRemember bounds how many hosts one Yes can approve. Nobody reads a
@@ -384,7 +395,7 @@ func (e *ConfigError) Error() string { return e.msg }
 var (
 	reRmRF       = regexp.MustCompile(`\brm\s+(?:-\S*\s+)*-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)[a-zA-Z]*\b|\brm\s+.*(?:--recursive|-r\b).*(?:--force|-f\b)|\brm\s+.*(?:--force|-f\b).*(?:--recursive|-r\b)`)
 	reRmTarget   = regexp.MustCompile(`(?:^|[\s'"\x60])(?:/|/\*|~|~/|~/\*|\$HOME|\$\{HOME\}|\$HOME/\*|\.\.|\*)(?:[\s;&|'")\x60]|$)`)
-	reDiskWipe   = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/dev/|>\s*/dev/(sd|nvme|disk|hd)\w*`)
+	reDiskWipe   = regexp.MustCompile(`\bmkfs(\.\w+)?\b|\bdd\b[^|;&]*\bof=/[/.]*dev/|>\s*/[/.]*dev/[/.]*(sd|nvme|disk|hd)\w*`)
 	rePipeShell  = regexp.MustCompile(`\b(curl|wget|fetch)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b`)
 	reForcePush  = regexp.MustCompile(`\bgit\s+push\b[^;&|]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)`)
 	reSSHHost    = regexp.MustCompile(`\b(?:ssh|scp|sftp|rsync)(?:\s[^;&|]*?)?\s(?:[\w.-]+@)?([a-zA-Z0-9][\w.-]*\.[a-zA-Z]{2,})(?::|\s|$)`)
@@ -510,6 +521,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	}
 	sort.Strings(r.DestHosts)
 	hideInSteps(r.Steps)
+	r.saysWhatRuns()
 	// Nothing shows yet that a person, and not a program, answers Cowork's
 	// questions, so a Yes there counts once.
 	// A Yes to a dialog that does not show the question counts once.
@@ -537,6 +549,13 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			facts.apps = false
 			facts.ids = slices.DeleteFunc(facts.ids, func(id string) bool { return id == EgressUpload })
 		}
+		r.onlyRemoves = facts.unread == nil && !slices.ContainsFunc(facts.cmds, func(c shell.Command) bool {
+			// A mv may bring in what it doesn't write out, and so may any > .
+			return !slices.Contains([]string{"rm", "unlink", "cd", "echo", "ls", "true"}, c.Name()) && !(c.Name() == "mv" && len(facts.cmds) == 1 && !strings.ContainsAny(cmd, "*?[{$`")) ||
+				slices.ContainsFunc(c.Redirs, func(d shell.Redir) bool {
+					return strings.Contains(d.Op, ">") && !copiesStream(d) && d.Target.Text != "/dev/null"
+				})
+		})
 		for _, id := range facts.ids {
 			e.hit(st, r, id)
 			r.found(id, facts.found[id]...)
@@ -555,6 +574,14 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		if facts.verb {
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == GuardTamper })
 			r.Hits[i].Reason = verbReason
+		}
+		if facts.marks {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == GuardTamper })
+			r.Hits[i].Reason = marksReason
+		}
+		if facts.unnamed {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == GuardTamper })
+			r.Hits[i].Reason = unnamedReason
 		}
 		if facts.apps {
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == EgressUpload })

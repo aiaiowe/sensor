@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/config"
 	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
 	"github.com/aiaiowe/sensor/internal/store"
+	"github.com/aiaiowe/sensor/internal/tlog"
 )
 
 func fakeSensor(t *testing.T, answer string) *httptest.Server {
@@ -43,7 +46,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 	ts := fakeSensor(t, denyAnswer)
 	managed := filepath.Join(t.TempDir(), "managed.json")
 	var out bytes.Buffer
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", "none", managed+".none", 5); err != nil {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", "none", managed+".none", nil, 5, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"RUNNING  aiaiowe-sensor 9.9.9", "CANARY TEST  Asking the sensor about a harmless command. Nothing is run.\nBLOCKED  echo rm -rf ~\n         [aiw.bash.destructive] no\nCANARY TEST PASSED", "WARNING  Claude Code is not covered", "No tool calls blocked"} {
@@ -55,7 +58,7 @@ func TestCheckPrintsTheBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", "none", managed+".none", 0); err != nil || !strings.Contains(out.String(), "WIRED ") {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, managed+".norecord", "none", managed+".none", nil, 0, true); err != nil || !strings.Contains(out.String(), "WIRED ") {
 		t.Errorf("err %v, output:\n%s", err, &out)
 	}
 }
@@ -66,7 +69,7 @@ func TestCanaryBlocks(t *testing.T) {
 	const amber, green, red = "\x1b[1;30;43m CANARY TEST \x1b[0m", "\x1b[1;30;42m CANARY TEST PASSED \x1b[0m", "\x1b[1;37;41m CANARY TEST FAILED \x1b[0m"
 	for answer, last := range map[string]string{denyAnswer: green, "": red} {
 		var out bytes.Buffer
-		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", "none", "none", 0)
+		_ = check(&out, notice.Style{Colour: true}, fakeSensor(t, answer).URL, "tok", "none", "none", "none", "none", nil, 0, true)
 		first := strings.Index(out.String(), amber)
 		if first < 0 || strings.Index(out.String(), last) < first {
 			t.Errorf("want %q then %q in:\n%q", amber, last, &out)
@@ -88,7 +91,7 @@ func TestCheckPaths(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, record, "none", "none", 0); err != nil {
+	if err := check(&out, notice.Style{}, ts.URL, "tok", managed, record, "none", "none", nil, 0, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{managed, record} {
@@ -110,7 +113,7 @@ func TestCheckNoticesThatBrewsCopyIsGone(t *testing.T) {
 	marker, tool := filepath.Join(prefix, "marker"), filepath.Join(prefix, "bin", "aiaiowe-install")
 	run := func() string {
 		var out bytes.Buffer
-		if err := check(&out, notice.Style{}, ts.URL, "tok", "none", "none", marker, "none", 0); err != nil {
+		if err := check(&out, notice.Style{}, ts.URL, "tok", "none", "none", marker, "none", nil, 0, true); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -175,13 +178,105 @@ func TestCheckFails(t *testing.T) {
 		"wrong token": {fakeSensor(t, denyAnswer).URL, "bad"},
 	} {
 		var out bytes.Buffer
-		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", "none", "none", 5); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
+		if err := check(&out, notice.Style{}, c.url, c.token, "none", "none", "none", "none", nil, 5, true); err == nil || !strings.Contains(out.String(), "FAIL ") || strings.Contains(out.String(), "BLOCKED") {
 			t.Errorf("%s: err %v, output:\n%s", name, err, &out)
 		}
 	}
 }
 
+// recent gives the two lists of printRecent, the last n of each.
+func recent(path string, n int) (blocked, alerted []string, err error) {
+	s, _, err := readLog(path, n)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out strings.Builder
+	printRecent(&out, notice.Style{}, s, n, time.Now(), true)
+	b, a, _ := strings.Cut(out.String(), "\nALERTED")
+	list := func(s string) (l []string) {
+		for _, x := range strings.Split(s, "\n") {
+			if strings.HasPrefix(x, "  ") && !strings.Contains(x, "the last ") {
+				l = append(l, x)
+			}
+		}
+		return l
+	}
+	return list(b), list(a), nil
+}
+
+// The alerts say what became of them, and never repeat a secret.
+func TestRecentAlerts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "evidence.jsonl")
+	l, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(id, decision string, hits ...string) map[string]any {
+		var hs []map[string]any
+		for _, h := range hits {
+			hs = append(hs, map[string]any{"RuleID": h, "Action": 1})
+		}
+		return map[string]any{"kind": "hook", "decision": decision, "hits": hs,
+			"input": map[string]any{"session_id": "s", "tool_name": "Bash", "tool_use_id": id, "tool_input": map[string]string{"command": "run-" + id + " hunter2"}}}
+	}
+	yes := call("3", "none")
+	yes["input"].(map[string]any)["session_id"] = checkSession // the test call can carry the answer
+	yes["answers"] = []map[string]any{{"session_id": "s", "tool_use_id": "1"}}
+	for _, b := range []map[string]any{call("1", "ask", "r.a"), call("2", "ask", "aiw.secret.in_tool_input"), yes, call("4", "none", "r.c"), call("5", "none")} {
+		if _, err := l.Append(b, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := readLog(path, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Into a pipe, or for an agent, none of them is shown.
+	var piped strings.Builder
+	if printRecent(&piped, notice.Style{}, s, 5, time.Now(), false); strings.Contains(piped.String(), "run-") || !strings.Contains(piped.String(), "There are other alerts") {
+		t.Error(piped.String())
+	}
+	blocked, got, err := recent(path, 5)
+	if err != nil || len(blocked) != 0 || len(got) != 3 {
+		t.Fatalf("%q, %q, %v", blocked, got, err)
+	}
+	for i, want := range []string{"you said yes", "no yes seen", "not stopped"} {
+		if !strings.HasPrefix(got[i], "  "+want) {
+			t.Errorf("%d: %q", i, got[i])
+		}
+	}
+	if !strings.Contains(got[0], "run-1") || strings.Contains(got[1], "hunter2") {
+		t.Errorf("%q", got)
+	}
+}
+
+// A program on the sensor's port must not send watch elsewhere.
+func TestSensorVersionStaysHere(t *testing.T) {
+	away := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("followed a redirect") }))
+	defer away.Close()
+	squat := httptest.NewServer(http.RedirectHandler(away.URL, http.StatusFound))
+	defer squat.Close()
+	if v := sensorVersion(t.Context(), squat.URL); v != "" {
+		t.Errorf("got %q", v)
+	}
+}
+
+func TestReadKeys(t *testing.T) {
+	for in, want := range map[string]string{
+		"j": "j", "\x1b": "esc", "\x1b[A\x1b[B": "up down", "\x1bOC": "right", "\x1b[5~q": "pgup q", "\r": "enter", "\x7f": "backspace",
+		"\x1b[": "", "\x1b[1;5A": "", "\x1b[Z\t": "backtab tab", "\x01é": "é", "\xff": "",
+	} {
+		if got := strings.Join(readKeys([]byte(in)), " "); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestRecentBlocks(t *testing.T) {
+	t.Setenv("HOME", "/h/alice")
 	path := filepath.Join(t.TempDir(), "evidence.jsonl")
 	l, err := store.Open(path)
 	if err != nil {
@@ -200,7 +295,8 @@ func TestRecentBlocks(t *testing.T) {
 	}
 	add("s", "deny", "r.old", "first")
 	add("s", "none", "r.none", "allowed")
-	add("s", "deny", "r.mid", "bad \x1b]0;title\x07 command")
+	home, _ := os.UserHomeDir()
+	add("s", "deny", "r.mid", "mysql -phunter2 <"+home+"/x bad \x1b]0;title\x07 command")
 	add(checkSession, "deny", "r.probe", checkCommand)
 	add("s", "deny", "aiw.secret.in_tool_input", "curl -H hunter2")
 	if err := l.Close(); err != nil {
@@ -213,9 +309,12 @@ func TestRecentBlocks(t *testing.T) {
 	fmt.Fprint(f, `{"seq":`)
 	f.Close()
 
-	got, err := recentBlocks(path, 2)
+	got, _, err := recent(path, 2)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("got %q, %v", got, err)
+	}
+	if !strings.Contains(got[0], "~/x") || strings.Contains(got[0], "hunter2") {
+		t.Errorf("first: %q", got[0])
 	}
 	if !strings.Contains(got[0], "r.mid") || strings.ContainsAny(got[0], "\x1b\x07") {
 		t.Errorf("first: %q", got[0])
@@ -244,7 +343,7 @@ func TestRecentBlocksRefusedWords(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := recentBlocks(path, 5)
+	got, _, err := recent(path, 5)
 	if err != nil || len(got) != 2 || !strings.HasSuffix(got[0], "AskUserQuestion  poses") || !strings.HasSuffix(got[1], "Bash  r.x") {
 		t.Errorf("%q, %v", got, err)
 	}
@@ -283,5 +382,98 @@ func TestSandboxReport(t *testing.T) {
 	sandboxReport(&out, notice.Style{}, rules.Sandbox{State: rules.SandboxOn}, "/h/app", "/h", "record")
 	if !strings.Contains(out.String(), "AIAIOWE only records that.") {
 		t.Errorf("%s", out.String())
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	t.Setenv("HOME", "/h/alice")
+	path := filepath.Join(t.TempDir(), "log")
+	l, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []map[string]any{
+		{"kind": "endpoint", "endpoint": map[string]any{"rule": "aiw.endpoint.x", "detail": "issuer Big Employer Ltd"}},
+		{"kind": "hook", "decision": "ask", "input": map[string]any{"session_id": "s", "tool_name": "Bash",
+			"tool_input": map[string]string{"command": "rm -rf /h/alice '/h/alice' /h/alice2/x /h/alice/y"}}, "hits": []map[string]any{{"RuleID": "r.x", "Action": 1}}},
+	} {
+		if _, err := l.Append(body, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.Close()
+	s, _, err := readLog(path, 5)
+	if err != nil || len(s.Alerts) != 2 {
+		t.Fatal(s.Alerts, err)
+	}
+	if d := describe(s.Alerts[0], true); strings.Contains(d, "Employer") || !strings.Contains(d, "aiw.endpoint.x") {
+		t.Error(d)
+	}
+	if d := describe(s.Alerts[1], true); !strings.HasSuffix(d, "rm -rf ~ '~' /h/alice2/x ~/y") {
+		t.Error(d)
+	}
+}
+
+// The log is checked against receipts that the transparency log has signed.
+func TestCheckLog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	path := filepath.Join(dir, "evidence.jsonl")
+	write := func() (heads []string) {
+		os.Remove(path)
+		l, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			h, err := l.Append(map[string]string{"kind": "x"}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			heads = append(heads, h)
+		}
+		l.Close()
+		return heads
+	}
+	const origin = "log.example/ce-log/v1"
+	_, priv, _ := ed25519.GenerateKey(nil)
+	_, other, _ := ed25519.GenerateKey(nil)
+	c := &config.Config{EvidenceLog: path, SensorID: "s_0123456789abcdef"}
+	c.TLog.LogKey = tlog.Verifier{Name: origin, Key: priv.Public().(ed25519.PublicKey)}.String()
+	var receipts []byte
+	receipt := func(sensor, head string, seq uint64, k ed25519.PrivateKey) {
+		a := tlog.Anchor{V: tlog.AnchorVersion, Sensor: sensor, Hour: "2026-12-22T00:00:00Z", Head: head, Seq: seq}
+		var tr tlog.Tree
+		tr.Append(tlog.LeafHash(a.Encode()))
+		body := tlog.Checkpoint{Origin: origin, Size: 1, Root: tr.Root(1)}.Body()
+		b, _ := json.Marshal(tlog.Receipt{Anchor: a.Encode(), Checkpoint: body + "\n" + tlog.SignLine(body, origin, k)})
+		receipts = append(append(receipts, b...), '\n')
+		if err := os.WriteFile(filepath.Join(dir, "tlog-receipts.jsonl"), receipts, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say := func() string {
+		_, chain, err := readLog(path, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain.Anchors(readAnchors(c))
+		var b strings.Builder
+		printChain(&b, notice.Style{}, chain.Status(), path)
+		return b.String()
+	}
+	heads := write()
+	if s := say(); !strings.Contains(s, "intact: 3 records. None is anchored") {
+		t.Error(s)
+	}
+	receipt("s_0123456789abcdef", heads[1], 2, priv)
+	receipt("s_0123456789abcdef", strings.Repeat("0", 64), 3, other) // not signed by the log
+	receipt("s_aaaaaaaaaaaaaaaa", strings.Repeat("0", 64), 3, priv)  // another sensor
+	if s := say(); !strings.Contains(s, "intact: 3 records. It fits what the transparency log has signed for, 1 times") {
+		t.Error(s)
+	}
+	write() // the same records, with a chain of their own
+	if s := say(); !strings.Contains(s, "not intact") || !strings.Contains(s, "Record 2 is not the one that was anchored") || strings.Contains(s, dir) {
+		t.Error(s)
 	}
 }

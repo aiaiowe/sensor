@@ -52,7 +52,7 @@ right.
 | `/usr/local/libexec/aiaiowe/` | The launcher, the uninstaller, and the version before the last upgrade | root |
 | Homebrew only: `$(brew --prefix)/etc/aiaiowe-sensor/` | The note for `brew uninstall` | you |
 | macOS: `~/Library/LaunchAgents/uk.aiaiowe.sensor.plist`<br>Linux: `~/.config/systemd/user/aiaiowe-sensor.service` | Starts the sensor when you log in | you |
-| `~/.aiaiowe/` | Settings, keys, evidence log | you |
+| `~/.aiaiowe/` | Settings, keys, evidence log, marks from `review` | you |
 | `~/.claude/settings.json` | One added line: the token for the sensor | you |
 | macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls, prompts and [finished replies](replies.md) to the sensor and allows no other hooks | root |
 | `/var/log/aiaiowe-changes.log` | The record of all this | root |

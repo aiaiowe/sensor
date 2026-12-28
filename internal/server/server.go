@@ -120,6 +120,8 @@ type evidenceBody struct {
 	LatencyUS int64     `json:"latency_us"`
 	Actor     string    `json:"actor,omitempty"`
 	Run       string    `json:"run,omitempty"`
+	// Version is the sensor that decided (kind "hook").
+	Version string `json:"sensor_version,omitempty"`
 	// Entrypoint is how Claude Code was started, in its own words. Cowork
 	// marks a Cowork task of the desktop app on this computer.
 	Entrypoint string       `json:"entrypoint,omitempty"`
@@ -356,7 +358,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		answered := s.answers.take()
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Answers: answered, Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor, Version: s.Version,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {

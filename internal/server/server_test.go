@@ -229,6 +229,18 @@ func TestCoverageGapRaised(t *testing.T) {
 	}
 }
 
+// A replay has to know which version gave an answer.
+func TestEvidenceNamesTheVersion(t *testing.T) {
+	r := newRig(t, false)
+	r.srv.Version = "9.9.9"
+	r.post(t, "/v0/hook/pre-tool-use", map[string]any{"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": map[string]any{"command": "ls"}}, token)
+	_ = r.srv.Evidence.Sync()
+	ev, _ := os.ReadFile(filepath.Join(r.dir, "evidence.jsonl"))
+	if !strings.Contains(string(ev), `"sensor_version":"9.9.9"`) || strings.Contains(r.spool.String(), "9.9.9") {
+		t.Errorf("evidence %s\negress %s", ev, r.spool)
+	}
+}
+
 func TestEvidenceChainIntact(t *testing.T) {
 	r := newRig(t, false)
 	for _, c := range []string{"ls", "rm -rf /", "curl https://x.example"} {

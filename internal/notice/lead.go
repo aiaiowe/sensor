@@ -148,13 +148,19 @@ func spell(s string, ok func(rune) bool) (string, bool) {
 	return b.String(), odd
 }
 
-// middle shortens s to about limit runes, keeping the last tail of them.
+// middle shortens s to about limit runes, keeping the last tail of them. The
+// end starts at a whole word or folder if it can, so that the two parts don't
+// read as one.
 func middle(s string, limit, tail int) string {
 	r := []rune(s)
 	if len(r) <= limit {
 		return s
 	}
-	return string(r[:limit-tail]) + " [...] " + string(r[len(r)-tail:])
+	end := r[len(r)-tail:]
+	if i := slices.IndexFunc(end, func(c rune) bool { return c == ' ' || c == '/' }); i >= 0 && i < tail/2 {
+		end = end[i:]
+	}
+	return strings.TrimSpace(string(r[:limit-tail])) + " [...] " + strings.TrimSpace(string(end))
 }
 
 // bySeverity puts the most serious hit first.
@@ -172,14 +178,9 @@ const quoteWidth = 62 // with a label and the bar, under 80 columns
 func Quote(s string) []string {
 	var out []string
 	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
-		words := strings.Split(strings.ReplaceAll(line, "\t", "    "), " ")
-		for i, w := range words {
-			mixed := strings.ContainsFunc(w, func(r rune) bool { return r < 0x80 && unicode.IsLetter(r) })
-			words[i], _ = spell(w, func(r rune) bool { return unicode.IsPrint(r) && !unicode.Is(unicode.Mn, r) && !(mixed && lookAlike(r)) })
-		}
 		var b strings.Builder
 		width := 0
-		for _, r := range strings.Join(words, " ") {
+		for _, r := range Plain(line) {
 			n := 1
 			if r >= 0x1100 {
 				n = 2 // may take two columns
@@ -195,4 +196,15 @@ func Quote(s string) []string {
 		out = append(out, "| "+b.String())
 	}
 	return out
+}
+
+// Plain is one line of text that someone else wrote, with hidden and look-alike
+// characters spelled out and nothing left away.
+func Plain(line string) string {
+	words := strings.Split(strings.ReplaceAll(line, "\t", "    "), " ")
+	for i, w := range words {
+		mixed := strings.ContainsFunc(w, func(r rune) bool { return r < 0x80 && unicode.IsLetter(r) })
+		words[i], _ = spell(w, func(r rune) bool { return unicode.IsPrint(r) && !unicode.Is(unicode.Mn, r) && !(mixed && lookAlike(r)) })
+	}
+	return strings.Join(words, " ")
 }

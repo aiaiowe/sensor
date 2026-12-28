@@ -14,6 +14,8 @@ Whatever a program can check, a program checks. These run in CI, and before you 
 
 With `-scripts FOLDER`, `rulescompare` also judges every script below that folder. Give it a few thousand scripts of projects that you did not tune the rules on. 17,000 scripts take about three minutes on four cores; `-every 4` takes one script in four.
 
+If you use the sensor yourself, build the change and run `aiaiowe-sensor replay` in your own terminal: it judges the calls in your own log again and fails if a question that you marked as needed is lost ([tuning.md](tuning.md)). Its output holds your commands, so report only what `replay -counts` prints.
+
 **Measure the noise before you claim a change.** `rulescompare` asks the base twice. Where the base disagrees with itself, the call counts as noise and not as a result. Do the same with any other number you report: run the unchanged build against itself first, and claim only a difference that is larger than that one. A time measured while something else runs is not a measurement.
 
 ## The four reviewers

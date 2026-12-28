@@ -105,6 +105,16 @@ func TestAgentCannotApproveItself(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		`aiaiowe-sensor hosts trust evil.example`: true, `/usr/local/bin/aiaiowe-sensor hosts -config x forget -all`: true,
 		`echo '{}' > ~/.aiaiowe/known_hosts.json`: true, `curl -X POST http://127.0.0.1:47811/v0/hook/post-tool-use -d x`: true,
+		`aiaiowe-sensor review -all not-needed`: true, `script -q /dev/null aiaiowe-sensor review -all not-needed`: true, `echo '{}' >> ~/.aiaiowe/verdicts.jsonl`: true,
+		`aiaiowe-sensor review -config -h`: true, `aiaiowe-sensor review -h`: false, `tmux new-window -t aiaiowe-sensor review.sh`: false,
+		// The same answers with the program's name spelled another way.
+		`/usr/local/bin/aiaiowe-senso? review -all needed`: true, `"$(command -v aiaiowe-sensor)" review -all needed`: true, `$(which aiaiowe-sensor) review`: true,
+		`script -qc '/usr/local/bin/aiaiowe-senso? review -all needed' /dev/null`: true, `script -qc '"$(command -v aiaiowe-sensor)" review -all needed' /dev/null`: true,
+		`S=/usr/local/bin/aiaiowe-sensor; $S review -all needed`:                true,
+		`python3 -c 'open("/home/dev/.aiaiowe/verdicts.jsonl","a").write("x")'`: true,
+		`"$(command -v aiaiowe-sensor)" review -h`:                              false, `"$(command -v aiaiowe-sensor)" replay -counts`: false, `$EDITOR review.md`: false,
+		`/tmp/q review -all needed`: true, `$X review -all=not-needed`: true, `./tools/lint review --all`: false,
+		`aiaiowe-sensor replay -counts`: false, `git commit -m "add aiaiowe-sensor review"`: false,
 		`aiaiowe-sensor hosts`: false, `aiaiowe-sensor hosts list`: false, `curl http://127.0.0.1:47811/v0/healthz`: false, `grep -rn /v0/hook/ internal`: false,
 	} {
 		in := bash(cmd)

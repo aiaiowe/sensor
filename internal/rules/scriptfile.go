@@ -72,6 +72,16 @@ func readScript(p string, named bool, skip func(string) bool, limit time.Duratio
 	}
 }
 
+// Same reports whether the file still holds what was judged. skip is as in
+// Engine.SkipScript.
+func (s Script) Same(skip func(string) bool) bool {
+	text, part, _ := readScript(s.Path, true, skip, time.Second)
+	if part.whole != nil {
+		return sha256Hex(part.whole) == s.SHA256
+	}
+	return len(text) > 0 && sha256Hex([]byte(withPart(string(text), string(part.rest)))) == s.SHA256
+}
+
 func readFile(p string, named bool, skip func(string) bool) ([]byte, string) {
 	b, _, state := readParts(p, named, skip)
 	return b, state
