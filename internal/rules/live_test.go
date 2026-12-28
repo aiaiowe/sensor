@@ -328,7 +328,8 @@ func TestLocalCluster(t *testing.T) {
 		t.Error("no file, but no question")
 	}
 	write(kindFile)
-	for _, cmd := range []string{`kubectl apply -f x`, `kubectl -n web set image deploy/web web=1`, `helm upgrade --install web .`, `kubectl --context kind-dev apply -f x`, `make build && kubectl --context kind-dev apply -f x`, `kubectl config current-context && kubectl apply -f x`, `kubectl config get-contexts; kubectl apply -f x`, `kubectl config set-context --current --namespace=web && kubectl apply -f x`} {
+	for _, cmd := range []string{`kubectl apply -f x`, `kubectl -n web set image deploy/web web=1`, `helm upgrade --install web .`, `kubectl --context kind-dev apply -f x`, `make build && kubectl --context kind-dev apply -f x`, `kubectl config current-context && kubectl apply -f x`, `kubectl config get-contexts; kubectl apply -f x`, `kubectl config set-context --current --namespace=web && kubectl apply -f x`,
+		`for s in api web; do TAG=$s kubectl apply -f k8s/$s.yaml; done`, `if HELM_CACHE_HOME=$PWD/.cache helm upgrade --install web .; then echo ok; fi`, `time KUBECTL_EXTERNAL_DIFF=/usr/bin/diff kubectl apply -f x`} {
 		if asks(here, cmd) {
 			t.Errorf("asks: %q", cmd)
 		}
@@ -338,6 +339,7 @@ func TestLocalCluster(t *testing.T) {
 		`kubectx prod; kubectl apply -f x`, `KUBECONFIG=p kubectl apply -f x`, `export KUBECONFIG=p; kubectl apply -f x`, `kubectl --kubeconfig p apply -f x`, `kubectl -s https://x apply -f x`, `. ./env && kubectl apply -f x`,
 		`aws eks update-kubeconfig --name prod && kubectl apply -f x`, `gcloud container clusters get-credentials p; kubectl apply -f x`, `./use-prod.sh && kubectl apply -f x`, `sh use.sh; kubectl apply -f x`, `ssh web kubectl apply -f x`, `terraform apply`, `cp p ~/.kube/config && kubectl apply -f x`, `make env && kubectl apply -f x`, `python3 setup.py && kubectl apply -f x`, `kubectl config view --raw > ~/.kube/config && kubectl apply -f x`,
 		`kubectl config set-context --current --namespace=web --cluster=prod && kubectl apply -f x`, `bash -lc 'kubectl --context kind-dev apply -f x'`,
+		`time KUBECONFIG=/x/prod kubectl apply -f x`, `time A=/x ./use-prod.sh && kubectl apply -f x`, `time A=/x jq . f && kubectl apply -f x`, `./use-prod.sh; time A=/x kubectl apply -f x`,
 	} {
 		if !asks(here, cmd) {
 			t.Errorf("no question: %q", cmd)

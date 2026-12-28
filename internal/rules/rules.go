@@ -241,6 +241,8 @@ type Hit struct {
 	project bool
 	// removes: it deletes what the rule is about.
 	removes bool
+	// risk, if set, takes the place of Risk[RuleID].
+	risk string
 }
 
 // Why is the reason as a person reads it.
@@ -268,6 +270,9 @@ type Result struct {
 	Scripts []Script
 	// Steps say what the parts of the command do. Local only.
 	Steps []Step
+	// Tips are suggestions for the person. They change no answer, and they are
+	// local only: a tip is no rule hit.
+	Tips []string
 	// Unverified: the command turns off TLS or SSH identity checks, so
 	// earlier approvals were not used.
 	Unverified bool
@@ -590,7 +595,11 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		if facts.unread != nil {
 			e.unread(st, r, facts.unread.Near, unreadReason, unreadAdvice)
 		}
-		e.checkSecretPath(st, r, facts.visible)
+		if e.checkSecretPath(st, r, facts.visible) && facts.unread == nil && signsIn(facts.cmds, facts.visible) {
+			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == SecretPathAccess })
+			r.Hits[i].Shown, r.Hits[i].Advice, r.Hits[i].risk = signInReason, signInAdvice, signInRisk
+		}
+		r.Tips = tips(facts.cmds)
 		r.Unverified = facts.unverified
 		e.checkHosts(st, r, facts.hosts)
 		e.checkOpened(st, in, r)

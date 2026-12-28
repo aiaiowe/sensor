@@ -20,10 +20,16 @@ import (
 
 // Step is one part of a command and what it does. Part is text that the agent
 // wrote: clean it before display. Does is ours. Local only.
-type Step struct{ Part, Does string }
+type Step struct {
+	Part, Does string
+	In         string // the script that holds it, or "" for the command itself
+	sub        bool   // about an option of the step before it
+}
 
 const (
 	unknownProgram = "AIAIOWE doesn't know this program, so it can't say what this does."
+	readScripts    = "Runs a script. AIAIOWE shows the live changes that it knows in it, with the script's name. The script may do more."
+	givenValue     = "What the command gives the script, which may change it."
 	unknownUse     = "AIAIOWE knows this program, but not what it does here."
 	unknownFlags   = "AIAIOWE can't say what this option changes."
 	unknownArgs    = "The rest of its input comes from the command before it, so AIAIOWE can't say all that it acts on."
@@ -104,7 +110,7 @@ func explain(cmds []shell.Command) []Step {
 	var out []Step
 	for i := range cmds {
 		c := started(&cmds[i])
-		if len(c.Args) == 0 && len(c.Redirs) == 0 {
+		if cmds[i].Again || len(c.Args) == 0 && len(c.Redirs) == 0 {
 			continue
 		}
 		out = append(out, explainOne(c)...)
@@ -126,6 +132,62 @@ func hideInSteps(s []Step) {
 	}
 }
 
+// inScript says that the steps are those of a script.
+func inScript(name string, s []Step, fill func(string) string) []Step {
+	given := -1 // the step that holds the values, all in one
+	var out []Step
+	for _, x := range s {
+		x.In = name
+		if fill != nil && x.Does == unknownValue {
+			if v := fill(x.Part); v != "" {
+				x.Part, x.Does = x.Part+" = "+v, givenValue
+				if given >= 0 {
+					out[given].Part += ", " + x.Part
+					continue
+				}
+				given = len(out)
+			}
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// nameScripts says of a program that is a script, and was read, that it is one.
+// Only if a change was found in it: "nothing found" could sound like "safe".
+func (w *scriptWalk) nameScripts(cmds []shell.Command, refs []scriptRef) {
+	for _, s := range refs {
+		if !w.live[s.path] || s.by >= len(cmds) {
+			continue
+		}
+		c := started(&cmds[s.by])
+		part := hideIn(c.Text(), []*shell.Command{c})
+		for i := range w.r.Steps {
+			if x := &w.r.Steps[i]; x.Does == unknownProgram && x.In == "" && x.Part == part {
+				x.Does = readScripts
+			}
+		}
+	}
+}
+
+// changesFirst moves the parts that change something live to the front, each
+// with what is said about its options.
+func changesFirst(s []Step) []Step {
+	var first, rest []Step
+	live := false
+	for _, x := range s {
+		if !x.sub {
+			live = liveText[x.Does]
+		}
+		if live {
+			first = append(first, x)
+		} else {
+			rest = append(rest, x)
+		}
+	}
+	return append(first, rest...)
+}
+
 func limitSteps(s []Step) []Step {
 	more := false
 	s = slices.DeleteFunc(s, func(x Step) bool {
@@ -133,14 +195,17 @@ func limitSteps(s []Step) []Step {
 		return x.Does == moreSteps
 	})
 	if len(s) <= maxSteps && !more {
-		return s
+		return s // in the order in which they run
 	}
+	s = changesFirst(s)
 	// First one of each kind of live change, so that nothing pushes it out,
-	// then the other changes, then the rest. They stay in their order.
+	// then the other changes, then the rest, and options we do not know last.
 	rank := make([]int, len(s))
 	seen := map[string]bool{}
 	for i, x := range s {
 		switch {
+		case x.Does == unknownFlags:
+			rank[i] = 3
 		case !liveText[x.Does]:
 			rank[i] = 2
 		case seen[x.Does]:
@@ -149,7 +214,7 @@ func limitSteps(s []Step) []Step {
 		seen[x.Does] = true
 	}
 	keep := map[int]bool{}
-	for r := 0; r < 3; r++ {
+	for r := range 4 {
 		for i := range s {
 			if rank[i] == r && len(keep) < maxSteps-1 {
 				keep[i] = true
@@ -162,7 +227,7 @@ func limitSteps(s []Step) []Step {
 			out = append(out, x)
 		}
 	}
-	return append(out, Step{"", moreSteps})
+	return append(out, Step{Does: moreSteps})
 }
 
 var liveText = func() map[string]bool {
@@ -177,7 +242,7 @@ func explainOne(c *shell.Command) (out []Step) {
 	n := c.Name()
 	does, known := whatItDoes(c)
 	if len(c.Args) > 0 {
-		out = append(out, Step{c.Text(), does})
+		out = append(out, Step{Part: c.Text(), Does: does})
 	}
 	if known {
 		prog := strings.TrimSuffix(n, ".exe")
@@ -199,27 +264,27 @@ func explainOne(c *shell.Command) (out []Step) {
 				i = len(c.Args)
 				continue
 			case t == shell.XArgs:
-				out = append(out, Step{"xargs", unknownArgs})
+				out = append(out, Step{Part: "xargs", Does: unknownArgs, sub: true})
 				continue
 			case !strings.HasPrefix(t, "-") || len(t) == 1:
 				if strings.ContainsAny(t, "$`") {
-					out = append(out, Step{t, unknownValue})
+					out = append(out, Step{Part: t, Does: unknownValue, sub: true})
 				}
 				continue
 			}
 			name, _, given := strings.Cut(t, "=")
 			if d := option(name); d != "" {
-				out = append(out, Step{t, d})
+				out = append(out, Step{Part: t, Does: d, sub: true})
 			} else if targetFlags[name] == "" && shortTargets[n][name] == "" && !(n == "aws" && reAWSName.MatchString(name)) && liveTools[n] {
 				odd = append(odd, name)
 			}
 			if !given && (liveValueFlags[name] || option(name) != "") && i+1 < len(c.Args) && !strings.HasPrefix(c.Args[i+1].Text, "-") && strings.ContainsAny(c.Args[i+1].Text, "$`") {
 				i++
-				out = append(out, Step{c.Args[i].Text, unknownValue})
+				out = append(out, Step{Part: c.Args[i].Text, Does: unknownValue, sub: true})
 			}
 		}
 		if len(odd) > 0 {
-			out = append(out, Step{strings.Join(odd, ", "), unknownFlags})
+			out = append(out, Step{Part: strings.Join(odd, ", "), Does: unknownFlags, sub: true})
 		}
 	}
 	for _, r := range c.Redirs {
@@ -228,9 +293,9 @@ func explainOne(c *shell.Command) (out []Step) {
 		}
 		switch {
 		case strings.Contains(r.Op, ">>"):
-			out = append(out, Step{r.Op + " " + r.Target.Text, "Adds the output to this file."})
+			out = append(out, Step{Part: r.Op + " " + r.Target.Text, sub: len(c.Args) > 0, Does: "Adds the output to this file."})
 		case strings.Contains(r.Op, ">"):
-			out = append(out, Step{r.Op + " " + r.Target.Text, "Writes the output to this file, over what is there."})
+			out = append(out, Step{Part: r.Op + " " + r.Target.Text, sub: len(c.Args) > 0, Does: "Writes the output to this file, over what is there."})
 		}
 	}
 	// The agent may never have seen what is in a script.

@@ -125,17 +125,23 @@ func movesTarget(cmds []shell.Command, text string) move {
 		if setsTarget(c) || liveTools[toolName(n)] && len(c.Args) == 1 && definedIn(text, c.Args[0].Src) {
 			return shellMoved
 		}
+		if movesFile(c) {
+			m = fileMoved // ./setup.sh && kubectl apply
+		}
 		switch {
 		case n == "source" || n == "." || n == "eval" || n == "alias", n == "ssh", n == "docker" && c.Has("exec", "run"),
 			shell.IsShell(n) && slices.ContainsFunc(c.Args[1:], func(a shell.Word) bool { return reLoginShell.MatchString(a.Text) }):
 			return shellMoved
-		case liveTools[toolName(n)]:
-		case shell.IsShell(n), startsCode[n],
-			len(c.Args) > 0 && strings.ContainsAny(c.Args[0].Text, "/$`") && !strings.HasPrefix(c.Args[0].Text, "/usr/") && !strings.HasPrefix(c.Args[0].Text, "/opt/homebrew/"):
-			m = fileMoved // ./setup.sh && kubectl apply
 		}
 	}
 	return m
+}
+
+// movesFile reports that c runs a program that could change any file.
+func movesFile(c *shell.Command) bool {
+	n := c.Name()
+	return !liveTools[toolName(n)] && (shell.IsShell(n) || startsCode[n] ||
+		len(c.Args) > 0 && strings.ContainsAny(c.Args[0].Text, "/$`") && !strings.HasPrefix(c.Args[0].Text, "/usr/") && !strings.HasPrefix(c.Args[0].Text, "/opt/homebrew/"))
 }
 
 // definedIn finds name(), as it is spelled there.

@@ -458,6 +458,8 @@ later() {
 docs=https://github.com/aiaiowe/sensor/blob/main/docs
 # before_16 VERSION: it is older than 0.16.
 before_16() { case "${1#v}" in 0.[0-9].*|0.1[0-5].*|unknown) return 0 ;; esac; return 1; }
+# before_17 VERSION: the same for 0.17.
+before_17() { before_16 "$1" || case "${1#v}" in 0.16.*) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -465,6 +467,22 @@ checks() {
   if [ "$images" -eq 1 ]; then image_checks "$1" "$2"; fi
   if [ "$boxes" -eq 1 ]; then box_checks "$1" "$2"; fi
   if [ "$lives" -eq 1 ]; then live_checks "$1" "$2"; fi
+  if ! before_17 "$ver"; then tip_checks "$1" "$2"; fi
+}
+# tip_checks FIRST NEXT: what came with 0.17.
+tip_checks() {
+  if [ -n "$old_ver" ] && ! before_17 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  echo "$1$(mark "$3")once in a session, a command that lends your ssh keys to a server"
+  echo "$2(ssh -A) gets a tip next to it. It stops nothing, and has no switch of"
+  echo "$2its own: $docs/explanations.md"
+  if [ -n "$old_ver" ] && [ "$3" -eq 0 ]; then
+    echo "$1NEW: more ways to write a command are read, also in scripts, so the"
+    echo "$2sensor's rules can ask about or refuse commands that went through"
+    echo "$2before. Where nobody can answer, as with claude -p, a question is a"
+    echo "$2refusal."
+    echo "$2How to change a rule: $docs/detection.md"
+    echo "$1NEW: a question about a deploy script shows what the script is given"
+  fi
 }
 # live_checks FIRST NEXT: about commands that change something that is running.
 live_checks() {
@@ -723,6 +741,9 @@ gone_checks() {
   if [ "$lives" -eq 0 ] && [ "$old_lives" -eq 1 ]; then
     echo "$1$ver does not ask before a command changes something that is running,"
     echo "$2such as terraform apply. It still asks about terraform destroy"
+  elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then
+    echo "$1$ver gives no tip on ssh -A, and reads fewer ways to write a"
+    echo "$2command"
   fi
 }
 # about_vars FIRST NEXT: variables that could stop or bend that program.
@@ -1105,6 +1126,7 @@ about_checks() {
      aiaiowe-sensor check lists what was blocked and what was let through
 EOF
   fi
+  if before_17 "$old_ver" && ! before_17 "$ver" && [ "$managed_new" = no ]; then tip_checks '  -  ' '     '; fi
   # Else what_you_notice says it.
   if [ "$managed_new" = no ]; then
     if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi
@@ -1525,6 +1547,8 @@ if [ "$boxes" -eq 1 ] && [ "$old_boxes" -eq 0 ]; then note "new check: commands 
 elif [ "$boxes" -eq 0 ] && [ "$old_boxes" -eq 1 ]; then note "$ver does not check for commands that leave Claude Code's own sandbox, projects whose settings loosen it, or hosts that a command asks it to open"; fi
 if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then note "new check: commands that change something that is running, such as terraform apply. Where nobody can answer, they are refused, unless your settings only record them. The sensor reads the names and addresses in the file that kubectl uses. Why, how to name test accounts, and how to turn it off: $docs/live-changes.md"
 elif [ "$lives" -eq 0 ] && [ "$old_lives" -eq 1 ]; then note "$ver does not check for commands that change something that is running"; fi
+if [ -n "$old_ver" ] && before_17 "$old_ver" && ! before_17 "$ver"; then note "new: a tip next to a command that lends your ssh keys to a server; it stops nothing: $docs/explanations.md. More ways to write a command are read, also in scripts, so the rules can ask about or refuse commands that went through before; where nobody can answer, a question is a refusal: $docs/detection.md"
+elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then note "$ver gives no tip on ssh -A, and reads fewer ways to write a command"; fi
 gap='every command is refused, and file reads and edits, prompts and replies are not checked'
 case "$now_sends:$then_sends" in
   itself:program)

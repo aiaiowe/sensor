@@ -91,6 +91,10 @@ file, and Linux packages that a command installs, are compared with the list of
 known-bad ones. The log on your machine shows which questions you said yes to
 ([how this works, and how to turn it off](dockerfiles.md)).
 
+Once in a session, a command that lends the keys in your ssh-agent to a server
+(`ssh -A`) gets a tip next to it. A tip stops nothing and asks nothing
+([tips](explanations.md#tips)).
+
 ### Or with Homebrew (macOS)
 
 ```sh

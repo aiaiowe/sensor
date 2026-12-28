@@ -333,6 +333,8 @@ printed "NEW: the sensor reads the Dockerfiles that the agent writes" "scrambled
 printed "NEW: Claude Code starts the sensor's program for each check"
 grep -qF hook-send "$managed" || fail "the checks do not go through the sensor's program"
 printed "NEW: more commands are refused: mkswap, mke2fs and sfdisk on a disk"
+printed "NEW: once in a session, a command that lends your ssh keys to a server" "NEW: more ways to write a command are read, also in scripts"
+recorded "new: a tip next to a command that lends your ssh keys to a server"
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"
 grep -qF '"CLAUDE_CODE_SHELL_PREFIX": ""' "$managed" || fail "no pins"

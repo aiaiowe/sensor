@@ -144,6 +144,11 @@ func cmdHookEval(args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}
 	if res.Action < rules.ActionAsk {
+		// It keeps no state, so the tip comes with each such command.
+		if len(res.Tips) > 0 && !*unattended {
+			return json.NewEncoder(os.Stdout).Encode(hook.NoticeOutput{SystemMessage: notice.Tip(res.Tips,
+				notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))}) + versionSuffix()})
+		}
 		return nil // nothing to object to: allow the call to proceed
 	}
 	decision := res.Action.String()

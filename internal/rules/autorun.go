@@ -528,10 +528,17 @@ func (e *Engine) startsLater(st *engineState, cmds []shell.Command, cwd string, 
 		}
 	}
 	found = false
+	before := false
 	for i := range cmds {
+		wrote := line.wrote
+		if i > 0 && cmds[i-1].Again { // the same command, read another way
+			line.wrote = before
+		}
+		before = wrote
 		if targets[i] = e.startTargets(st, &cmds[i], cwd, line, until); len(targets[i]) > 0 {
 			found = true
 		}
+		line.wrote = wrote
 		line.note(&cmds[i], cwd)
 	}
 	if !found {
@@ -597,6 +604,9 @@ func (e *Engine) startsLater(st *engineState, cmds []shell.Command, cwd string, 
 func (e *Engine) writesStart(st *engineState, s *startFile, cmds []shell.Command, i int, at string, wrote map[string]string, from []source, cwd string, until time.Time) (note string, ok bool) {
 	if s.sign == nil {
 		return "", true
+	}
+	if i > 0 && cmds[i-1].Again { // the same command, read another way
+		cmds, i = slices.Delete(slices.Clone(cmds), i-1, i), i-1
 	}
 	c := &cmds[i]
 	now, state := e.startText(st, at, until)

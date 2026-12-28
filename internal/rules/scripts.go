@@ -92,7 +92,9 @@ type scriptRef struct {
 	// sourcedBy is the command line that reads it with source, and sourced
 	// are the paths of all files that it reads so. Empty if one is not known.
 	sourcedBy string
-	sourced   []string
+	// by is the command that runs it, by its place in the line.
+	by      int
+	sourced []string
 }
 
 // scriptWalk follows the scripts of one tool call.
@@ -111,6 +113,10 @@ type scriptWalk struct {
 	// could not be read, or more commands than are read.
 	unread string
 	until  time.Time
+	// given is how the command line runs the file at a path. For display.
+	given func(path string) func() []scriptRun
+	// live are the files that hold a live change.
+	live map[string]bool
 }
 
 func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []shell.Command, cwd, line string) {
@@ -118,12 +124,26 @@ func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []s
 		return
 	}
 	until := time.Now().Add(scriptTime)
-	w := &scriptWalk{e: e, st: st, r: r, env: env, seen: map[string]bool{}, read: map[string]readBefore{}, until: until}
+	w := &scriptWalk{e: e, st: st, r: r, env: env, seen: map[string]bool{}, read: map[string]readBefore{}, until: until, live: map[string]bool{}}
 	w.inline(cmds, "")
 	refs := scriptsRun(cmds, cwd, until)
 	moved := sync.OnceValue(func() move { return movesTarget(cmds, line) })
 	for i := range refs {
 		refs[i].moved = moved
+	}
+	// Worked out only if a live change is found, so that it takes no time from
+	// reading the scripts.
+	exported := sync.OnceValue(func() map[string]string { return exportsOf(cmds, line) })
+	w.given = func(path string) func() []scriptRun {
+		return sync.OnceValue(func() []scriptRun {
+			var of []scriptRef
+			for _, s := range refs {
+				if s.path == path && !s.cut && !s.inline {
+					of = append(of, s)
+				}
+			}
+			return runsOf(cmds, of, line, exported)
+		})
 	}
 	// Other scripts run in a shell of their own and cannot call its functions.
 	var sourced []string
@@ -169,6 +189,7 @@ func (e *Engine) checkScripts(st *engineState, env hook.Env, r *Result, cmds []s
 		}
 		w.judge(s)
 	}
+	w.nameScripts(cmds, refs)
 	if w.missed != "" {
 		e.unread(st, r, w.missed, scriptsReason, scriptsAdvice)
 	} else if w.unread != "" {
@@ -359,7 +380,11 @@ func (w *scriptWalk) inline(cmds []shell.Command, in string) {
 		code, lang := inlineCode(&cmds[i])
 		if code == "" && i > 0 { // node <(echo '...')
 			if c := launched(&cmds[i]); isInterpreter(c.Name()) && slices.ContainsFunc(c.Args, func(a shell.Word) bool { return strings.HasPrefix(a.Text, "/dev/fd/") }) {
-				code, lang = cmds[i-1].Text()+"\n"+cmds[i-1].Heredoc, family(c.Name())
+				k := i - 1
+				if k > 0 && cmds[k].Again { // the same command, read another way
+					k--
+				}
+				code, lang = cmds[k].Text()+"\n"+cmds[k].Heredoc, family(c.Name())
 			}
 		}
 		if len(code) < minScrambled {
@@ -641,7 +666,7 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 	})
 	var lives []liveCommand
 	if !startup { // a function there is only defined, and people have many: k() { kubectl apply ...; }
-		lives = w.e.liveCommands(w.st, cmds, moved, w.env, true)
+		lives = w.e.liveCommands(w.st, cmds, moved, s.moved, w.env, true)
 	}
 	if len(s.sourced) > 0 && len(lives) > 0 && !cut {
 		idle := w.idle(s, whole)
@@ -649,10 +674,21 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 			return slices.ContainsFunc(idle, func(b [2]int) bool { return b[0] <= l.c.At && l.c.At < b[1] })
 		})
 	}
+	var fill func(string, int) string
+	if len(lives) > 0 && s.depth == 1 && s.text == nil && p.lang == "sh" && !cut && p.at == 0 {
+		fill = filler(w.given(s.path), cmds, p.text, whole.Funcs)
+	}
+	if len(lives) > 0 && s.path != "" {
+		w.live[s.path] = true
+	}
 	for _, l := range lives {
+		if fill != nil {
+			at := l.c.At
+			l.fill = func(v string) string { return fill(v, at) }
+		}
 		hit(BashLiveChange, l.c.At, Trigger{KindCommand, hideIn(l.c.Text(), []*shell.Command{l.c})})
 		w.r.found(BashLiveChange, Trigger{KindTarget, l.c.Name() + ": " + targetOf(l, w.env, moved())})
-		w.r.Steps = limitSteps(append(w.r.Steps, explainOne(l.c)...))
+		w.r.Steps = limitSteps(append(w.r.Steps, inScript(s.name, explainOne(l.c), l.fill)...))
 	}
 	for _, m := range w.e.startsLater(w.st, cmds, s.cwd, w.until) {
 		n := len(w.r.Hits)
@@ -1173,7 +1209,7 @@ func scriptsRun(cmds []shell.Command, cwd string, until time.Time) (out []script
 		full := func(p string) string { return scriptPath(p, dir, cwd) }
 		asCode := false // the text of the file follows -c or -e
 		add := func(p, lang string, args ...string) {
-			s := scriptRef{path: full(p), name: p, lang: lang, args: args, inline: asCode, cwd: scriptPath(".", dir, cwd)}
+			s := scriptRef{path: full(p), name: p, lang: lang, args: args, inline: asCode, cwd: scriptPath(".", dir, cwd), by: i}
 			out = append(out, s)
 			if s.path == "" {
 				return

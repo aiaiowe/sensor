@@ -20,6 +20,7 @@ func TestEveryNoticeIsKnownToPosing(t *testing.T) {
 	copies := map[string]string{
 		"Remembered":         Remembered([]string{"docs.example"}, Style{}),
 		"RememberedProject":  RememberedProject("/home/u/x", Style{}),
+		"Tip":                Tip([]string{"x"}, Style{}),
 		"AskAgain":           AskAgain([]readable.Finding{{Kind: readable.Base64, Raw: "ZXhwb3J0", Says: "x"}}),
 		"StillUnreadable":    StillUnreadable([]readable.Finding{{Kind: readable.Base64, Raw: "ZXhwb3J0", Says: "x"}}, Style{}, ReplyCheckOff),
 		"OwnWords":           OwnWords("x"),

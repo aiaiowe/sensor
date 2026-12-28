@@ -115,10 +115,18 @@ func inURL(s string) string {
 
 // hideIn takes out of s the passwords of the commands it was made from.
 func hideIn(s string, cmds []*shell.Command) string {
-	var ps []string
+	return hideThese(s, secretsOf(cmds))
+}
+
+// secretsOf are the passwords of some commands, for hideThese.
+func secretsOf(cmds []*shell.Command) (ps []string) {
 	for _, c := range cmds {
 		ps = append(ps, secretsIn(c)...)
 	}
+	return ps
+}
+
+func hideThese(s string, ps []string) string {
 	// The longest first, in case one is part of another.
 	slices.SortFunc(ps, func(a, b string) int { return len(b) - len(a) })
 	// A short one may also stand in the word that we put in.

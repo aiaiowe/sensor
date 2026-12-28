@@ -96,6 +96,9 @@ type Command struct {
 	body, prints string
 	// ignores says that it does not read its input.
 	ignores bool
+	// Again says that the next command is this one without the A=b in front:
+	// see behindAssign.
+	Again bool
 	// Pipe identifies the pipeline; Stage is the position in it.
 	Pipe, Stage int
 	// Dir is the last directory a preceding `cd` moved to, "" if none.
@@ -156,7 +159,7 @@ func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxComma
 // ParseScript is Parse for the text of a script file.
 func ParseScript(src string) ScriptText {
 	p, err := parseText(src, maxScript, maxScriptCommands)
-	t := ScriptText{Commands: p.out, Funcs: p.funcs, Lists: p.lists, Full: len(p.out) >= maxScriptCommands, Partly: p.partly}
+	t := ScriptText{Commands: p.out, Funcs: p.funcs, Lists: p.lists, Full: p.full() || p.more >= maxScriptCommands, Partly: p.partly}
 	if u, ok := err.(*UnreadError); ok {
 		t.Unread, t.At = cmp.Or(u.Near, "?"), u.at
 	}
@@ -429,6 +432,31 @@ type parser struct {
 	at     int  // where the outermost command being read starts
 	// Limits on the length of the source and on len(out).
 	input, commands int
+	// again is above 0 while text is read that only a second reading runs, see
+	// behindAssign. It has limits of its own, or a long line full of A=b would
+	// hide what comes after it. more and moreWork are its part of out and work.
+	again, more, moreWork int
+}
+
+// full reports that no more commands fit.
+func (p *parser) full() bool {
+	if p.again > 0 {
+		return p.more >= p.commands
+	}
+	return len(p.out)-p.more >= p.commands
+}
+
+func (p *parser) keep(c Command) {
+	if p.out = append(p.out, c); p.again > 0 {
+		p.more++
+	}
+}
+
+// second runs read with the limits of a second reading.
+func (p *parser) second(read func()) {
+	p.again++
+	read()
+	p.again--
 }
 
 // lexer reads one script.
@@ -482,8 +510,12 @@ func (p *parser) script(src string, depth int, dir string) error {
 
 // scriptIn reads a script whose standard input is known.
 func (p *parser) scriptIn(src, in string, depth int, dir string) error {
-	p.work += len(src)
-	if depth > maxDepth || p.work > 8*p.input {
+	work := &p.work
+	if p.again > 0 {
+		work = &p.moreWork
+	}
+	*work += len(src)
+	if depth > maxDepth || *work > 8*p.input {
 		p.unread(src, -1)
 		return ErrTooComplex
 	}
@@ -497,11 +529,15 @@ func (p *parser) scriptIn(src, in string, depth int, dir string) error {
 		}
 		p.unread(src[strings.LastIndexByte(src[:at], '\n')+1:], start)
 		// Keep the command that was being read.
-		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && len(p.out) < p.commands {
+		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && !p.full() {
 			c := l.cur
 			c.Args, c.Assign = args, append(c.Assign, assign...)
 			c.Pipe, c.Stage, c.Dir, c.Depth, c.At = l.pipe, l.stage, l.dir, l.depth, p.at
-			p.out = append(p.out, c)
+			d, ok := behindAssign(&c)
+			c.Again = ok && p.more < p.commands
+			if p.keep(c); c.Again {
+				p.second(func() { p.keep(d) })
+			}
 		}
 	}
 	return err
@@ -873,7 +909,7 @@ func (l *lexer) array(name string) {
 		l.p.lists = append(l.p.lists, [2]int{l.i, end})
 	}
 	in := &lexer{p: l.p, s: l.s[l.i+1 : end], depth: l.depth, dir: l.dir}
-	before := len(l.p.out)
+	before, more := len(l.p.out), l.p.more
 	for in.i < len(in.s) {
 		if strings.IndexByte(" \t\r\n", in.s[in.i]) >= 0 {
 			in.i++
@@ -918,7 +954,7 @@ func (l *lexer) array(name string) {
 			l.p.may(name, v)
 		}
 	}
-	l.p.out = l.p.out[:before] // the commands in it are read again
+	l.p.out, l.p.more = l.p.out[:before], more // the commands in it are read again
 }
 
 // assignment splits NAME=value; raw is the source text, so that a quoted
@@ -1609,6 +1645,9 @@ func (l *lexer) readDocs() error {
 			t := &l.p.out[d.cmd]
 			t.Heredoc += text
 			t.Subs = append(t.Subs, c.Subs...)
+			if t.Again {
+				l.p.out[d.cmd+1].Heredoc += text
+			}
 			l.feed(d.cmd, text)
 		}
 	}
@@ -1625,6 +1664,10 @@ func (l *lexer) feed(i int, text string) {
 		}
 		l.p.out[i].Input += text
 		c.Input = text
+		if i > 0 && l.p.out[i-1].Again {
+			l.p.second(func() { l.given(&c) })
+			continue
+		}
 		l.given(&c)
 	}
 }
@@ -1787,7 +1830,7 @@ func (l *lexer) end(piped bool) error {
 	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 && c.body == "" {
 		return nil
 	}
-	if len(l.p.out) >= l.p.commands {
+	if l.p.full() {
 		return ErrTooComplex
 	}
 	c.Pipe, c.Stage, c.Dir, c.Depth, c.At = l.pipe, l.stage, l.dir, l.depth, l.p.at
@@ -1808,8 +1851,17 @@ func (l *lexer) end(piped bool) error {
 			break
 		}
 	}
-	l.p.out = append(l.p.out, c)
+	again, both := behindAssign(&c)
+	if both && l.p.more >= l.p.commands {
+		both = false
+		l.p.unread(all[0].Src+" "+c.Text(), l.p.at)
+	}
+	c.Again = both
+	l.p.keep(c)
 	at := len(l.p.out) - 1
+	if both {
+		l.p.second(func() { l.p.keep(again) })
+	}
 	if n := len(c.Args); n > 0 && (c.Args[0].Text == "find" || c.Args[0].Text == "/usr/bin/find") && !l.p.find && !c.Has("-exec", "-execdir", "-ok", "-okdir", "-files0-from") {
 		l.p.out[at].ignores = true // its input
 	}
@@ -1883,7 +1935,38 @@ func (l *lexer) end(piped bool) error {
 	out, loose := scripts(&c, all)
 	l.runAll(c.Dir, out, loose)
 	l.given(&c)
+	if both {
+		l.p.second(func() {
+			out, loose := scripts(&again, again.Args)
+			l.runAll(c.Dir, out, loose)
+			l.given(&again)
+		})
+	}
 	return nil
+}
+
+// behindAssign is the command behind A=b where a keyword, { or time stands in
+// front, as in time A=b x. The shell sets A there, while unwrap takes A=b for
+// the command. Both are kept: some rules find what is hidden in A only in the
+// words of the first, and so a second reading can only add answers.
+func behindAssign(c *Command) (Command, bool) {
+	n := 0
+	for ; n+1 < len(c.Args) && c.Args[n+1].Text != XArgs; n++ {
+		if _, _, ok := assignment(c.Args[n].Src, c.Args[n].Text); !ok {
+			break
+		}
+	}
+	if n == 0 {
+		return Command{}, false
+	}
+	d := *c
+	d.Assign, d.Subs = slices.Clone(c.Assign), slices.Clone(c.Subs)
+	for _, w := range c.Args[:n] {
+		d.Assign = append(d.Assign, w.Text)
+	}
+	args, assign := unwrap(c.Args[n:])
+	d.Args, d.Assign = args, append(d.Assign, assign...)
+	return d, true
 }
 
 // Join resolves p against dir without touching the disk.

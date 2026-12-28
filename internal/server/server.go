@@ -72,6 +72,7 @@ type Server struct {
 	usage        *otlpState
 	asks         asks
 	posts        posts
+	tipped       posts // tips that the person has seen in a session
 	challenged   posts // challenges that went back to the agent
 	settled      settled
 	answers      answers
@@ -315,6 +316,10 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 					out, kept = o, d
 					s.replyEvidence(&in, d, kinds, len(in.ToolInput), time.Since(start))
 				}
+			}
+			// Once in a session. A question or a block holds its tips itself.
+			if out == nil && len(res.Tips) > 0 && s.tipped.first(in.SessionID+"\x00"+strings.Join(res.Tips, "\n")) {
+				out = hook.NoticeOutput{SystemMessage: notice.Tip(res.Tips, style)}
 			}
 		case hook.EventUserPromptSubmit:
 			// The spoof alarm blocks prompts whatever the prompt-blocking

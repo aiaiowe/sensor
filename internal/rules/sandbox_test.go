@@ -529,7 +529,7 @@ func TestHidingKeepsTheCommand(t *testing.T) {
 // The cut of a long step may go through a password. A notice shows the last 50
 // characters, and those are not of the command.
 func TestLongStepIsCut(t *testing.T) {
-	s := []Step{{"docker ps " + strings.Repeat("x ", maxPart/2-10) + "--password hunter2" + strings.Repeat("z", 100), ""}, {"docker ps", ""}}
+	s := []Step{{Part: "docker ps " + strings.Repeat("x ", maxPart/2-10) + "--password hunter2" + strings.Repeat("z", 100)}, {Part: "docker ps"}}
 	hideInSteps(s)
 	p := s[0].Part
 	if i := strings.Index(p, " ... and "); i < 0 || len(p)-i <= 50 || strings.Contains(p[i:], "z") || s[1].Part != "docker ps" {

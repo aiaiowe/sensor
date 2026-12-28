@@ -43,6 +43,9 @@ var Risk = map[string]string{
 // Risk is what could happen if the call went ahead, or "" for a hit with a
 // reason of its own, which says it itself.
 func (h Hit) Risk() string {
+	if h.risk != "" {
+		return h.risk
+	}
 	if h.removes {
 		return "Something that you rely on may stop running."
 	}

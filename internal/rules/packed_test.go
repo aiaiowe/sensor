@@ -348,7 +348,7 @@ func TestPackedInlineAsks(t *testing.T) {
 	dir := project(t, map[string]string{"run.sh": "node <<'E'\n" + js + "\nE\n"})
 	for _, c := range []string{
 		"node <<'E'\n" + js + "\nE", "cat <<'E' | node\n" + js + "\nE", "echo '" + js + "' | node", "node <<< '" + js + "'", "node -e '" + js + "'", "node - <<'E'\n" + js + "\nE",
-		"python3 - <<'E'\n" + py + "\nE", "python3 -c '" + py + "'", "python3 -c'" + py + "'", "node <(echo '" + js + "')", "node <(cat <<'E'\n" + js + "\nE\n)", "X='" + js[:7000] + "\";eval(dec(p))'; node -e \"$X\"", "node --eval='" + js + "'", "deno eval '" + js + "'", "node /dev/stdin <<'E'\n" + js + "\nE", "php -r '$p=\"" + b64 + "\";eval(dec($p));'", "ruby -e 'p=\"" + b64 + "\";eval(dec(p))'", "tsx -e '" + js + "'", "npx -y tsx -e '" + js + "'", "bash run.sh", "bash -c \"node <<'E'\n" + strings.ReplaceAll(js, `"`, `\"`) + "\nE\"",
+		"python3 - <<'E'\n" + py + "\nE", "python3 -c '" + py + "'", "python3 -c'" + py + "'", "node <(echo '" + js + "')", "{ A=b node <(echo '" + js + "'); }", "if A=b node <(echo '" + js + "'); then :; fi", "time A=b node -e '" + js + "'", "node <(cat <<'E'\n" + js + "\nE\n)", "X='" + js[:7000] + "\";eval(dec(p))'; node -e \"$X\"", "node --eval='" + js + "'", "deno eval '" + js + "'", "node /dev/stdin <<'E'\n" + js + "\nE", "php -r '$p=\"" + b64 + "\";eval(dec($p));'", "ruby -e 'p=\"" + b64 + "\";eval(dec(p))'", "tsx -e '" + js + "'", "npx -y tsx -e '" + js + "'", "bash run.sh", "bash -c \"node <<'E'\n" + strings.ReplaceAll(js, `"`, `\"`) + "\nE\"",
 	} {
 		r := runIn(e, dir, c)
 		if r.Action != ActionAsk || !slices.Contains(ruleIDs(r), BashObfuscated) || !strings.Contains(fmt.Sprint(r.Hits[0].Found), "inline code") {

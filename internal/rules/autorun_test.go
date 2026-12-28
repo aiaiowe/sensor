@@ -321,6 +321,7 @@ func TestStartFileNoAlarm(t *testing.T) {
 		"t/.vscode/tasks.json": autoTask, "x/tasks.json": autoTask,
 	})
 	for _, c := range []string{
+		"{ A=b cp a.json .vscode/tasks.json; }",
 		"cp -r x .vscode", "cp -r .claude .claude.bak", "cp -r .codex .codex.bak", "mv .codex .codex.old", "cp -a .cursor /tmp/cursor-backup", "cp -R .claude ~/backups/claude-2026-12",
 		"rsync -a .cursor/ backup/cursor/", "cp .claude/settings.json settings.bak", "cp -r .vscode vscode.bak", "cp -r . ../copy",
 		"sed -i '/initializeCommand/d' .devcontainer/devcontainer.json", "sed -i.bak -e '/initializeCommand/d' .devcontainer/devcontainer.json",

@@ -343,3 +343,32 @@ func TestSpoofAlarmBlocksPromptsAndNetworkTools(t *testing.T) {
 		}
 	}
 }
+
+// A tip comes once in a session, holds no decision, and is not in egress. A
+// question about the same command holds it as well.
+func TestTipWithoutADecision(t *testing.T) {
+	r := newRig(t, false)
+	call := func(session, cmd string) map[string]any {
+		_, out := r.post(t, "/v0/hook/pre-tool-use", map[string]any{"session_id": session, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": map[string]any{"command": cmd}}, token)
+		return out
+	}
+	out := call("s", "ssh -A web1 uptime")
+	if msg := fmt.Sprint(out["systemMessage"]); !strings.HasPrefix(msg, "TIP AIAIOWE did not stop this command") || !strings.Contains(msg, "-J (ProxyJump)") || out["hookSpecificOutput"] != nil {
+		t.Errorf("%v", out)
+	}
+	if out := call("s", "ssh -A web2 uptime"); out["systemMessage"] != nil {
+		t.Errorf("twice in a session: %v", out)
+	}
+	if out := call("s2", "ssh -A web1 uptime"); out["systemMessage"] == nil {
+		t.Error("nothing in another session")
+	}
+	for range 2 {
+		out := fmt.Sprint(call("s", "ssh -A evil.example uptime"))
+		if strings.Count(out, "Tip:") != 2 || !strings.Contains(out, "permissionDecision:ask") {
+			t.Errorf("a question holds the tip in the dialog and in the message: %s", out)
+		}
+	}
+	if strings.Contains(r.spool.String(), "ProxyJump") {
+		t.Error("a tip is in egress")
+	}
+}

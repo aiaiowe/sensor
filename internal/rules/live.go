@@ -855,18 +855,41 @@ type liveCommand struct {
 	c *shell.Command // without npx and the like
 	// assign are the values that the line itself sets for it.
 	assign []string
+	// fill, if set, says what the command line gives a script for a variable.
+	fill func(string) string
 }
 
 // liveCommands are the commands about which a person has to be asked. moved
-// says what comes before them on the command line and in the scripts.
-func (e *Engine) liveCommands(st *engineState, cmds []shell.Command, moved func() move, env hook.Env, script bool) (out []liveCommand) {
+// says what comes before them on the command line and in the scripts, and above
+// only what comes from the scripts and the line that run these.
+func (e *Engine) liveCommands(st *engineState, cmds []shell.Command, moved, above func() move, env hook.Env, script bool) (out []liveCommand) {
 	// An earlier choice of the person answers an ask, never a deny.
 	ask := st.action(BashLiveChange) == ActionAsk
+	onlyMover := sync.OnceValue(func() int { // the one command that movesFile, or -1
+		by := -1
+		for i := range cmds {
+			if movesFile(&cmds[i]) {
+				if by >= 0 {
+					return -1
+				}
+				by = i
+			}
+		}
+		return by
+	})
 	for i := range cmds {
 		c := started(&cmds[i])
 		_, asks := liveEffect(c)
 		if !asks && ask && e.Targets != nil && renamesTarget(c) {
 			asks = !e.Targets.Empty()
+		}
+		moved := func() move {
+			m := moved()
+			// time A=/x kubectl apply: its own A=/x is no program that ran.
+			if m == fileMoved && i > 0 && cmds[i-1].Again && (above == nil || above() == notMoved) && onlyMover() == i-1 {
+				return notMoved
+			}
+			return m
 		}
 		if !asks || onThisMachine(c) || ask && (e.trusted(c, moved()) || localCluster(c, env, moved())) {
 			continue
@@ -877,7 +900,7 @@ func (e *Engine) liveCommands(st *engineState, cmds []shell.Command, moved func(
 		if j.infra(); len(f.ids) > 0 && st.action(BashDataLoss) >= ActionAsk && (!script || j.countsInScript(BashDataLoss, Trigger{})) {
 			continue
 		}
-		out = append(out, liveCommand{c, cmds[i].Assign})
+		out = append(out, liveCommand{c: c, assign: cmds[i].Assign})
 	}
 	return out
 }
@@ -958,10 +981,11 @@ var targetFlags = map[string]string{
 	"--namespace": "namespace", "--project": "project", "--subscription": "subscription", "--resource-group": "resource group", "--app": "app",
 	"--stage": "stage", "--env": "environment", "--environment": "environment", "--inventory": "inventory", "--limit": "limit", "--repo": "repository",
 	"--cluster": "cluster", "--service": "service", "--stack": "stack", "--kubeconfig": "kubeconfig", "--host": "host", "-chdir": "folder", "--cwd": "folder", "--server": "server",
-	"--endpoint-url": "address", "--project-name": "project",
+	"--endpoint-url": "address", "--bucket": "bucket", "--project-name": "project",
 }
 
 var shortTargets = map[string]map[string]string{
+	"aws":     {"--key": "object"},
 	"kubectl": {"-n": "namespace", "-s": "server"}, "oc": {"-n": "namespace", "-s": "server"}, "helm": {"-n": "namespace"}, "helmfile": {"-n": "namespace", "-e": "environment"},
 	"pulumi": {"-s": "stack", "-C": "folder"}, "serverless": {"-s": "stage", "-r": "region"}, "sls": {"-s": "stage", "-r": "region"},
 	"fly": {"-a": "app"}, "flyctl": {"-a": "app"}, "heroku": {"-a": "app"}, "az": {"-g": "resource group", "-n": "name"}, "gh": {"-R": "repository"}, "glab": {"-R": "repository"},
@@ -976,6 +1000,7 @@ var reAWSName = regexp.MustCompile(`^--((?:[a-z0-9]+-)*(?:name|id|ids|identifier
 
 const (
 	maxTargets  = 6
+	notYet      = " (only known when it runs)"
 	targetBlind = "not named in the command. AIAIOWE can't see which account, cluster or server it reaches"
 )
 
@@ -984,10 +1009,23 @@ const (
 func targetOf(l liveCommand, env hook.Env, moved move) string {
 	c := l.c
 	var out []string
+	known := func(v string) string {
+		// '$default' in single quotes is a name.
+		if !strings.ContainsAny(v, "$`") || slices.ContainsFunc(c.Args, func(w shell.Word) bool { return strings.HasSuffix(w.Src, "'"+v+"'") }) {
+			return v
+		}
+		if l.fill != nil {
+			if given := l.fill(v); given != "" {
+				return v + " (given as " + given + ")"
+			}
+		}
+		return v + notYet
+	}
 	add := func(what, v string) {
 		if v = strings.TrimSpace(v); v == "" || strings.HasPrefix(v, "-") {
 			return
 		}
+		v = known(v)
 		// The last one counts, and stands in for those before it.
 		if k := slices.IndexFunc(out, func(s string) bool { return strings.HasPrefix(s, what+" ") }); k >= 0 {
 			out[k] = what + " " + v
@@ -1027,7 +1065,7 @@ func targetOf(l liveCommand, env hook.Env, moved move) string {
 	case n == "aws" && len(ws) > 2 && ws[0] == "s3":
 		for _, w := range ws[2:] {
 			if strings.HasPrefix(w, "s3://") {
-				out = append(out, w)
+				out = append(out, known(w))
 			}
 		}
 	case n == "cdk" && len(ws) > 1:
@@ -1064,6 +1102,10 @@ func targetOf(l liveCommand, env hook.Env, moved move) string {
 	if len(out) == 0 {
 		return targetBlind
 	}
+	// What is known comes first.
+	slices.SortStableFunc(out, func(a, b string) int {
+		return cmp.Compare(btoi(strings.HasSuffix(a, notYet)), btoi(strings.HasSuffix(b, notYet)))
+	})
 	if n := len(out); n > maxTargets {
 		// The account or cluster first.
 		slices.SortStableFunc(out, func(a, b string) int {
@@ -1074,7 +1116,7 @@ func targetOf(l liveCommand, env hook.Env, moved move) string {
 	return HidePasswords(strings.Join(out, ", "))
 }
 
-var reMainTarget = regexp.MustCompile(`^(?:profile|context|server|kubeconfig|address|project|subscription|inventory|host|cluster|app|s3:)\b`)
+var reMainTarget = regexp.MustCompile(`^(?:profile|context|server|kubeconfig|address|project|subscription|inventory|host|cluster|app|bucket|s3:)\b`)
 
 func btoi(b bool) int {
 	if b {
@@ -1099,7 +1141,7 @@ const (
 // scripts that they run are judged in scripts.go.
 func (e *Engine) checkLive(st *engineState, in *hook.Input, r *Result, cmds []shell.Command, text string) {
 	moved := sync.OnceValue(func() move { return movesTarget(cmds, text) })
-	lives := e.liveCommands(st, cmds, moved, in.Env, false)
+	lives := e.liveCommands(st, cmds, moved, nil, in.Env, false)
 	if len(lives) == 0 {
 		return
 	}

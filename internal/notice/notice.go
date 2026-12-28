@@ -87,6 +87,9 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		if l := headline(h, s); i > 0 && l != "" {
 			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Also: "), l)
 		}
+		if t := target(h); t != "" {
+			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Where:"), t)
+		}
 		why, next := h.Why(), h.Next()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
 			why, next = contact(res), ""
@@ -106,6 +109,9 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 			continue
 		}
 		fmt.Fprintf(&b, "  %s\n", l)
+	}
+	for _, t := range res.Tips {
+		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Tip:  "), t)
 	}
 	if t := subject(in, res); t != "" {
 		fmt.Fprintf(&b, "  %s\n", s.Dim("From:  "+t))
@@ -162,12 +168,21 @@ func Model(in *hook.Input, res rules.Result, decision string) string {
 		if from := subject(in, res); i == 0 && decision == "deny" && from != in.ToolName && from != in.ToolName+": "+l {
 			t = "From:  " + from + "\n" + t
 		}
+		if w := target(h); w != "" {
+			t = rules.KindTarget + ":  " + w + "\n" + t
+		}
 		if l != "" {
 			t = kind + ":  " + l + "\n" + t
 		}
 		parts = append(parts, t)
 	}
-	t := strings.Join(append(parts, steps(res, decision)...), "\n")
+	parts = append(parts, steps(res, decision)...)
+	if decision == "ask" { // shown in the dialog
+		for _, tip := range res.Tips {
+			parts = append(parts, "Tip: "+tip)
+		}
+	}
+	t := strings.Join(parts, "\n")
 	if decision == "deny" {
 		t += NoRetry
 	}
@@ -221,6 +236,11 @@ func HostList(hosts []string) string {
 	return strings.Join(out, ", ")
 }
 
+// Tip shows a suggestion beside a call that was not stopped.
+func Tip(tips []string, s Style) string {
+	return s.Good("TIP") + " AIAIOWE did not stop this command, but has a suggestion.\n  " + strings.Join(tips, "\n  ")
+}
+
 // Remembered confirms an approval that was kept.
 func Remembered(hosts []string, s Style) string {
 	return s.Good("REMEMBERED") + " AIAIOWE will not ask about " + HostList(hosts) + " again. Undo: aiaiowe-sensor hosts forget " + Printable(hosts[0], 253)
@@ -248,7 +268,11 @@ func steps(res rules.Result, decision string) []string {
 			out = append(out, "- "+x.Does)
 			continue
 		}
-		out = append(out, "- "+Exact(rules.KindCommand, x.Part)+": "+x.Does)
+		in := ""
+		if x.In != "" {
+			in = "in " + Exact(rules.KindFile, x.In) + ": "
+		}
+		out = append(out, "- "+in+Exact(rules.KindCommand, x.Part)+": "+x.Does)
 	}
 	return out
 }

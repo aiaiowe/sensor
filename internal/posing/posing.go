@@ -99,6 +99,8 @@ var (
 		// The status line (notice.Person).
 		{regexp.MustCompile(begin + words(label)), regexp.MustCompile(words(name + `(?i: (?:stopped|wants you to decide on|noticed something in) this (?:tool call|prompt))\b`))},
 		{regexp.MustCompile(begin + words(`REMEMBERED\b`)), regexp.MustCompile(words(name + `(?i: will not ask about)\b`))},
+		// A suggestion (notice.Tip).
+		{regexp.MustCompile(begin + words(`TIP\b`)), regexp.MustCompile(words(name + `(?i: did not stop this command, but has a suggestion)\b`))},
 		{regexp.MustCompile(begin + words(name+`(?i: will not ask about)\b`)), regexp.MustCompile(words(`(?i:undo: aiaiowe-sensor)\b`))},
 		// The reason in the permission dialog (notice.Model).
 		{regexp.MustCompile(begin + words(`(?:HOST|COMMAND|FILE|PACKAGE|MCP SERVER|SECRET|SETTING|TARGET|REMOVES):`) + `\s`), regexp.MustCompile(`\[aiw\.[a-z]+\.[a-z_]+\]`)},

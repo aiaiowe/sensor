@@ -354,3 +354,14 @@ func TestHookEvalPostNudge(t *testing.T) {
 		t.Errorf("non-post hearthbot tool should be silent: %s", out)
 	}
 }
+
+func TestHookEvalTip(t *testing.T) {
+	bin := buildHookEval(t)
+	event := pre("Bash", `{"command":"ssh -A web1 uptime"}`)
+	if out, _ := runHookEval(t, bin, event); !strings.Contains(out, `"systemMessage":"TIP `) || strings.Contains(out, "permissionDecision") {
+		t.Errorf("%q", out)
+	}
+	if out, _ := runHookEval(t, bin, event, "-unattended"); out != "" {
+		t.Errorf("nobody is there to read it: %q", out)
+	}
+}

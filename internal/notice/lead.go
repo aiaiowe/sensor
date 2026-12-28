@@ -49,6 +49,17 @@ func lead(h rules.Hit) (kind, text string) {
 	return kind, strings.Join(out, sep)
 }
 
+// target is a line of its own for a script that changes something live: lead
+// shows the command in it.
+func target(h rules.Hit) string {
+	if len(h.Found) == 0 || h.Found[0].Kind == rules.KindTarget {
+		return ""
+	}
+	h.Found = slices.DeleteFunc(slices.Clone(h.Found), func(t rules.Trigger) bool { return t.Kind != rules.KindTarget })
+	_, t := lead(h)
+	return t
+}
+
 const (
 	maxLine   = 120  // runes of agent-written text that are shown on one line
 	maxLetter = 2400 // runes of the links in one question
