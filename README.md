@@ -1,4 +1,8 @@
+<img src="https://aiaiowe.uk/img/sensor-mark.svg" width="72" alt="AIAIOWE Sensor logo">
+
 # AIAIOWE sensor
+
+**A trip switch for AI coding agents.** It stops the steps its rules flag before they run, or asks you first, and keeps a record you can check.
 
 An agent-action IPS for Claude Code that runs on your machine. Claude Code asks the sensor about every tool call, prompt and finished reply through [managed hooks](https://code.claude.com/docs/en/hooks); the sensor denies dangerous actions, keeps a tamper-evident local evidence log, and sends only derived features (never prompts or code) out of your boundary.
 

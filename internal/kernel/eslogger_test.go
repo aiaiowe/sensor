@@ -53,7 +53,7 @@ func file(p string) map[string]any {
 }
 
 const (
-	home      = "/Users/simon"
+	home      = "/Users/dana"
 	caskClaud = "/opt/homebrew/Caskroom/claude-code/2.1.352/claude"
 )
 
