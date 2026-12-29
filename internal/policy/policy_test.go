@@ -6,8 +6,10 @@ package policy
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aiaiowe/sensor/internal/hook"
@@ -169,11 +171,24 @@ func TestBrowserAnswersAreHeard(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, event := range []string{"PermissionRequest", "PostToolUse", "PostToolUseFailure"} {
-		if !slices.ContainsFunc(doc.Hooks[event], func(g matcherGroup) bool { return g.Matcher == hook.MatchBrowser }) {
+		if !slices.ContainsFunc(doc.Hooks[event], func(g matcherGroup) bool { return g.Matcher == hook.MatchBrowser || g.Matcher == MatchMCP }) {
 			t.Errorf("%s does not cover the browsers", event)
 		}
 		if !slices.ContainsFunc(doc.Hooks[event], func(g matcherGroup) bool { return g.Matcher == MatchEdit && g.Hooks[0].OnFailure == "continue" }) {
 			t.Errorf("%s does not cover the tools that write files, or can stop them", event)
+		}
+	}
+	// What comes from outside is read from the results.
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure"} {
+		var got []string
+		for _, g := range doc.Hooks[event] {
+			got = append(got, g.Matcher)
+			if len(g.Hooks) != 1 || g.Hooks[0].OnFailure != "continue" {
+				t.Errorf("%s of %s can stop a call", event, g.Matcher)
+			}
+		}
+		if !slices.Equal(got, []string{"Bash|PowerShell|Monitor|WebFetch|WebSearch|AskUserQuestion|ReadMcpResourceTool", "^mcp__.*", MatchEdit}) {
+			t.Errorf("%s: %q", event, got)
 		}
 	}
 }
@@ -211,6 +226,29 @@ func TestReplyCheckNeverBlocks(t *testing.T) {
 		g := doc["hooks"].(map[string][]matcherGroup)["Stop"]
 		if on && (len(g) != 1 || g[0].Hooks[0].OnFailure != "continue" || !slices.Contains(g[0].Hooks[0].Args, "http://127.0.0.1:47811/v0/hook/stop")) || !on && g != nil {
 			t.Errorf("on=%v: %+v", on, g)
+		}
+	}
+}
+
+// The installer looks for the matcher to say what Claude Code hands over.
+func TestInstallerKnowsTheResults(t *testing.T) {
+	script, err := os.ReadFile("../../release/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mark = `|WebSearch|AskUserQuestion|ReadMcpResourceTool"`
+	if !strings.Contains(string(script), "*'"+mark+"'*") {
+		t.Fatal("install.sh looks for something else")
+	}
+	o := Options{Listen: "127.0.0.1:1", TokenEnv: "T"}
+	for _, off := range []bool{false, true} {
+		o.OutsideOff = off
+		b, err := ManagedSettings(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), mark) == off {
+			t.Errorf("off %v: %s", off, b)
 		}
 	}
 }

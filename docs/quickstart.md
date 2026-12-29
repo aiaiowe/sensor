@@ -84,6 +84,27 @@ makes later pushes go to such an owner. Where nobody can answer, the command is 
 own ahead: `aiaiowe-sensor hosts trust github.com/OWNER`
 ([what it looks at, and how to turn it off](git-owners.md)).
 
+Before `git push` it also reads the commits that the remote does not have yet. It
+refuses the push if they hold a private key or token, and asks if it is not sure,
+as with a test key or a password in `.env`, or if it could not read all of them.
+Where nobody can answer, a question is a refusal. It shows the file and the
+commit, never the key ([when it asks, and how to turn it off](push-secrets.md)).
+
+It asks before a command such as `npx NAME`, `pip install NAME` or `git clone`
+uses a package or repository that the agent has only met on a web page, in an issue or in an
+answer of an MCP server, and that you have not typed. For that the sensor reads what
+these bring back, on your machine, and keeps no text. Where nobody can answer, the
+command is refused ([when it asks, and how to turn it off](command-origin.md)).
+
+It asks before a command weakens the computer's own protection: stops or removes a
+virus scanner, turns a firewall off, trusts another certificate, lets others in
+from outside, or empties the record of typed commands or the system's logs. It also
+asks before one deletes a file of the system, changes the computer's proxy or DNS
+server, or shows a window that asks for a password. Where nobody can answer, such a
+command is refused. Which, and how to change it: [protection](detection.md#weaker-protection),
+[files and logs](detection.md#files-and-logs-of-the-system) and
+[ways in](detection.md#ways-in-from-outside).
+
 If you use Claude Code's own sandbox, the sensor asks each time a command wants
 to run outside it, and once about a project whose settings loosen it. The first
 question shows our reason in place of the agent's description. A host that a
@@ -97,6 +118,11 @@ fixes, the file goes back to it once; if it insists, you decide. Packages in the
 file, and Linux packages that a command installs, are compared with the list of
 known-bad ones. The log on your machine shows which questions you said yes to
 ([how this works, and how to turn it off](dockerfiles.md)).
+
+Packages that the agent adds to files such as `package.json`, `requirements.txt` or
+a lockfile are compared with the same list, and before an install the
+sensor looks for known-bad ones in the project's lockfile
+([how this works, and how to change it](packages.md)).
 
 Once in a session, a command that lends the keys in your ssh-agent to a server
 (`ssh -A`) gets a tip next to it. A tip stops nothing and asks nothing

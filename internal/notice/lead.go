@@ -55,7 +55,24 @@ func target(h rules.Hit) string {
 	if len(h.Found) == 0 || h.Found[0].Kind == rules.KindTarget {
 		return ""
 	}
-	h.Found = slices.DeleteFunc(slices.Clone(h.Found), func(t rules.Trigger) bool { return t.Kind != rules.KindTarget })
+	return ofKind(h, rules.KindTarget)
+}
+
+// besides are the lines for triggers of other kinds than the first: a file and
+// a command can set off the same rule, and neither may hide the other.
+func besides(h rules.Hit) (out [][2]string) {
+	seen := map[string]bool{rules.KindTarget: true}
+	for i, t := range h.Found {
+		if i > 0 && !seen[t.Kind] {
+			out = append(out, [2]string{t.Kind, ofKind(h, t.Kind)})
+		}
+		seen[t.Kind] = true
+	}
+	return out
+}
+
+func ofKind(h rules.Hit, kind string) string {
+	h.Found = slices.DeleteFunc(slices.Clone(h.Found), func(t rules.Trigger) bool { return t.Kind != kind })
 	_, t := lead(h)
 	return t
 }

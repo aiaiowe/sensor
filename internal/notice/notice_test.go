@@ -122,3 +122,14 @@ func TestKnownBadQuestionIsRed(t *testing.T) {
 		}
 	}
 }
+
+// A file and a command can set off one rule. Neither may hide the other.
+func TestEveryKindOfTriggerIsShown(t *testing.T) {
+	d := rules.Registry[rules.BashDataLoss]
+	res := rules.Result{Action: rules.ActionAsk, Hits: []rules.Hit{{RuleID: rules.BashDataLoss, Action: rules.ActionAsk, Severity: d.Severity, Reason: d.Reason,
+		Found: []rules.Trigger{{Kind: rules.KindFile, Text: "/etc/motd"}, {Kind: rules.KindCommand, Text: "terraform destroy"}}}}}
+	in := &hook.Input{ToolName: "Bash"}
+	if m := Model(in, res, "ask"); !strings.HasPrefix(m, "FILE:  /etc/motd\nCOMMAND:  terraform destroy\n") {
+		t.Error(m)
+	}
+}

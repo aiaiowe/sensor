@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +56,7 @@ type ask struct {
 	proj    []rules.ProjectSettings
 	rules   []string
 	chal    []rules.Challenge
+	outside []string // names that a Yes covers for the session
 	at      time.Time
 	shown   bool // Claude Code put a permission dialog up for it
 }
@@ -84,6 +88,11 @@ func askFor(res *rules.Result, chal []rules.Challenge) ask {
 		q.hosts = res.ToRemember()
 	case res.RememberProjects:
 		q.proj = res.Projects
+	}
+	if res.KeepOutside {
+		for _, f := range res.Outside {
+			q.outside = append(q.outside, f.Name)
+		}
 	}
 	for _, h := range res.Hits {
 		if h.Action == rules.ActionAsk && !slices.Contains(q.rules, h.RuleID) {
@@ -163,7 +172,11 @@ func entrypoint(term string) string {
 func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in hook.Input
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody)).Decode(&in); err != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+		if big := (*http.MaxBytesError)(nil); errors.As(err, &big) && s.Engine.OutsideOn() {
+			s.unread(body)
+		}
+		if err != nil || json.Unmarshal(body, &in) != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
@@ -172,9 +185,14 @@ func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 			return
 		}
 		var out any = struct{}{}
+		var read func()
 		if in.HookEventName == hook.EventPermissionRequest {
 			s.asks.seen(&in)
 		} else {
+			read = s.readOutside(&in, body)
+			if read != nil {
+				defer read()
+			}
 			style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
 			hosts, dirs := s.approve(&in, r.Header.Get(notice.Header))
 			if len(hosts) > 0 {
@@ -184,7 +202,13 @@ func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(out)
+		b, _ := json.Marshal(out)
+		// With its length known, the answer is complete before the reading.
+		w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+		_, _ = w.Write(b)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 	}
 }
 
@@ -201,6 +225,9 @@ func (s *Server) approve(in *hook.Input, term string) (hosts, dirs []string) {
 	yes := approval{At: now.UTC().Truncate(time.Second), Rules: q.rules, Challenges: q.chal, Hosts: q.hosts, Projects: q.proj, SessionID: in.SessionID,
 		ToolUseID: in.ToolUseID, AgentID: in.AgentID, Mode: in.PermissionMode, Entrypoint: notice.Printable(entry, 40)}
 	s.settled.add(in, q.chal)
+	if len(q.outside) > 0 && s.Engine.Origin != nil {
+		s.Engine.Origin.Approve(in.SessionID, q.outside)
+	}
 	if len(q.hosts)+len(q.proj) == 0 {
 		s.answers.add(yes)
 		return nil, nil

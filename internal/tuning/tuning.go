@@ -73,7 +73,7 @@ func Read(path, skip string, f func(*Call)) error {
 // rules.
 func elsewhere(id string) bool {
 	switch id {
-	case rules.EgressUnknownHost, rules.EgressGitOwner, rules.MCPUnapproved, rules.EndpointSpoofActive, rules.SandboxLeave, rules.SandboxProject:
+	case rules.EgressUnknownHost, rules.EgressGitOwner, rules.SecretInPush, rules.BashCommandOrigin, rules.MCPUnapproved, rules.EndpointSpoofActive, rules.SandboxLeave, rules.SandboxProject:
 		return true
 	}
 	return strings.HasPrefix(id, "aiw.intel.") || strings.HasPrefix(id, "aiw.policy.")

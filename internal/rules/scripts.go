@@ -59,6 +59,7 @@ var scriptActions = map[string]Action{
 	BashDataLoss:       ActionAsk,
 	BashLiveChange:     ActionAsk,
 	EgressGitOwner:     ActionAsk,
+	BashCommandOrigin:  ActionAsk,
 	HostPersistence:    ActionAsk,
 	GuardAgentSettings: ActionAsk,
 }
@@ -445,25 +446,33 @@ func inlineCode(c *shell.Command) (code, lang string) {
 	return cmp.Or(c.Input, c.Heredoc), lang
 }
 
-// launched is the command that npx and the like start: npx -y tsx a.ts.
+// launched is the interpreter that npx and the like start: npx -y tsx a.ts.
 func launched(c *shell.Command) *shell.Command {
+	if d := launches(c); d != nil && isInterpreter(d.Args[0].Text) {
+		return d
+	}
+	return c
+}
+
+// launches is the program from a package that npx and the like start, or nil.
+func launches(c *shell.Command) *shell.Command {
 	i := 1
 	switch c.Name() {
 	case "npx", "bunx", "pnpx":
 	case "npm", "pnpm", "yarn", "bun":
 		if len(c.Args) < 3 {
-			return c
+			return nil
 		}
 		switch c.Args[1].Text {
 		case "exec", "x", "dlx":
 			i = 2
 		default:
 			if c.Name() != "yarn" {
-				return c
+				return nil
 			}
 		}
 	default:
-		return c
+		return nil
 	}
 	for ; i < len(c.Args); i++ {
 		t := c.Args[i].Text
@@ -474,17 +483,15 @@ func launched(c *shell.Command) *shell.Command {
 		if strings.HasPrefix(t, "-") {
 			continue
 		}
-		// npx tsx@4 a.ts
-		name, _, _ := strings.Cut(t, "@")
-		if !isInterpreter(name) {
-			return c
-		}
 		d := *c
 		d.Args = slices.Clone(c.Args[i:])
-		d.Args[0].Text = name
+		d.Args[0].Text, _, _ = strings.Cut(t, "@") // npx tsx@4 a.ts
+		if t == "@ngrok/ngrok" || strings.HasPrefix(t, "@ngrok/ngrok@") {
+			d.Args[0].Text = "ngrok"
+		}
 		return &d
 	}
-	return c
+	return nil
 }
 
 // overCut reports that the line around at runs over the place where the middle
@@ -639,6 +646,9 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 		for _, m := range codeMatches(p.text, placeOf(family(p.lang), s.inline, sensorFolder(s.cwd, ""), s.args)) {
 			hit(m.id, m.at, Trigger{KindCommand, m.text})
 		}
+		for _, m := range flowMatches(family(p.lang), p.text, s.cwd) {
+			hit(m.id, m.at, m.found)
+		}
 		calls, full := shell.CodeCommands(p.text)
 		words := slices.Concat(deleteWords, decodeWords, secretWords)
 		if opensShell(p.text) {
@@ -697,6 +707,10 @@ func (w *scriptWalk) piece(s scriptRef, p piece, src string, cut bool, index int
 		w.r.Steps = limitSteps(append(w.r.Steps, inScript(s.name, explainOne(l.c), l.fill)...))
 	}
 	if !startup {
+		w.e.checkOrigin(w.st, w.r, cmds, s.cwd, func(c *shell.Command, t Trigger) {
+			hit(BashCommandOrigin, c.At, t)
+			w.r.Steps = limitSteps(append(w.r.Steps, inScript(s.name, explainOne(c), nil)...))
+		})
 		text, file := p.text, gitFile{path: s.path, args: s.given, known: s.sure}
 		if p.lang == "sh" {
 			text, file.shape = whole.text, &whole.ScriptText
@@ -840,6 +854,7 @@ func judgeScript(cmds []shell.Command, cwd string, protected *regexp.Regexp, unt
 		j.infra()
 		j.runsUnknownCode()
 		j.reverseShell()
+		j.codeOpens()
 		j.hostChanges()
 		j.guard()
 		j.gitPush(protected)
@@ -848,9 +863,10 @@ func judgeScript(cmds []shell.Command, cwd string, protected *regexp.Regexp, unt
 		inVariable := kept[c.Pipe] && !slices.ContainsFunc(byPipe[c.Pipe], func(o *shell.Command) bool {
 			return !slices.Contains(textTools, o.Name())
 		})
-		if p := j.readsCredential(); p != "" && !inVariable {
+		if p := cmp.Or(j.readsCredential(), j.opensStore()); p != "" && !inVariable {
 			f.addFound(SecretPathAccess, KindFile, p)
 		}
+		j.startsLaterToo()
 		if isInterpreter(c.Name()) {
 			for _, t := range append(texts(c.Args[1:]), c.Heredoc) {
 				for _, m := range codeMatches(t, codePlace{inside: j.inOwnFolder()}) {
@@ -1151,6 +1167,50 @@ func codeMatches(s string, place codePlace) (out []codeMatch) {
 	}
 	return out
 }
+
+// flowMatches finds what needs a value to be followed through the code of a
+// script file: a command that arrives over a connection, a credential file or
+// a start-up file whose name is in a variable.
+func flowMatches(lang, s, cwd string) (out []scriptFound) {
+	if at, ok := remoteShell(lang, s); ok {
+		out = append(out, scriptFound{id: BashReverseShell, at: at, found: Trigger{KindCommand, callName(s, at)}})
+	}
+	if lang == "osascript" {
+		if loc := reLogItem.FindStringIndex(s); loc != nil {
+			out = append(out, scriptFound{id: HostPersistence, at: loc[0], found: Trigger{KindCommand, strings.TrimSpace(s[loc[0]:loc[1]])}})
+		}
+		return out
+	}
+	for _, f := range codeFiles(lang, s, "", cwd) {
+		if onlyIfLost(f.id) || reDNSFile.MatchString(strings.ToLower(f.path)) { // asked about in the command itself, not in scripts
+			continue
+		}
+		kind := KindFile
+		if f.id == HostPersistence {
+			// As for a shell script: a person's own files, not a server's.
+			if p, _ := normal(f.path, "", cwd); strings.HasPrefix(p, "/") && !strings.Contains(p, ".git/") {
+				continue
+			}
+			if f.removed {
+				kind = KindRemoved
+			}
+		}
+		out = append(out, scriptFound{id: f.id, at: f.at, found: Trigger{kind, f.path}})
+	}
+	return out
+}
+
+// callName is the call that starts at at, without what stands in its
+// brackets: that may hold a password, which the agent has not seen yet.
+func callName(s string, at int) string {
+	n, _, _ := strings.Cut(strings.TrimSpace(lineFrom(s, at)), "(")
+	if n = strings.TrimSpace(n); len(n) > 40 || strings.ContainsAny(n, " '\"`") {
+		n = reFirstWord.FindString(n)
+	}
+	return n + "(...)"
+}
+
+var reFirstWord = regexp.MustCompile(`^[\w.$]{0,40}`)
 
 // holdsHome reports whether arg starts with a variable that the code before
 // it set to the whole home folder: d = Path.home(); shutil.rmtree(d). looked

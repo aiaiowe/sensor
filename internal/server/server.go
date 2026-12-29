@@ -104,6 +104,8 @@ type evidenceBody struct {
 	DestHosts []string    `json:"dest_hosts,omitempty"`
 	// KnownHosts passed because a person approved them earlier.
 	KnownHosts []string `json:"known_hosts,omitempty"`
+	// Outside are names that only text from outside had given, and where.
+	Outside []outsideName `json:"outside,omitempty"`
 	// Scripts are the files the command ran, by path and hash.
 	Scripts []rules.Script `json:"scripts,omitempty"`
 	// Projects are project settings that the person has not accepted, by
@@ -135,6 +137,22 @@ type evidenceBody struct {
 	Policy *tlogFinding `json:"policy,omitempty"`
 	// Reply says why a person could not read a reply (kind "reply").
 	Reply *replyFinding `json:"reply,omitempty"`
+}
+
+// outsideName is a name that the command itself or a script of it holds. The
+// text that it was read in is not kept.
+type outsideName struct {
+	Name   string `json:"name"`
+	Source string `json:"source,omitempty"`
+	// Unsure: the name may have been in text that was not read.
+	Unsure bool `json:"unsure,omitempty"`
+}
+
+func outsideNames(res *rules.Result) (out []outsideName) {
+	for _, f := range res.Outside {
+		out = append(out, outsideName{rules.HideSecrets(f.Name), f.Source, f.Unsure})
+	}
+	return out
 }
 
 type tlogFinding struct {
@@ -262,9 +280,15 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			return
 		}
 		in.Env = hook.EnvFrom(r.Header.Get(hook.EnvHeader))
+		if event == hook.EventUserPromptSubmit && s.Engine.OutsideOn() && in.Typed() {
+			s.Engine.Origin.Typed(in.SessionID, in.Prompt)
+		}
 		res := s.Engine.Evaluate(&in)
 		if _, person := personAt(r.Header.Get(notice.Header)); !person && res.Remember {
 			res.Remember, res.Unattended = false, true // approve would not keep it
+		}
+		if _, person := personAt(r.Header.Get(notice.Header)); !person {
+			res.KeepOutside = false
 		}
 		decision, kept := "none", ""
 		style := notice.Style{Colour: notice.ColourFor(r.Header.Get(notice.Header))}
@@ -349,7 +373,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 				}
 			}
 		}
-		latency := time.Since(start)
+		latency := time.Since(start) - res.Waited
 		now := s.Now()
 
 		// Write the response first; evidence and egress follow off the
@@ -366,7 +390,7 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		answered := s.answers.take()
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Answers: answered, Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor, Version: s.Version,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Outside: outsideNames(&res), Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor, Version: s.Version,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 		}, now)
 		if err != nil {

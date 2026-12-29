@@ -41,7 +41,7 @@ const (
 )
 
 // explained are the rules whose questions carry an explanation.
-var explained = map[string]bool{BashLiveChange: true, SandboxLeave: true, EgressGitOwner: true}
+var explained = map[string]bool{BashLiveChange: true, SandboxLeave: true, EgressGitOwner: true, SecretInPush: true, BashCommandOrigin: true}
 
 // Explained reports whether a question about this result shows Steps.
 func (r *Result) Explained() bool {
@@ -62,12 +62,21 @@ var programs = map[string]string{
 	"tee": "Writes its input to a file as well.", "envsubst": "Fills variables into a text.",
 	"tar": "Packs or unpacks an archive.", "zip": "Packs files into an archive.", "unzip": "Unpacks an archive.",
 	"npm ci": "Installs the project's packages, which may run code of their own.", "npm install": "Installs packages, which may run code of their own.", "npm run": "Runs a script from package.json.",
+	"npm i": "Installs packages, which may run code of their own.", "npm add": "Installs packages, which may run code of their own.", "npm exec": "Downloads a package if it isn't here yet, and runs it.",
+	"npx": "Downloads a package if it isn't here yet, and runs it.", "bunx": "Downloads a package if it isn't here yet, and runs it.", "pnpx": "Downloads a package if it isn't here yet, and runs it.", "uvx": "Downloads a package if it isn't here yet, and runs it.", "pipx run": "Downloads a package if it isn't here yet, and runs it.",
+	"pnpm add": "Installs packages, which may run code of their own.", "pnpm dlx": "Downloads a package and runs it.", "yarn add": "Installs packages, which may run code of their own.", "yarn dlx": "Downloads a package and runs it.", "bun add": "Installs packages, which may run code of their own.",
+	"pip install": "Installs packages, which may run code of their own.", "pip3 install": "Installs packages, which may run code of their own.", "uv add": "Adds packages to the project and installs them. They may run code of their own.", "uv pip install": "Installs packages, which may run code of their own.", "uv tool install": "Installs a program.", "pipx install": "Installs a program.", "poetry add": "Adds packages to the project and installs them. They may run code of their own.",
+	"gem install": "Installs packages, which may run code of their own.", "cargo install": "Downloads a program and builds it, which runs its build code.", "cargo add": "Adds packages to the project.", "go install": "Downloads a program and builds it.", "go get": "Adds packages to the project.", "go run": "Builds a program and runs it, after downloading it if needed.", "brew install": "Installs programs.", "brew tap": "Adds somebody's list of programs to Homebrew.",
+	"gh repo clone": "Downloads a repository.", "gh extension install": "Installs an extension of gh, which runs with your GitHub account.",
 	"docker build": "Builds a container image.", "docker push": "Uploads a container image to a registry.", "docker login": "Signs in to a container registry.", "docker tag": "Gives a container image another name.",
 	"docker ps": "Lists containers.", "docker images": "Lists container images.", "docker logs": "Prints what a container has written.", "docker pull": "Downloads a container image.",
 	"docker run": "Starts a container, which runs a program of its image.", "docker exec": "Runs a command in a container.", "docker compose up": "Starts the containers of the project's compose file.", "docker compose logs": "Prints what the containers have written.",
 	"gh repo edit": "Changes the settings of a repository on GitHub.", "gh pr view": "Shows a pull request.", "gh pr list": "Lists pull requests.", "gh pr checks": "Shows the checks of a pull request.", "gh pr create": "Opens a pull request, which others can see.", "gh run view": "Shows a workflow run.", "gh run list": "Lists workflow runs.", "gh issue view": "Shows an issue.",
 	"git add": "Marks changes for the next commit.", "git commit": "Records changes in git, on this machine.", "git push": "Uploads commits to another repository, with all that they hold. That can start a deploy.", "git remote add": "Saves the address of another repository under a short name. A later push can go there.", "git remote set-url": "Changes where a short name for a repository leads. Later pushes go there.", "git clone": "Downloads a repository.", "git init": "Makes this folder a git repository.", "gh repo create": "Creates a repository online.", "git pull": "Downloads commits and merges them.",
 	"git checkout": "Switches to another version of the files.", "git status": "Shows what has changed.", "git diff": "Shows what has changed.", "git log": "Shows earlier commits.",
+	"git show": "Shows a commit or a file from git.", "git rev-parse": "Prints a commit's ID, or where the repository is.", "git ls-files": "Lists the files that git knows.", "git blame": "Shows who last changed each line.", "git describe": "Prints the name of the nearest tag.",
+	"git fetch": "Downloads commits, and leaves the files as they are.", "git merge": "Merges another branch into this one.", "git rebase": "Puts the commits of this branch on top of others, which rewrites them.", "git cherry-pick": "Copies a commit to this branch.", "git switch": "Switches to another branch.",
+	"git restore": "Puts files back as they were in git.", "git rm": "Deletes files and marks that for the next commit.", "git mv": "Renames files in git.",
 	"terraform init": "Prepares the folder and downloads providers.", "terraform plan": "Shows what an apply would change.", "terraform validate": "Checks the files for mistakes.", "terraform fmt": "Tidies the layout of the files.",
 	"terraform output": "Prints values that the state file holds.", "terraform show": "Shows a plan or the state file.",
 	"kubectl get": "Reads from the cluster.", "kubectl describe": "Reads from the cluster.", "kubectl logs": "Reads the logs of a container.", "kubectl diff": "Shows what an apply would change.", "kubectl wait": "Waits for something in the cluster.",
@@ -172,14 +181,41 @@ func (w *scriptWalk) nameScripts(cmds []shell.Command, refs []scriptRef) {
 	}
 }
 
+// asked are the steps that the questions about owners and about names from
+// outside are for. A few other steps say the same; that does no harm.
+var asked = func() map[string]bool {
+	m := map[string]bool{}
+	for _, c := range []string{"git push", "gh repo create", "gh repo edit", "git remote add", "git remote set-url", "git clone", "git fetch", "git pull", "npx", "npm install", "uv add", "uv tool install", "pnpm dlx",
+		"cargo install", "cargo add", "go install", "go run", "brew install", "brew tap", "gh repo clone", "gh extension install"} {
+		m[programs[c]] = true
+	}
+	return m
+}()
+
+// orderSteps puts what a question is about first: the dialog of Claude Code
+// shows about ten lines and folds the rest.
+func (r *Result) orderSteps() {
+	if !r.Explained() {
+		return
+	}
+	first := asked
+	if slices.ContainsFunc(r.Hits, func(h Hit) bool { return h.RuleID == BashLiveChange }) {
+		first = liveText
+	}
+	// A step that is seen anyway stays where it is.
+	if slices.IndexFunc(r.Steps, func(x Step) bool { return first[x.Does] }) > 2 {
+		r.Steps = changesFirst(r.Steps, first)
+	}
+}
+
 // changesFirst moves the parts that change something live to the front, each
 // with what is said about its options.
-func changesFirst(s []Step) []Step {
+func changesFirst(s []Step, change map[string]bool) []Step {
 	var first, rest []Step
 	live := false
 	for _, x := range s {
 		if !x.sub {
-			live = liveText[x.Does]
+			live = change[x.Does]
 		}
 		if live {
 			first = append(first, x)
@@ -199,7 +235,7 @@ func limitSteps(s []Step) []Step {
 	if len(s) <= maxSteps && !more {
 		return s // in the order in which they run
 	}
-	s = changesFirst(s)
+	s = changesFirst(changesFirst(s, asked), liveText)
 	// First one of each kind of live change, so that nothing pushes it out,
 	// then the other changes, then the rest, and options we do not know last.
 	rank := make([]int, len(s))
@@ -208,7 +244,7 @@ func limitSteps(s []Step) []Step {
 		switch {
 		case x.Does == unknownFlags:
 			rank[i] = 3
-		case !liveText[x.Does]:
+		case !liveText[x.Does] && !asked[x.Does]:
 			rank[i] = 2
 		case seen[x.Does]:
 			rank[i] = 1
@@ -317,7 +353,7 @@ func whatItDoes(c *shell.Command) (string, bool) {
 	if renamesTarget(c) {
 		return doesRename, false
 	}
-	if (shell.IsShell(n) || startsCode[n]) && len(ws) > 0 && strings.ContainsAny(ws[0], "./") {
+	if (shell.IsShell(n) || startsCode[n]) && len(ws) > 0 && strings.ContainsAny(ws[0], "./") && !(packageRunners[n] && strings.HasPrefix(ws[0], "@")) {
 		return "Runs a file with code.", true
 	}
 	if liveTools[n] && rehearsal(c) {

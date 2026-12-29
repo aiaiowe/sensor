@@ -228,7 +228,7 @@ func TestTrustedTarget(t *testing.T) {
 			t.Errorf("no question: %q %+v", cmd, res.Hits)
 		}
 	}
-	for _, cmd := range []string{`export TAG="$(git rev-parse HEAD)"; kubectl --context staging apply -f x`, `printf '%s' "$A"; kubectl --context staging apply -f x`,
+	for _, cmd := range []string{`export TAG="$(git stash list)"; kubectl --context staging apply -f x`, `printf '%s' "$A"; kubectl --context staging apply -f x`,
 		`f() { echo hi; }; command -v kubectl && f && kubectl --context staging apply -f x`, "# function kubectl does it\nkubectl --context staging apply -f x", `git commit -m "add function kubectl"; kubectl --context staging apply -f x`, `grep -rn "function kubectl" . ; kubectl --context staging apply -f x`} {
 		if res := liveIn(e, hook.Env{}, cmd); findHit(res, BashLiveChange) != nil {
 			t.Errorf("%q: %+v", cmd, res.Hits)
@@ -470,10 +470,10 @@ func TestExplain(t *testing.T) {
 		`cd infra && terraform apply -auto-approve -foo | tee log.txt > out.txt`: {
 			"cd infra|Moves to another folder.", "terraform apply -auto-approve -foo|" + LiveTable[1].Does, "-auto-approve|Doesn't show the changes and wait for a yes first.", "-foo|" + unknownFlags,
 			"tee log.txt|Writes its input to a file as well.", "> out.txt|Writes the output to this file, over what is there."},
-		`frob --now; cdk deploy $STACK`:                          {"frob --now|" + unknownProgram, "cdk deploy $STACK|Builds the CloudFormation template and deploys it.", "$STACK|" + unknownValue},
-		`cat list | xargs kubectl delete deploy`:                 {"cat list|Prints files.", "kubectl delete deploy ...|Deletes things from the cluster.", "xargs|" + unknownArgs},
-		`aws newservice frobnicate --id 1`:                       {"aws newservice frobnicate --id 1|" + doesAWSOther},
-		`git rev-parse HEAD; aws ecs delete-service --cluster c`: {"git rev-parse HEAD|" + unknownUse, "aws ecs delete-service --cluster c|" + doesAWSDelete},
+		`frob --now; cdk deploy $STACK`:                      {"frob --now|" + unknownProgram, "cdk deploy $STACK|Builds the CloudFormation template and deploys it.", "$STACK|" + unknownValue},
+		`cat list | xargs kubectl delete deploy`:             {"cat list|Prints files.", "kubectl delete deploy ...|Deletes things from the cluster.", "xargs|" + unknownArgs},
+		`aws newservice frobnicate --id 1`:                   {"aws newservice frobnicate --id 1|" + doesAWSOther},
+		`git stash list; aws ecs delete-service --cluster c`: {"git stash list|" + unknownUse, "aws ecs delete-service --cluster c|" + doesAWSDelete},
 	} {
 		var got []string
 		r := liveIn(e, hook.Env{}, cmd)

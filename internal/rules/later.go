@@ -27,6 +27,9 @@ var startsBy = []struct{ part, what string }{
 	{"/.ssh/authorized_keys", "the list of SSH keys that can log in to this computer"},
 	{"/.ssh/rc", "a file that runs at each SSH login to this computer"},
 	{"/.ssh/config", "the SSH settings, which can name commands to run when you connect"},
+	{"/startupitems/", "a program that starts with the computer"}, {"/etc/rc.common", "a file that runs when the computer starts"}, {"/etc/rc.d/", "a program that starts with the computer"}, {"/etc/rc.conf.d/", "the programs that start with the computer"},
+	{"/etc/launchd.conf", "a file that runs when the computer starts"}, {"/emond", "the rules by which a macOS service starts programs"}, {"/com.apple.loginwindow", "the apps that open again when you log in"},
+	{"customize.py", "a file that Python runs each time it starts"}, {".pth", "a file that Python runs each time it starts"},
 	{"/etc/ld.so.preload", "a list of code that is loaded into every program"},
 }
 
@@ -34,7 +37,8 @@ var startsByCommand = map[string]string{
 	"crontab": "This changes the jobs that run at set times.", "at": "This plans a command to run later.", "batch": "This plans a command to run later.",
 	"launchctl": "This sets up a job that macOS starts by itself.", "systemctl": "This sets up a service that Linux starts by itself.",
 	"schtasks": "This sets up a task that Windows starts by itself.", "reg": "This sets up a program that starts when you log in to Windows.",
-	"osascript": "This changes the programs that start when you log in.", "git": "This changes a git setting that can make git run a program.",
+	"osascript": "This changes the programs that start when you log in.", "systemd-run": "This plans a command to run later.", "defaults": "This makes a program run at each login or logout.", "update-rc.d": "This sets up a service that Linux starts by itself.",
+	"git": "This changes a git setting that can make git run a program.",
 }
 
 const removesAdvice = "Say no if you did not ask for this, or if you still need it."
@@ -94,7 +98,7 @@ func whatRuns(t Trigger) string {
 				break
 			}
 		}
-		if what == "" && rePersistPath.MatchString(p) {
+		if what == "" && (rePersistPath.MatchString(p) || reStartPlace.MatchString(p)) {
 			what = "a file that your shell runs each time it starts"
 		}
 		if what != "" {

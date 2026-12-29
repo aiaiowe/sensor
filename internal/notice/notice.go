@@ -87,6 +87,9 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		if l := headline(h, s); i > 0 && l != "" {
 			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Also: "), l)
 		}
+		for _, m := range besides(h) {
+			fmt.Fprintf(&b, "  %s %s  %s\n", s.Dim("Also: "), m[0], m[1])
+		}
 		if t := target(h); t != "" {
 			fmt.Fprintf(&b, "  %s %s\n", s.Dim("Where:"), t)
 		}
@@ -95,6 +98,8 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 			why, next = contact(res), ""
 		} else if h.RuleID == rules.EgressGitOwner && decision == "ask" {
 			why, next = owner(h, res), ""
+		} else if h.RuleID == rules.BashCommandOrigin && decision == "ask" {
+			why = outside(h, res)
 		}
 		fmt.Fprintf(&b, "  %s %s\n", s.Dim("Why:  "), why)
 		if risk := h.Risk(); risk != "" && (decision == "deny" || decision == "block") {
@@ -158,6 +163,8 @@ func Model(in *hook.Input, res rules.Result, decision string) string {
 			t = contact(res)
 		} else if h.RuleID == rules.EgressGitOwner && decision == "ask" {
 			t = owner(h, res)
+		} else if h.RuleID == rules.BashCommandOrigin && decision == "ask" {
+			t = outside(h, res) + " " + h.Next()
 		} else if a := h.Next(); a != "" && decision == "ask" {
 			t += " " + a
 		}
@@ -171,6 +178,9 @@ func Model(in *hook.Input, res rules.Result, decision string) string {
 		// ask needs no such line: Claude Code shows the call in its dialog.
 		if from := subject(in, res); i == 0 && decision == "deny" && from != in.ToolName && from != in.ToolName+": "+l {
 			t = "From:  " + from + "\n" + t
+		}
+		for _, m := range slices.Backward(besides(h)) {
+			t = m[0] + ":  " + m[1] + "\n" + t
 		}
 		if w := target(h); w != "" {
 			t = rules.KindTarget + ":  " + w + "\n" + t
@@ -244,6 +254,15 @@ func owner(h rules.Hit, res rules.Result) string {
 		t += " To accept " + it + " for good, in your own terminal: aiaiowe-sensor hosts trust " + strings.Join(res.NewOwners, " ")
 	}
 	return t
+}
+
+// outside asks about a name that only text from outside has given, and says
+// what each answer does. The name and its source are on the line above.
+func outside(h rules.Hit, res rules.Result) string {
+	if res.KeepOutside {
+		return h.Why() + " Yes: allow, and don't ask about it again in this session. No: stop."
+	}
+	return h.Why() + " Yes: allow this call only. No: stop."
 }
 
 // HostList joins host names for display. They come from the agent's command.
@@ -329,6 +348,9 @@ func subject(in *hook.Input, res rules.Result) string {
 	}
 	_ = json.Unmarshal(in.ToolInput, &t)
 	name := Printable(in.ToolName, 60)
+	if t.Command != "" {
+		t.Command = rules.HideInCommand(t.Command)
+	}
 	for _, v := range []string{t.Command, t.FilePath, t.Path, t.URL} {
 		if v != "" {
 			return name + ": " + Exact(rules.KindCommand, v)

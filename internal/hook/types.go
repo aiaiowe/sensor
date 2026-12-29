@@ -45,9 +45,15 @@ type Input struct {
 	ToolUseID      string          `json:"tool_use_id,omitempty"`
 	MCPServer      *MCPServer      `json:"mcp_server,omitempty"`
 	Prompt         string          `json:"prompt,omitempty"`
+	// Source says who wrote a prompt, if Claude Code says so.
+	Source string `json:"source,omitempty"`
 	// Env is read from a header, never from the body, and is not logged.
 	Env Env `json:"-"`
 }
+
+// Typed reports a prompt that a person wrote, as far as Claude Code says.
+// Others are messages of agents, and wake-ups.
+func (in *Input) Typed() bool { return in.Source == "" || in.Source == "user" || in.Source == "sdk" }
 
 // Env is the part of Claude Code's environment that decides which account or
 // cluster a command reaches (docs/live-changes.md).

@@ -208,6 +208,9 @@ func output(c *Command) string {
 	return c.Input
 }
 
+// Decoded undoes backslash escapes, as printf and some echos do.
+func Decoded(s string) string { return decoded(s) }
+
 // decoded undoes backslash escapes, as printf and some echos do.
 func decoded(s string) string {
 	if !strings.Contains(s, `\`) {
@@ -698,6 +701,25 @@ func unwrap(args []Word) (rest []Word, assign []string) {
 		args = append(append([]Word{}, args...), Word{Text: XArgs})
 	}
 	return args, assign
+}
+
+// front is what unwrap dropped of args in front of kept.
+func front(args, kept []Word) []Word {
+	n := len(args) - len(kept)
+	if len(kept) > 0 && kept[len(kept)-1].Text == XArgs {
+		n++
+	}
+	return args[:max(0, min(n, len(args)))]
+}
+
+// later says that among the words that unwrap dropped is a systemd-run that
+// sets a timer.
+func later(args, kept []Word) bool {
+	args = args[:max(0, len(args)-len(kept))]
+	i := slices.IndexFunc(args, func(w Word) bool { return base(w.Text) == "systemd-run" })
+	return i >= 0 && slices.ContainsFunc(args[i:], func(w Word) bool {
+		return strings.HasPrefix(w.Text, "--on-") || strings.HasPrefix(w.Text, "--timer-property")
+	})
 }
 
 // lastTakes says that the last of several short options written together takes

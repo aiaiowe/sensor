@@ -61,6 +61,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/knownprojects"
 	"github.com/aiaiowe/sensor/internal/knowntargets"
+	"github.com/aiaiowe/sensor/internal/origin"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/server"
@@ -212,8 +213,9 @@ func cmdManagedSettings(args []string) error {
 	cfgPath := fs.String("config", "", "sensor config")
 	sensorPath := fs.String("sensor-path", policy.DefaultSensorPath, "installed sensor binary, which Claude Code runs for every check (hook-send) and as otelHeadersHelper")
 	helper := fs.String("policy-helper", "", "also name this installed copy of the sensor as Claude Code's policyHelper (e.g. /usr/local/bin/"+HelperName+")")
+	other := fs.Bool("other-outside", false, "as if outside_text_off were the other way round; the installer uses this to tell our own file from an edited one")
 	fs.Parse(args)
-	b, err := managedSettingsJSON(*cfgPath, *sensorPath, *helper)
+	b, err := managedSettingsJSON(*cfgPath, *sensorPath, *helper, *other)
 	if err != nil {
 		return err
 	}
@@ -224,14 +226,17 @@ func cmdManagedSettings(args []string) error {
 	return nil
 }
 
-func managedSettingsJSON(cfgPath, sensorPath, helper string) ([]byte, error) {
+func managedSettingsJSON(cfgPath, sensorPath, helper string, otherOutside bool) ([]byte, error) {
 	c, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err
 	}
 	return policy.ManagedSettings(policy.Options{Listen: c.Listen, TokenEnv: c.TokenEnv, PromptBlocking: c.PromptBlocking,
-		Usage: !c.DisableUsage, ReplyCheck: !c.ReplyCheckOff, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Pinned: c.PinnedEnv, Helper: helper})
+		Usage: !c.DisableUsage, ReplyCheck: !c.ReplyCheckOff, OutsideOff: outsideOff(c) != otherOutside, SensorPath: sensorPath, CertStore: c.Endpoint.CertStore, Pinned: c.PinnedEnv, Helper: helper})
 }
+
+// outsideOff: under an organisation policy the switch does not count.
+func outsideOff(c *config.Config) bool { return c.Rules.OutsideTextOff && c.Policy.AdminPin == "" }
 
 func cmdVerify(args []string) error {
 	if len(args) != 1 {
@@ -348,6 +353,7 @@ func cmdServe(args []string) error {
 		log.Warn("approved hosts unreadable; asking about every unlisted host", "err", err)
 	}
 	eng.Known = known
+	eng.Origin = origin.New()
 	eng.Projects, err = knownprojects.Open(c.KnownProjects)
 	if err != nil {
 		log.Warn("accepted project settings unreadable; asking again", "err", err)
@@ -462,6 +468,7 @@ func cmdServe(args []string) error {
 				if err := ev.Sync(); err != nil {
 					log.Error("evidence sync", "err", err)
 				}
+				eng.Origin.Sweep()
 				if i%5 == 0 {
 					_ = server.WriteHeartbeat(c.HeartbeatFile, now)
 				}

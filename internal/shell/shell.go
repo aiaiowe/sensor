@@ -88,6 +88,8 @@ type Command struct {
 	Args   []Word // Args[0] is the command, after wrappers such as sudo
 	Redirs []Redir
 	Assign []string // NAME=value words before the command
+	// Front is what stood before Args[0] and was dropped, such as uv run.
+	Front []Word
 	// Heredoc is the body of a << or <<< redirection.
 	Heredoc string
 	// Input is the known text on its standard input: Heredoc, or what an
@@ -104,6 +106,8 @@ type Command struct {
 	// Second says that it is from a second reading, which follows what a block
 	// sets, and Redone that such a reading of it is there too: see withBlocks.
 	Second, Redone bool
+	// Later says that systemd-run starts the command at another time.
+	Later bool
 	// Pipe identifies the pipeline; Stage is the position in it.
 	Pipe, Stage int
 	// Dir is the last directory a preceding `cd` moved to, "" if none.
@@ -120,6 +124,13 @@ type Command struct {
 	// was found in.
 	At int
 }
+
+// Group reports the end of a loop or of a (...) or {...}, which stands for
+// all commands in it.
+func (c *Command) Group() bool { return c.body != "" }
+
+// Body is the source of what Group reports.
+func (c *Command) Body() string { return c.body }
 
 // Name is the command's base name, without a directory or ".exe".
 func (c *Command) Name() string {
@@ -619,6 +630,7 @@ func (p *parser) scriptIn(src, in string, depth int, from spot) error {
 		// Keep the command that was being read.
 		if args, assign := unwrap(l.cur.Args); len(args)+len(assign)+len(l.cur.Assign) > 0 && !p.full() {
 			c := l.cur
+			c.Front = front(c.Args, args)
 			c.Args, c.Assign = args, append(c.Assign, assign...)
 			c.Pipe, c.Stage, c.Dir, c.Folder, c.Depth, c.At = l.pipe, l.stage, l.dir, l.folder, l.depth, p.at
 			d, ok := behindAssign(&c)
@@ -2019,6 +2031,7 @@ func (l *lexer) end(piped bool) error {
 	}()
 	all := c.Args
 	args, assign := unwrap(c.Args)
+	c.Later, c.Front = later(c.Args, args), front(c.Args, args)
 	c.Args, c.Assign = args, append(c.Assign, assign...)
 	defer l.move(&c, piped || l.stage > 0)
 	if len(c.Args) == 0 && len(c.Redirs) == 0 && len(c.Subs) == 0 && len(c.Assign) == 0 && c.Heredoc == "" && len(l.docs) == 0 && c.body == "" {
@@ -2365,7 +2378,7 @@ func behindAssign(c *Command) (Command, bool) {
 		d.Assign = append(d.Assign, w.Text)
 	}
 	args, assign := unwrap(c.Args[n:])
-	d.Args, d.Assign = args, append(d.Assign, assign...)
+	d.Args, d.Assign, d.Later, d.Front = args, append(d.Assign, assign...), later(c.Args[n:], args), front(c.Args[n:], args)
 	return d, true
 }
 

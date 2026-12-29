@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -31,8 +32,10 @@ import (
 	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/knownprojects"
 	"github.com/aiaiowe/sensor/internal/knowntargets"
+	"github.com/aiaiowe/sensor/internal/manifest"
 	"github.com/aiaiowe/sensor/internal/mcpcfg"
 	"github.com/aiaiowe/sensor/internal/orgpolicy"
+	"github.com/aiaiowe/sensor/internal/origin"
 	"github.com/aiaiowe/sensor/internal/shell"
 )
 
@@ -81,12 +84,14 @@ const (
 	BashDownloadRun   = "aiw.bash.download_exec"
 	BashDataLoss      = "aiw.bash.data_loss"
 	BashLiveChange    = "aiw.bash.live_change"
+	BashCommandOrigin = "aiw.bash.command_origin"
 	EgressUnknownHost = "aiw.egress.unknown_host"
 	EgressGitOwner    = "aiw.egress.git_owner"
 	EgressUpload      = "aiw.egress.file_upload"
 	SecretPathAccess  = "aiw.secret.path_access"
 	SecretInToolInput = "aiw.secret.in_tool_input"
 	SecretInPrompt    = "aiw.secret.in_prompt"
+	SecretInPush      = "aiw.secret.in_push"
 	SecretCommand     = "aiw.secret.command"
 	// Changes to the machine that outlast the session or widen access.
 	HostPersistence = "aiw.host.persistence"
@@ -146,15 +151,16 @@ var Registry = map[string]Def{
 	BashReverseShell:   {ActionDeny, 95, "This wires a shell to a network connection (a reverse shell), which gives someone else control of this machine."},
 	BashObfuscated:     {ActionDeny, 85, "This decodes hidden text and runs it as code, so nobody can see what it does."},
 	BashDownloadRun:    {ActionAsk, 65, "This downloads a file and runs it in the same step, before anyone has read it."},
-	BashDataLoss:       {ActionAsk, 75, "This deletes data or infrastructure that may have no undo: a database, volume, cloud resource, backup or git history."},
+	BashDataLoss:       {ActionAsk, 75, "This deletes data or infrastructure that may have no undo: a database, volume, cloud resource, backup, git history or file of the system."},
 	BashLiveChange:     {ActionAsk, 60, "This changes something live. It may be production: AIAIOWE can't tell."},
 	EgressUpload:       {ActionAsk, 65, "This sends a local file or command output to a network service."},
-	SecretCommand:      {ActionAsk, 75, "This prints a stored credential, where the agent and its transcript can see it."},
+	SecretCommand:      {ActionAsk, 75, "This prints a stored credential, where the agent and its transcript can see it, or asks a person for a password."},
 	HostPersistence:    {ActionAsk, 75, "This makes something run again later: a shell start-up file, scheduled job, service, git hook or SSH setting."},
 	HostPrivilege:      {ActionAsk, 80, "This changes who has admin rights, or gives a container control of this machine."},
-	HostDefenceOff:     {ActionAsk, 80, "This turns off a security control or erases a record of what happened."},
+	HostDefenceOff:     {ActionAsk, 80, "This turns off a security control, erases a record of what happened, or lets others reach the computer."},
 	GuardTamper:        {ActionDeny, 95, "This would stop or change the AIAIOWE sensor or its settings. An agent may not switch off its own guard."},
 	GuardAgentSettings: {ActionAsk, 80, "This changes the permissions, hooks or MCP servers of a coding agent."},
+	BashCommandOrigin:  {ActionAsk, 60, originReason},
 	SandboxLeave:       {ActionAsk, 60, "The agent wants to run this command outside Claude Code's sandbox, so it can write to any of your files and reach any host."},
 	SandboxProject:     {ActionAsk, 70, "You use Claude Code's sandbox, and the settings in this project's folder turn it off or loosen it."},
 	EgressUnknownHost:  {ActionAsk, 50, "Network destination is not on the AIAIOWE egress allow-list."},
@@ -162,6 +168,7 @@ var Registry = map[string]Def{
 	SecretPathAccess:   {ActionDeny, 85, "Access to credential files is blocked by AIAIOWE policy."},
 	SecretInToolInput:  {ActionDeny, 85, "The tool input contains what looks like a secret or private key."},
 	SecretInPrompt:     {ActionRecord, 60, "The prompt contains what looks like a secret or private key."},
+	SecretInPush:       {ActionDeny, 85, pushedAny},
 	MCPUnapproved:      {ActionDeny, 75, "This MCP server is not on the AIAIOWE approved list."},
 	IntelDest:          {ActionAsk, 70, "Network destination matches an AIAIOWE threat-intelligence indicator."},
 	IntelPackage:       {ActionAsk, 70, "Package or editor extension matches an AIAIOWE threat-intelligence indicator."},
@@ -183,7 +190,7 @@ var Registry = map[string]Def{
 	EndpointPinMismatch:   {ActionRecord, 90, "An Anthropic endpoint presented a certificate chain without a pinned CA key."},
 	EndpointTLSInspected:  {ActionRecord, 20, "Traffic to an Anthropic endpoint passes through the organisation's declared TLS-inspection proxy."},
 	EndpointCAChanged:     {ActionRecord, 50, "An Anthropic endpoint's certificate authority changed since the sensor last saw it."},
-	EndpointRedirect:      {ActionAsk, 85, "This change would redirect Claude's API traffic or weaken its TLS checks (base URL, CA, or hosts file)."},
+	EndpointRedirect:      {ActionAsk, 85, "This change would redirect Claude's API traffic or weaken its TLS checks (base URL, CA, or hosts file), or change the computer's proxy or DNS server."},
 	EndpointSpoofActive:   {ActionDeny, 95, "An Anthropic endpoint looks spoofed on this machine; AIAIOWE is holding prompts and network tools until an admin clears it."},
 
 	PolicyPackage:         {ActionRecord, 70, "Your organisation's AIAIOWE policy lists this package."},
@@ -218,6 +225,12 @@ type Config struct {
 	// ProjectSettingsOff stops the sensor reading a project's own Claude Code
 	// settings. An organisation policy turns it on again.
 	ProjectSettingsOff bool `json:"project_settings_off,omitempty"`
+	// OutsideTextOff stops the sensor reading what web pages, MCP servers and
+	// commands such as gh bring in. An organisation policy turns it on again.
+	OutsideTextOff bool `json:"outside_text_off,omitempty"`
+	// OwnServers are MCP servers whose answers only the person writes. An
+	// organisation policy ignores them.
+	OwnServers []string `json:"own_mcp_servers,omitempty"`
 }
 
 // Hit is one rule match.
@@ -239,6 +252,8 @@ type Hit struct {
 	// one thing that was found. Static text; never written to evidence or
 	// sent anywhere, which get Reason.
 	Shown string `json:"-"`
+	// Aside is a sentence that the question adds to the reason.
+	Aside string `json:"-"`
 	// project: about the project's settings, not about this call.
 	project bool
 	// removes: it deletes what the rule is about.
@@ -248,7 +263,9 @@ type Hit struct {
 }
 
 // Why is the reason as a person reads it.
-func (h Hit) Why() string { return cmp.Or(h.Shown, h.Reason) }
+func (h Hit) Why() string {
+	return strings.TrimSpace(cmp.Or(h.Shown, h.Reason) + " " + h.Aside)
+}
 
 // Next is what the person should do about this hit.
 func (h Hit) Next() string { return cmp.Or(h.Advice, Advice[h.RuleID]) }
@@ -270,6 +287,15 @@ type Result struct {
 	NewOwners []string
 	// unnamedOwner: code would also go to a place that a Yes can't cover.
 	unnamedOwner bool
+	// Outside are the names behind an aiw.bash.command_origin hit. Local
+	// only.
+	Outside []origin.Found
+	// KeepOutside: a Yes covers them for the rest of the session.
+	KeepOutside bool
+	// Waited is how long the call stood still until earlier text was read. It
+	// says something about the size of that text, so no latency includes it.
+	Waited  time.Duration
+	session string
 	// Opened are the new hosts that the call asks Claude Code to open in its
 	// sandbox. Local only.
 	Opened []string
@@ -342,7 +368,10 @@ type Engine struct {
 	ProjectScan ProjectScan
 	// Targets are the test targets that a person named; nil asks about each.
 	// Set before use.
-	Targets  *knowntargets.Store
+	Targets *knowntargets.Store
+	// Origin remembers what came from outside; nil asks about nothing: a
+	// single call says nothing about where its words are from. Set before use.
+	Origin   *origin.Memory
 	sessions sessions
 }
 
@@ -534,12 +563,14 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 		}
 	}
 	sort.Strings(r.DestHosts)
+	r.orderSteps()
 	hideInSteps(r.Steps)
 	r.saysWhatRuns()
 	// Nothing shows yet that a person, and not a program, answers Cowork's
 	// questions, so a Yes there counts once.
 	// A Yes to a dialog that does not show the question counts once.
 	r.Remember = in == raw && !hidesQuestion(in) && e.canRemember(&r)
+	r.KeepOutside = in == raw && !hidesQuestion(in) && len(r.Outside) > 0 && len(r.Outside) <= maxNamed // all of them were shown
 	r.RememberProjects = e.rememberProjects(&r, in.HookEventName == hook.EventPreToolUse && !hidesQuestion(in))
 	return r
 }
@@ -547,6 +578,7 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	var ti map[string]any
 	_ = json.Unmarshal(in.ToolInput, &ti)
+	r.session = in.SessionID
 	str := func(k string) string { s, _ := ti[k].(string); return s }
 
 	switch {
@@ -573,6 +605,15 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		for _, id := range facts.ids {
 			e.hit(st, r, id)
 			r.found(id, facts.found[id]...)
+		}
+		for i := range r.Hits {
+			// A credential file that code opens: checkSecretPath sees only words.
+			if h := &r.Hits[i]; h.RuleID == SecretPathAccess && h.Advice == "" && len(h.Found) > 0 {
+				h.Advice = secretAdvice(h.Found[0].Text)
+			}
+		}
+		for id, why := range facts.says {
+			r.saysWhy(id, why)
 		}
 		if facts.bomb {
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == BashDestructive })
@@ -605,7 +646,11 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			e.unread(st, r, facts.unread.Near, unreadReason, unreadAdvice)
 		}
 		named := e.checkSecretPath(st, r, facts.visible)
-		if whole := takesKeyFolders(facts.cmds, in.CWD, time.Now().Add(scriptTime)); len(whole) > 0 {
+		whole := takesKeyFolders(facts.cmds, in.CWD, time.Now().Add(scriptTime))
+		if !named && len(whole) == 0 {
+			defer st.asksForStores(r, facts.cmds) // at the end, when all is found
+		}
+		if len(whole) > 0 {
 			e.hit(st, r, SecretPathAccess)
 			i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == SecretPathAccess })
 			if !named {
@@ -630,8 +675,15 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			e.hit(st, r, f.id)
 			r.found(f.id, f.found)
 		}
+		if !in.Cowork() { // its files are in a machine of its own
+			e.checkManifestCommands(st, r, facts.cmds, in.CWD)
+		}
 		e.checkLive(st, in, r, facts.cmds, cmd)
 		r.Steps = explain(facts.cmds)
+		e.checkOrigin(st, r, facts.cmds, in.CWD, func(_ *shell.Command, t Trigger) {
+			e.hit(st, r, BashCommandOrigin)
+			r.found(BashCommandOrigin, t)
+		})
 		look := e.lookAtGit(st)
 		var shown []gitPlace
 		look.again = func() {
@@ -644,6 +696,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		}
 		look.again()
 		e.checkScripts(st, in.Env, r, facts.cmds, in.CWD, cmd, look)
+		e.checkPushes(st, r, look)
 	case in.ToolName == "WebFetch":
 		e.checkHosts(st, r, urlHosts(str("url")))
 	case in.ToolName == "WebSearch":
@@ -651,6 +704,13 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	case strings.HasPrefix(in.ToolName, "mcp__"):
 		e.checkMCP(st, in, r)
 	case fileTools[in.ToolName]:
+		if p := path.Clean(shell.Join(shell.Join(in.CWD, cmp.Or(str("file_path"), str("path"))), cmp.Or(str("glob"), "."))); !writeTools[in.ToolName] && in.ToolName != "Glob" && reOpenedStore.MatchString(p) {
+			e.hit(st, r, SecretPathAccess)
+			r.found(SecretPathAccess, Trigger{KindFile, p})
+			if p == path.Clean(shell.Join(in.CWD, str("file_path"))) && secretAt(" "+p) == nil {
+				st.asksForStores(r, nil)
+			}
+		}
 		for _, k := range []string{"file_path", "notebook_path", "path", "pattern"} {
 			// A change to the SSH config is judged by pathRules below.
 			if p := str(k); p != "" && !reSSHPublic.MatchString(p) && !rePublic.MatchString(p) && e.checkSecretPath(st, r, " "+p) {
@@ -699,14 +759,24 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 						r.found(id, Trigger{KindFile, name + leadsTo(real)})
 					}
 					e.checkStartFile(st, r, ti, real, name+leadsTo(real), in.CWD)
+					if manifest.KindOf(name) == manifest.None {
+						e.checkManifest(st, r, ti, real, in.CWD)
+					}
 				}
+			}
+			if id, why := weakerFile(p, writtenText(ti)); id != "" && !slices.ContainsFunc(r.Hits, func(h Hit) bool { return h.RuleID == id }) {
+				e.hit(st, r, id)
+				r.found(id, Trigger{KindFile, name})
+				r.saysWhy(id, why)
 			}
 			e.checkStartFile(st, r, ti, name, name, in.CWD)
 			e.checkDockerfile(st, r, ti, name, in.CWD)
+			e.checkManifest(st, r, ti, name, in.CWD)
 		}
 	}
 	if redirectAttempt(in, str) {
 		e.hit(st, r, EndpointRedirect)
+		r.saysAll(EndpointRedirect)
 		r.found(EndpointRedirect, redirectFound(in, str))
 	}
 	e.checkIntel(st, in, r, str)
@@ -961,11 +1031,13 @@ func secretPath(s string) string {
 		s = reEnvTemplate.ReplaceAllString(s, "")
 	}
 	// As written first: tidying can join what only looks like one path.
-	if p := reSecretPath.FindString(s); p != "" {
-		return p
+	if at := secretAt(s); at != nil {
+		return s[at[0]:at[1]]
 	}
 	if t := tidyPath(s); t != s {
-		return reSecretPath.FindString(t)
+		if at := secretAt(t); at != nil {
+			return t[at[0]:at[1]]
+		}
 	}
 	return ""
 }
@@ -1014,9 +1086,9 @@ func (e *Engine) checkSecretPath(st *engineState, r *Result, s string) bool {
 		}
 	}
 	s = reEnvTemplate.ReplaceAllString(s, "")
-	if !reSecretPath.MatchString(s) {
+	if secretAt(s) == nil {
 		s = tidyPath(s)
 	}
-	r.found(SecretPathAccess, Trigger{KindFile, wordAt(s, reSecretPath.FindStringIndex(s))})
+	r.found(SecretPathAccess, Trigger{KindFile, wordAt(s, secretAt(s))})
 	return true
 }

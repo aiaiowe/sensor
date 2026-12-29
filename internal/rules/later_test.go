@@ -51,7 +51,7 @@ func TestQuestionNamesWhatRunsLater(t *testing.T) {
 		"rm ~/.zshrc; echo x > ~/.zshrc":                                  all,
 		"rm ~/Library/LaunchAgents/a; cp a ~/Library/LaunchAgents/a":      all,
 		"echo x > ~/.zshrc; crontab x":                                    all,
-		`rm ~/.zshrc; python3 -c "open('/home/u/.zshrc','w').write('x')"`: "This removes a file that your shell runs each time it starts." + mayPutBack,
+		`rm ~/.zshrc; python3 -c "open('/home/u/.zshrc','w').write('x')"`: all,
 		"rm .git/hooks/pre-commit; ./gen":                                 "This removes a git hook, which runs by itself when git is used in this project." + mayPutBack,
 		"rm ~/.zshrc; mv evil/.z* ~":                                      "This removes a file that your shell runs each time it starts." + mayPutBack,
 		"rm ~/.zshrc; echo x > $F":                                        "This removes a file that your shell runs each time it starts." + mayPutBack,

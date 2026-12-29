@@ -37,6 +37,7 @@ type gitCall struct {
 	gitDir string
 	pairs  []gitPair    // -c
 	env    bool         // settings that lead elsewhere
+	hidden bool         // it has a setting whose value is not known
 	fixed  bool         // the folder is given in full
 	own    []shell.Word // git's own options, but not -C
 }
@@ -97,12 +98,17 @@ func (l *gitLine) readGitCall(c *shell.Command) (g gitCall, ok bool) {
 			g.gitDir = cmp.Or(g.gitDir, ".")
 		case "--config-env":
 			g.env = true
+			g.hidden = g.hidden || !reOnlyWhere.MatchString(v)
 		case "--exec-path":
 			g.env = g.env || given
 		}
 	}
 	return g, false
 }
+
+// reOnlyWhere is a setting that says how to reach a remote, and nothing of what
+// is sent.
+var reOnlyWhere = regexp.MustCompile(`(?i)^(?:http\.(?:.*\.)?[a-z]+|credential\.(?:.*\.)?[a-z]+|core\.(?:sshcommand|gitproxy|askpass))=`)
 
 // gitKey splits remote.origin.url.
 func gitKey(k, v string) gitPair {

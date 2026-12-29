@@ -25,6 +25,9 @@ const (
 	KindSetting = "SETTING"
 	KindTarget  = "TARGET"
 	KindOwner   = "SENDS CODE TO"
+	KindUnread  = "NOT READ"
+	// KindOutside is a name, and where the agent read it.
+	KindOutside = "FROM OUTSIDE"
 )
 
 // Trigger is the exact part of a call that set a rule off. It holds text the
@@ -107,6 +110,9 @@ var secretNames = []struct {
 	{regexp.MustCompile(`^AIza`), "Google API key"},
 	{regexp.MustCompile(`^-----BEGIN`), "private key"},
 }
+
+// HideSecrets masks what looks like a secret.
+func HideSecrets(s string) string { return reSecretValue.ReplaceAllString(s, "(secret)") }
 
 // secretKind names the secret in s and never repeats it.
 func secretKind(s string) Trigger {

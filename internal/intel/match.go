@@ -122,10 +122,21 @@ func (s *Set) MatchHost(host string) []Hit {
 
 // MatchPackage checks one package or extension an install command would fetch.
 func (s *Set) MatchPackage(p Package) []Hit {
+	hits, _ := s.MatchVersions(p, func(bad string) bool {
+		// No version pinned in the command means the newest is fetched,
+		// which may be a bad one: match.
+		return p.Version == "" || p.Version == bad
+	})
+	return hits
+}
+
+// MatchVersions checks a package whose version is known only as far as allows
+// tells: whether it could be the bad one. It also returns the bad versions that
+// it could be. An indicator without versions means all of them.
+func (s *Set) MatchVersions(p Package, allows func(bad string) bool) (out []Hit, bad []string) {
 	if s == nil {
-		return nil
+		return nil, nil
 	}
-	var out []Hit
 	k := p.Ecosystem + ":" + p.Name
 	cands := s.packages[k]
 	if s.salt != "" {
@@ -133,19 +144,23 @@ func (s *Set) MatchPackage(p Package) []Hit {
 		if p.Ecosystem == StoreVSCode || p.Ecosystem == StoreOpenVSX {
 			typ = TypeExtension
 		}
-		cands = append(cands, s.packages[HashValue(s.salt, typ+":"+k)]...)
+		cands = append(cands[:len(cands):len(cands)], s.packages[HashValue(s.salt, typ+":"+k)]...)
 	}
 	for _, in := range cands {
 		if in.Match.Ecosystem != p.Ecosystem {
 			continue
 		}
-		if len(in.Match.Versions) == 0 || p.Version == "" || contains(in.Match.Versions, p.Version) {
-			// No version pinned in the command means the newest is fetched,
-			// which may be a bad one: match.
+		match := len(in.Match.Versions) == 0
+		for _, v := range in.Match.Versions {
+			if allows(v) {
+				match, bad = true, append(bad, v)
+			}
+		}
+		if match {
 			out = append(out, hitOf(in))
 		}
 	}
-	return out
+	return out, bad
 }
 
 func hitOf(in *Indicator) Hit {

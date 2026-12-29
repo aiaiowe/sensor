@@ -54,7 +54,7 @@ right.
 | macOS: `~/Library/LaunchAgents/uk.aiaiowe.sensor.plist`<br>Linux: `~/.config/systemd/user/aiaiowe-sensor.service` | Starts the sensor when you log in | you |
 | `~/.aiaiowe/` | Settings, keys, evidence log, marks from `review` | you |
 | `~/.claude/settings.json` | One added line: the token for the sensor | you |
-| macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls, prompts and [finished replies](replies.md) to the sensor and allows no other hooks | root |
+| macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls, what tools bring back, prompts and [finished replies](replies.md) to the sensor and allows no other hooks | root |
 | `/var/log/aiaiowe-changes.log` | The record of all this | root |
 
 It also turns on one download, the signed [threat feed](intel.md), unless you
@@ -128,14 +128,18 @@ ones go. One before v0.18 also forgets the owners that you approved for
 [git push](git-owners.md) when it next saves its list of hosts, so you are asked
 again after the next upgrade. It also refuses the whole [policy](policy.md) of an
 organisation if that names an owner under `egress_allow`, and then runs on the
-settings of the machine alone, so take such entries out of the policy first. If you also turn the feed or project chat on or off while going back,
+settings of the machine alone, so take such entries out of the policy first. The
+same holds for a policy that names a rule which the older version does not know,
+such as `aiw.secret.in_push`. If you also turn the feed or project chat on or off while going back,
 the older version writes `sensor.json` anew and drops switches that it does not
 know, such as `app_links_off`. Look at them after the next upgrade.
 
 An older version does not start if `sensor.json` changes a rule that it does not
 know. Remove that line from `overrides` first, for example
 `aiw.bash.live_change` ([live-changes.md](live-changes.md)),
-`aiw.egress.git_owner` ([git-owners.md](git-owners.md)) or `aiw.sandbox.leave`
+`aiw.egress.git_owner` ([git-owners.md](git-owners.md)), `aiw.secret.in_push`
+([push-secrets.md](push-secrets.md)),
+`aiw.bash.command_origin` ([command-origin.md](command-origin.md)) or `aiw.sandbox.leave`
 ([sandbox.md](sandbox.md)). If you forget, the installer stops before it changes
 anything and names the rules.
 

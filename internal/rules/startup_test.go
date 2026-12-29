@@ -65,10 +65,19 @@ func TestStartupFiles(t *testing.T) {
 		"source " + filepath.Join(home, ".fzf/shell/completion.fish"):             false,
 		"source " + filepath.Join(home, ".bash-completion/completions/README.md"): false,
 	}
+	pushes, pushed := filepath.Join(home, ".asdf/lib/commands/command-plugin-push.bash"), false
 	for _, c := range commands {
 		if _, ok := unreadable[c]; ok {
 			unreadable[c] = true
 			if r := runIn(e, app, c); r.Action != ActionAsk || !slices.Equal(ruleIDs(r), []string{BashObfuscated}) {
+				t.Errorf("%s: %v %v, want a question", c, r.Action, ruleIDs(r))
+			}
+			continue
+		}
+		// This one pushes, from a folder that is only known when it runs.
+		if c == "source "+pushes {
+			pushed = true
+			if r := runIn(e, app, c); r.Action != ActionAsk || !slices.Equal(ruleIDs(r), []string{SecretInPush}) {
 				t.Errorf("%s: %v %v, want a question", c, r.Action, ruleIDs(r))
 			}
 			continue
@@ -80,6 +89,9 @@ func TestStartupFiles(t *testing.T) {
 		if r := runIn(e, app, c); r.Action >= ActionAsk {
 			t.Errorf("%s: %v %v", c, r.Action, ruleIDs(r))
 		}
+	}
+	if !pushed {
+		t.Errorf("%s was not tried", pushes)
 	}
 	for c, seen := range unreadable {
 		if !seen {

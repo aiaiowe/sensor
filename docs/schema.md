@@ -6,7 +6,7 @@ AIAIOWE handles data at three tiers. Each tier has one rule about where it may g
 
 | Tier | What it holds | Where it lives | May leave the customer boundary? |
 | :- | :- | :- | :- |
-| 1. Evidence | Full hook input (prompt, command, file paths, tool input), rule hits, decision; path, size and SHA-256 of script files a command ran, never their text; a person's yes to a question (`approval`, `answers`: what it was about, session, subagent, tool call, permission mode, how Claude Code was started); old base images and package lists that the agent was challenged about, with its reason (`challenges`); the sensor version that decided (`sensor_version`); your marks from `review` (record hash and number, answer, time) | `evidence.jsonl`, and `verdicts.jsonl` for the marks, on the developer's machine | **Never in plaintext.** Later sealed under 2-of-3 threshold keys; only hashes are anchored publicly |
+| 1. Evidence | Full hook input (prompt, command, file paths, tool input), rule hits, decision; path, size and SHA-256 of script files a command ran, never their text; the names of packages and repositories that [only text from outside](command-origin.md) had named, and where they were read, never that text (`outside`); a person's yes to a question (`approval`, `answers`: what it was about, session, subagent, tool call, permission mode, how Claude Code was started); old base images and package lists that the agent was challenged about, with its reason (`challenges`); the sensor version that decided (`sensor_version`); your marks from `review` (record hash and number, answer, time) | `evidence.jsonl`, and `verdicts.jsonl` for the marks, on the developer's machine | **Never in plaintext.** Later sealed under 2-of-3 threshold keys; only hashes are anchored publicly |
 | 2. Egress | Derived features: enums, counts, buckets, keyed hashes | `egress.jsonl` spool, then the AIAIOWE SaaS | Yes. This is the published egress contract |
 | 3. SIEM | Egress features + static rule text; optionally host and user name | The customer's SIEM | Customer's choice. Raw content is never exported, because many SIEMs are hosted |
 
@@ -20,14 +20,14 @@ One JSON object per line, append-only, file mode `0600`.
 | `time` | RFC 3339 nano, UTC | |
 | `prev_hash` | hex64 | `hash` of the previous record; 64 zeros for the first |
 | `salt` | hex32 | 128 random bits, so the hash can't be used to confirm guessed content |
-| `body` | object | `kind` (`hook`, `reply`, `coverage_gap` and others), `input` (the raw hook JSON; for `reply` only the session ID, the hook event and the tool name), `hits`, `decision`, `reply` (why words for the person were sent back or refused, and the size in bytes of what was read, or, for a refused question, plan or command, of the lines that matched; never the text), `dest_hosts`, `sandbox` (what the settings say about Claude Code's own sandbox, and the file that turns it on or off; `left`: the command asked to run outside it; `loosened`: which kinds of settings loosen it), `latency_us`, `actor`, `gap` |
+| `body` | object | `kind` (`hook`, `reply`, `coverage_gap` and others), `input` (the raw hook JSON; for `reply` only the session ID, the hook event and the tool name), `hits`, `decision`, `reply` (why words for the person were sent back or refused, and the size in bytes of what was read, or, for a refused question, plan or command, of the lines that matched; never the text), `dest_hosts`, `outside` (the names behind an `aiw.bash.command_origin` hit, and where each was read), `sandbox` (what the settings say about Claude Code's own sandbox, and the file that turns it on or off; `left`: the command asked to run outside it; `loosened`: which kinds of settings loosen it), `latency_us`, `actor`, `gap` |
 | `hash` | hex64 | SHA-256 over length-prefixed `"aiaiowe.evidence.v0"`, `seq`, `time`, `prev_hash`, `salt`, `body` |
 
 `aiaiowe-sensor verify-evidence FILE` checks every link. Editing, deleting or reordering a record breaks the chain. Removing records from the end is not detected by the chain alone; hourly Merkle anchoring (evidence vault v0) closes that gap.
 
 ## 2. Egress event (leaves the boundary)
 
-Machine-readable contract: [`schema/egress-event.v8.json`](../schema/egress-event.v8.json) (JSON Schema 2020-12, `additionalProperties: false`).
+Machine-readable contract: [`schema/egress-event.v9.json`](../schema/egress-event.v9.json) (JSON Schema 2020-12, `additionalProperties: false`).
 
 | Field | Type | Why it is safe to send |
 | :- | :- | :- |
@@ -94,6 +94,7 @@ A change to the egress contract is a breaking change to a public promise. It nee
 
 | Version | Date | Change |
 | :- | :- | :- |
+| `aiaiowe.egress.v9` | 2026-12-29 | Two rule IDs, `aiw.secret.in_push` for keys in what a git push sends ([push-secrets.md](push-secrets.md)) and `aiw.bash.command_origin` for downloads that only text from outside named ([command-origin.md](command-origin.md)). No new fields. The key, the file, the commit, the text, the package and the address are not in it. Kept: v8 at [`schema/egress-event.v8.json`](../schema/egress-event.v8.json). |
 | `aiaiowe.egress.v8` | 2026-12-28 | One rule ID, `aiw.egress.git_owner`, for code that goes to a new owner ([git-owners.md](git-owners.md)). No new fields. The owner, the address and the approved owners are not in it. Kept: v7 at [`schema/egress-event.v7.json`](../schema/egress-event.v7.json). |
 | `aiaiowe.egress.v7` | 2026-12-26 | Three fields for shell calls, `sandbox`, `sandbox_left` and `sandbox_loosened`, and two rule IDs, `aiw.sandbox.leave` and `aiw.sandbox.project`, for Claude Code's own sandbox ([sandbox.md](sandbox.md)). Enums and a bool. The settings behind them, and their values, stay on the machine. One more rule ID, `aiw.bash.live_change`, for commands that change something live ([live-changes.md](live-changes.md)). The command, its target and the names of test targets stay on the machine. Kept: v6 at [`schema/egress-event.v6.json`](../schema/egress-event.v6.json). |
 | `aiaiowe.egress.v6` | 2026-12-21 | Eleven rule IDs for the attack-surface audit ([detection.md](detection.md)): four more `aiw.bash.*`, `aiw.egress.file_upload`, `aiw.secret.command`, three `aiw.host.*` and two `aiw.guard.*`. No new fields. Kept: v5 at [`schema/egress-event.v5.json`](../schema/egress-event.v5.json). |

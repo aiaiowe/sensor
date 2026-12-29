@@ -256,7 +256,7 @@ func waitHealthy(url, want string, limit time.Duration) error {
 }
 
 func writeManagedSettings(cfg, bin, out string) error {
-	b, err := managedSettingsJSON(cfg, bin, "")
+	b, err := managedSettingsJSON(cfg, bin, "", false)
 	if err != nil {
 		return err
 	}
@@ -392,10 +392,12 @@ func installService(goos, home, bin, cfg, dir string) error {
 // checksState says for install.sh what these settings make of the checks on
 // imitated notices, packed scripts, mails and links for other apps, old base
 // images, commands that leave Claude Code's sandbox, projects that loosen it,
-// commands that change something live, and code that goes to a new owner:
+// commands that change something live, code that goes to a new owner, keys in a
+// push, where on is to refuse if it is sure and to ask if not, and downloads
+// that only text from outside named:
 // off, on, record, ask, deny, or policy if an organisation decides.
 func checksState(c *config.Config) string {
-	poses, packed, links, images, leave, loosen, live, owner := "on", "ask", "ask", "on", "ask", "ask", "ask", "ask"
+	poses, packed, links, images, leave, loosen, live, owner, pushed, outside := "on", "ask", "ask", "on", "ask", "ask", "ask", "ask", "on", "ask"
 	if o := c.Rules.Overrides[rules.BashObfuscated]; o != "" {
 		packed = o
 	}
@@ -411,6 +413,15 @@ func checksState(c *config.Config) string {
 	if o := c.Rules.Overrides[rules.EgressGitOwner]; o != "" {
 		owner = o
 	}
+	if o := c.Rules.Overrides[rules.SecretInPush]; o != "" {
+		pushed = o
+	}
+	if o := c.Rules.Overrides[rules.BashCommandOrigin]; o != "" {
+		outside = o
+	}
+	if c.Rules.OutsideTextOff {
+		outside = "off"
+	}
 	if c.Rules.Overrides[rules.SandboxProject] == "record" { // it never refuses
 		loosen = "record"
 	}
@@ -418,7 +429,7 @@ func checksState(c *config.Config) string {
 		loosen = "off"
 	}
 	if c.Rules.ScriptsOff {
-		packed = "off"
+		packed, pushed = "off", "off"
 	}
 	if c.Rules.AppLinksOff {
 		links = "off"
@@ -427,7 +438,7 @@ func checksState(c *config.Config) string {
 		images = "off"
 	}
 	if c.Policy.AdminPin != "" {
-		packed, links, images, leave, loosen, live, owner = "policy", "policy", "policy", "policy", "policy", "policy", "policy"
+		packed, links, images, leave, loosen, live, owner, pushed, outside = "policy", "policy", "policy", "policy", "policy", "policy", "policy", "policy", "policy"
 	}
 	if c.KnownHosts.Disabled && owner != "deny" { // it would ask at every push
 		owner = "off"
@@ -435,5 +446,5 @@ func checksState(c *config.Config) string {
 	if c.PosingCheckOff {
 		poses = "off"
 	}
-	return strings.Join([]string{poses, packed, links, images, leave, loosen, live, owner}, " ")
+	return strings.Join([]string{poses, packed, links, images, leave, loosen, live, owner, pushed, outside}, " ")
 }

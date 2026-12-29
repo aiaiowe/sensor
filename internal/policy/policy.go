@@ -89,6 +89,9 @@ type Options struct {
 	Usage bool
 	// ReplyCheck sends the finished reply to the sensor (docs/replies.md).
 	ReplyCheck bool
+	// OutsideOff leaves out the results that only aiw.bash.command_origin
+	// reads.
+	OutsideOff bool
 	// SensorPath is the installed sensor binary. Claude Code runs it for
 	// every hook call (hook-send) and as otelHeadersHelper.
 	SensorPath string
@@ -193,6 +196,15 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 		h := []sendHook{mk(path, "continue")}
 		return []matcherGroup{{Matcher: MatchNetwork, Hooks: h}, {Matcher: hook.MatchBrowser, Hooks: h}, {Matcher: MatchEdit, Hooks: h}}
 	}
+	// What pages, searches and MCP servers bring back, for the names in it
+	// (docs/command-origin.md). Never a gate either.
+	results := func() []matcherGroup {
+		h := []sendHook{mk("/v0/hook/post-tool-use", "continue")}
+		if o.OutsideOff {
+			return hosts("/v0/hook/post-tool-use")
+		}
+		return []matcherGroup{{Matcher: MatchNetwork + "|WebSearch|AskUserQuestion|ReadMcpResourceTool", Hooks: h}, {Matcher: MatchMCP, Hooks: h}, {Matcher: MatchEdit, Hooks: h}}
+	}
 	doc := map[string]any{
 		"$schema":                "https://json.schemastore.org/claude-code-settings.json",
 		"allowManagedHooksOnly":  true,
@@ -209,8 +221,8 @@ func ManagedSettingsDoc(o Options) (map[string]any, error) {
 			// docs/dockerfiles.md). Never a gate: if one fails, the Yes is
 			// not logged and a new host is simply asked about again.
 			"PermissionRequest":  hosts("/v0/hook/permission-request"),
-			"PostToolUse":        hosts("/v0/hook/post-tool-use"),
-			"PostToolUseFailure": hosts("/v0/hook/post-tool-use"),
+			"PostToolUse":        results(),
+			"PostToolUseFailure": results(),
 			"UserPromptSubmit": {
 				{Hooks: []sendHook{mk("/v0/hook/user-prompt-submit", promptFailure)}},
 			},

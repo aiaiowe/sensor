@@ -28,6 +28,7 @@ type gitPlace struct {
 	owner   string // github.com/acme, or "" if it can't be worked out
 	host    string // if that is known
 	shown   string // for the person: the address, and the name that led to it
+	short   string // a host without a dot that ssh looks up in its settings
 	public  bool   // what goes there can be read by anyone
 	saved   bool   // nothing goes there yet: the command saves the address
 	account bool   // the owner is whoever gh is signed in as
@@ -119,6 +120,7 @@ type gitLine struct {
 	trying, resolved bool
 	written          *shell.Command      // this command as the text has it
 	gone             map[string][]string // remotes that the line takes away, by repository
+	maybeLists       bool                // the text may name a list of ignored files
 }
 
 // gitEnv says which variables are set that lead git or gh elsewhere.
@@ -150,6 +152,7 @@ type gitState struct {
 	subs     []string            // repositories with a submodule whose address changed
 	saved    map[string]string   // variables with the branch at the start, and the folder
 	stranger bool                // gh fetched the branch, maybe from somebody's fork
+	made     gitMade             // what the line does to what a push sends
 }
 
 // gitHead is the branch that the line switched to, and the one before it.
@@ -177,6 +180,9 @@ type gitLook struct {
 	set map[string][]string
 	// guess are arguments that may not be meant for git.
 	guess map[string]bool
+	// pushes are looked at in the end, for keys in what they send.
+	pushes []gitPush
+	sent   *gitSend // what the current push says to send
 }
 
 const gitTime = 700 * time.Millisecond
@@ -212,7 +218,7 @@ func (k *gitLook) mark() string {
 		heads = append(heads, d+"\x00"+h.now)
 	}
 	slices.Sort(heads)
-	return fmt.Sprint(len(k.extra), len(k.tracks), len(k.folder), k.moved, k.odd, k.anyone, k.stranger, k.opened, len(k.subs), len(k.wrote), heads)
+	return fmt.Sprint(len(k.extra), len(k.tracks), len(k.folder), k.moved, k.odd, k.anyone, k.stranger, k.opened, len(k.subs), len(k.wrote), heads, k.made)
 }
 
 // runLater judges the scripts, and then the command line again if they changed
@@ -239,14 +245,24 @@ type gitFile struct {
 // stand in the text of a file, or on the command line. What they change holds
 // for the scripts that are looked at later.
 func (k *gitLook) places(cmds []shell.Command, cwd, text string, file gitFile) (out []gitPlace) {
-	if !k.e.asksOwner(k.st) {
+	if !k.e.asksOwner(k.st) && !k.e.checksPush(k.st) {
+		return nil
+	}
+	plain := unquoted(text)
+	k.made.waits = k.made.waits || waits(plain)
+	if len(cmds) == 0 { // a long program that starts nothing: no need to read it as a shell script
 		return nil
 	}
 	l := &gitLine{gitLook: k, cwd: cwd, script: file.path, src: newGitText(text, cmds, file.shape), gone: map[string][]string{}}
-	plain := unquoted(text)
-	joined := reToOutput.ReplaceAllString(unquoted(text[:lastPush(cmds, text)]), "")
-	l.chain = file.path == "" && !strings.ContainsAny(strings.ReplaceAll(joined, "&&", ""), ";&|\n(){}!`")
-	l.env.git = reShellEnv.MatchString(plain) || reDotNetEnv.MatchString(text)
+	l.maybeLists = maybeLists(text)
+	if file.path == "" {
+		joined := unquoted(text[:lastPush(cmds, text)])
+		if fastToOutput.in(joined) {
+			joined = reToOutput.ReplaceAllString(joined, "")
+		}
+		l.chain = !strings.ContainsAny(strings.ReplaceAll(joined, "&&", ""), ";&|\n(){}!`")
+	}
+	l.env.git = strings.Contains(plain, ":") && reShellEnv.MatchString(plain) || strings.Contains(text, "::") && reDotNetEnv.MatchString(text)
 	if file.path != "" {
 		l.env = l.env.or(k.gitState.env)
 		r := argRun{loose: len(file.args)}
@@ -268,6 +284,8 @@ func (k *gitLook) places(cmds []shell.Command, cwd, text string, file gitFile) (
 	}
 	return out
 }
+
+var fastToOutput = needs(reToOutput)
 
 // lastPush is where the last command stands that may be a push.
 func lastPush(cmds []shell.Command, text string) int {
@@ -298,6 +316,7 @@ func (l *gitLine) pass(cmds []shell.Command, out []gitPlace) []gitPlace {
 		var ps []gitPlace
 		l.trying, l.resolved, l.written = false, false, c
 		for _, c := range l.spread(c) {
+			l.lists(c)
 			ps = addPlace(ps, l.judge(c, cmds[:i], far, with)...)
 		}
 		if l.resolved {
@@ -740,6 +759,9 @@ func place(address, how string) gitPlace {
 	} else if ok {
 		p.host, _, _ = strings.Cut(owner, "/")
 	}
+	if m := reSSHName.FindStringSubmatch(address); m != nil && !strings.EqualFold(m[1]+m[2], "localhost") {
+		p.short = m[1] + m[2]
+	}
 	if how != "" && how != address {
 		if strings.ContainsAny(how, ":@") {
 			how = shownAddress(how)
@@ -806,7 +828,8 @@ func (l *gitLine) verb(g *gitCall, verb string, c *shell.Command, before []shell
 	has := func(flags map[string]shell.Word, names ...string) bool {
 		return slices.ContainsFunc(names, func(n string) bool { return given(flags, n) })
 	}
-	l.word = ""
+	l.word, l.sent = "", nil
+	l.prepares(g, verb, c)
 	switch verb {
 	case "push":
 		ops, flags := splitArgs(g.args, gitPushValues)
@@ -851,15 +874,21 @@ func (l *gitLine) verb(g *gitCall, verb string, c *shell.Command, before []shell
 		if len(to) == 1 && to[0] == "" { // an unknown option, or none was given
 			to = nil
 		}
+		s := sending(g.args, ops[min(1, len(ops)):], flags)
+		s.hidden = g.hidden
+		l.sent = &s
 		return addPlace(out, l.push(g, to)...)
 	case "send-pack", "http-push":
-		if ops, _ := splitArgs(g.args, []string{"--receive-pack", "--exec", "--push-option", "--remote"}); len(ops) > 0 {
+		if ops, flags := splitArgs(g.args, []string{"--receive-pack", "--exec", "--push-option", "--remote"}); len(ops) > 0 {
 			l.word = strings.Trim(ops[0].Src, `"`)
+			s := sending(g.args, ops[1:], flags)
+			l.sent = &s
 			return l.push(g, l.wordValues(ops[0]))
 		}
 	case "subtree":
 		if ops, _ := splitArgs(g.args, []string{"-P", "--prefix", "-m", "--message", "-b", "--branch", "--annotate", "--onto"}); len(ops) > 1 && ops[0].Text == "push" {
 			l.word = strings.Trim(ops[1].Src, `"`)
+			l.sent = &gitSend{}
 			out = l.push(g, l.wordValues(ops[1]))
 		}
 		return addPlace(out, l.alias(g, verb, depth)...) // it may not be installed
@@ -1084,6 +1113,7 @@ func (l *gitLine) verb(g *gitCall, verb string, c *shell.Command, before []shell
 	default:
 		if strings.ContainsAny(verb, "$`") && len(g.args) > 0 {
 			// It may be push. Then what follows is the place.
+			l.sent = &gitSend{specs: g.args[1:]}
 			for _, p := range l.push(g, l.wordValues(g.args[0])) {
 				if p.owner != "" {
 					out = addPlace(out, p)
@@ -1099,6 +1129,7 @@ func (l *gitLine) verb(g *gitCall, verb string, c *shell.Command, before []shell
 		}
 		out = l.alias(g, verb, depth)
 		if len(out) == 0 && !slices.Contains(gitVerbs, verb) && likePush(verb) && l.corrects(g, verb) {
+			l.sent = &gitSend{specs: g.args[min(1, len(g.args)):]}
 			out = l.push(g, texts(g.args[:min(1, len(g.args))])) // psuh
 		}
 		return out
@@ -1744,8 +1775,14 @@ func (l *gitLine) read(dir, gitDir, near string) gitRepo {
 // push lists where a push goes. to are the remotes or addresses that it
 // names, or none.
 func (l *gitLine) push(g *gitCall, to []string) (out []gitPlace) {
-	if l.env.git || g.env || slices.ContainsFunc(l.extra, leads) {
+	if l.env.git {
+		l.sends(g.dirs[0], &gitRepo{}, to, false, gitRepo{})
 		return []gitPlace{{shown: envPlace}}
+	}
+	// Then it is not known where the push goes, but still what it sends.
+	elsewhere := g.env || slices.ContainsFunc(l.extra, leads)
+	if elsewhere {
+		defer func() { out = []gitPlace{{shown: envPlace}} }()
 	}
 	dirs := slices.Clone(g.dirs)
 	if !g.fixed {
@@ -1802,6 +1839,7 @@ func (l *gitLine) push(g *gitCall, to []string) (out []gitPlace) {
 			d, isNew = made.as, false
 		}
 		r := l.repo(d, g)
+		was := gitRepo{nowhere: r.nowhere, missing: r.missing}
 		if isNew {
 			if r.nowhere || r.missing {
 				// Settings for all repositories count here as well.
@@ -1824,7 +1862,10 @@ func (l *gitLine) push(g *gitCall, to []string) (out []gitPlace) {
 			}
 			r.branch = h.now
 		}
-		out = addPlace(out, l.from(&r, to)...)
+		if at := l.from(&r, to); len(at) > 0 || was.nowhere || elsewhere { // else it is a folder on this computer
+			l.sends(d, &r, to, isNew, was)
+			out = addPlace(out, at...)
+		}
 	}
 	return out
 }
@@ -2127,6 +2168,22 @@ func (l *gitLine) gh(c *shell.Command) []gitPlace {
 		p = gitPlace{shown: name + "  (on the host in GH_HOST)"}
 	}
 	p.public = public
+	if verb == "create" && is("--push") {
+		src := "."
+		for _, n := range []string{"-s", "--source"} {
+			if w, ok := flags[n]; ok {
+				src = w.Text
+			}
+		}
+		l.sent = &gitSend{}
+		for _, d := range g.dirs {
+			at := shell.Join(d, src)
+			r := l.repo(at, g)
+			made, isNew := l.madeAt(l.at(at))
+			r.pairs = append(slices.Clone(r.pairs), made.pairs...)
+			l.sends(at, &r, []string{"https://" + cmp.Or(p.owner, "new.invalid") + "/x"}, isNew, gitRepo{nowhere: r.nowhere, missing: r.missing})
+		}
+	}
 	if p.owner != "" && verb != "edit" {
 		remote := "origin"
 		for _, n := range []string{"-r", "--remote"} {
@@ -2223,6 +2280,9 @@ func (e *Engine) checkOwners(st *engineState, r *Result, places []gitPlace, hit 
 		}
 		hit(p)
 		r.ownerShown(p)
+		if i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == EgressGitOwner }); i >= 0 && p.short != "" && r.Hits[i].Aside == "" {
+			r.Hits[i].Aside = sshName(p.short)
+		}
 		if i := slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == EgressGitOwner && h.Action == ActionDeny }); i >= 0 {
 			r.Hits[i].Advice = ownerDenied
 			if p.public {
@@ -2230,6 +2290,15 @@ func (e *Engine) checkOwners(st *engineState, r *Result, places []gitPlace, hit 
 			}
 		}
 	}
+}
+
+// reSSHName matches an address for ssh whose host has no dot: git@work:acme/x.
+var reSSHName = regexp.MustCompile(`^(?:(?i:(?:git\+)?ssh(?:\+git)?://)(?:[\w.-]+@)?([\w-]{2,60})(?::\d+)?/|(?:[\w.-]+@)?([\w-]{2,60}):[^/\\:])`)
+
+// sshName says what such a name is. The sensor doesn't read those settings: a
+// change between the question and the push would make the answer wrong.
+func sshName(host string) string {
+	return host + " is a short name. Which server it means is up to your own ssh settings (~/.ssh/config), which AIAIOWE doesn't read."
 }
 
 // text names a place in the question.

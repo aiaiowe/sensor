@@ -166,6 +166,8 @@ func (r *Result) add(o *Result) {
 	}
 	r.Scripts = append(r.Scripts, o.Scripts...)
 	r.Steps = limitSteps(append(r.Steps, o.Steps...))
+	r.Outside = append(r.Outside, o.Outside...)
+	r.Waited += o.Waited
 	r.Unverified = r.Unverified || o.Unverified
 	r.unnamedOwner = r.unnamedOwner || o.unnamedOwner
 }
@@ -490,6 +492,9 @@ func (e *Engine) checkTimed(st *engineState, in *hook.Input, args string, dirs [
 // -n1 or -n 1.
 func afterFlags(s string) string {
 	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "-") { // as in most of them, and this is quicker
+		return s
+	}
 	return strings.TrimSpace(s[len(reFlags.FindString(s)):])
 }
 

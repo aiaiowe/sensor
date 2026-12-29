@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,4 +156,19 @@ func mustExtractor(t *testing.T) *Extractor {
 		t.Fatal(err)
 	}
 	return x
+}
+
+// A new host in a package file is not reached, so its hash stays here, also
+// when the list of destinations is full.
+func TestHostOfPackageFileIsNoDestination(t *testing.T) {
+	x := mustExtractor(t)
+	res := rules.Result{NewHosts: []string{"private.example"}}
+	for i := range maxList + 1 {
+		res.DestHosts = append(res.DestHosts, "h"+strconv.Itoa(i)+".example")
+	}
+	in := &hook.Input{HookEventName: hook.EventPreToolUse, ToolName: "Bash"}
+	ev := x.FromHook(in, res, "ask", "", false, 0, "", time.Now())
+	if len(ev.DestHostHMACs) != maxList || slices.Contains(ev.DestHostHMACs, x.HMAC("host", "private.example")) {
+		t.Errorf("%q", ev.DestHostHMACs)
+	}
 }

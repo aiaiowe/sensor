@@ -135,7 +135,7 @@ func TestSetPins(t *testing.T) {
 		if err := setPins(cfg, filepath.Join(dir, "none.json")); err != nil {
 			t.Fatal(err)
 		}
-		b, err := managedSettingsJSON(cfg, "/usr/local/bin/aiaiowe-sensor", "")
+		b, err := managedSettingsJSON(cfg, "/usr/local/bin/aiaiowe-sensor", "", false)
 		if err != nil {
 			t.Fatal(err)
 		}

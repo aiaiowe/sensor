@@ -69,7 +69,11 @@ type Decision struct {
 // at most as ask, and a versioned none entry then does not match. The
 // default applies only when no entry matches. In monitor mode deny and ask
 // become record.
-func (c *Compiled) Package(pkg intel.Package) Decision {
+func (c *Compiled) Package(pkg intel.Package) Decision { return c.PackageIn(pkg, nil) }
+
+// PackageIn is Package for a file that allows a range of versions, or nil for
+// any. An entry whose versions are all outside it does not match.
+func (c *Compiled) PackageIn(pkg intel.Package, allowed *Range) Decision {
 	var cands []compiledRule
 	cands = append(cands, c.byName[pkg.Ecosystem+":"+pkg.Name]...)
 	if pkg.Ecosystem == "npm" && strings.HasPrefix(pkg.Name, "@") {
@@ -83,7 +87,7 @@ func (c *Compiled) Package(pkg intel.Package) Decision {
 		if cr.rng != nil {
 			in, ok := cr.rng.Contains(pkg.Version)
 			switch {
-			case ok && !in:
+			case ok && !in, !ok && allowed != nil && !allowed.Overlaps(*cr.rng):
 				continue
 			case !ok:
 				if a == ActNone {

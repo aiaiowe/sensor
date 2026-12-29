@@ -107,11 +107,54 @@ func (r Range) Contains(v string) (in, ok bool) {
 	return false, true
 }
 
-func (c cmp) holds(v version) bool {
+// Overlaps reports whether some version could be in both ranges.
+func (r Range) Overlaps(o Range) bool {
+	// Ranges change only at the versions that they name, so it is enough to
+	// try each of those, and what is just below and just above it.
+	try := func(v version) bool {
+		for near := -1; near <= 1; near++ {
+			if r.holdsNear(v, near) && o.holdsNear(v, near) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, alts := range [][][]cmp{r.alts, o.alts} {
+		for _, alt := range alts {
+			for _, c := range alt {
+				if try(c.v) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (r Range) holdsNear(v version, near int) bool {
+	for _, alt := range r.alts {
+		all := true
+		for _, c := range alt {
+			all = all && c.holdsNear(v, near)
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+func (c cmp) holds(v version) bool { return c.holdsNear(v, 0) }
+
+// holdsNear is holds for v, or for what is just below (-1) or above it (1).
+func (c cmp) holdsNear(v version, near int) bool {
 	if c.op == "*" {
 		return true
 	}
 	d := compare(v, c.v)
+	if d == 0 {
+		d = near
+	}
 	switch c.op {
 	case "<":
 		return d < 0

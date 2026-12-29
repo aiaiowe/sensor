@@ -32,7 +32,7 @@ If a contact gets a new machine they have a new key. It is never accepted as an 
 | Sensor version, operating system | | User, company and computer names, as fields |
 | Report ID, date, expiry | | |
 
-Hosts on a private network are sent as `internal-host`. The command is left out unless you say yes to it, and cannot be added if a secret rule fired. Before anything is written you see every field that will leave, laid out as your contact will see it. That list and the format come from the same code, and a test fails if a field is sent but not shown.
+Hosts on a private network are sent as `internal-host`. The command is left out unless you say yes to it, and cannot be added if the sensor found a secret in it. Before anything is written you see every field that will leave, laid out as your contact will see it. That list and the format come from the same code, and a test fails if a field is sent but not shown.
 
 **Redaction works on patterns.** It takes out known secret formats, values after password-style options, sign-in names in URLs, mail addresses, home folder names, private hosts, long random-looking strings, and your own user and computer name. It cannot know that `project-falcon` is confidential, or that a public host name belongs to your employer. Read the command before you add it. You cannot take a file back once it is sent.
 

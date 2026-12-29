@@ -21,6 +21,7 @@ Matching rules:
 
 1. The strictest matching entry wins. `default` applies only when no entry matches. An `mcp` section without a `default` leaves the servers it does not list with the sensor's own rule: denied unless it is [the Claude app's own](detection.md#the-claude-apps-own-servers), or the local `mcp_approved` names it (`name`, or `source:name` such as `user:github`, which a repository's server of the same name does not match). So a server list alone can add decisions but never switches that rule off; only an explicit `default` does.
 2. A version range is checked only when the command names an exact version. An entry with a range that cannot be checked counts at most as `ask`: the sensor will not deny `npm install foo` because some versions of `foo` are listed.
+   A file such as `package.json` often names a range (`^4.17.21`). If that and the entry's range share no version, the entry does not match. If they share some, it counts at most as `ask`.
 3. Ranges use `||`, comparators `< <= > >= = == !=` joined by commas or spaces, and `*`. Caret, tilde and `x` wildcards are refused because ecosystems disagree on them. Ordering understands semver pre-releases and PEP 440 `dev`, `a`, `b`, `rc` and `post`.
 4. MCP servers are resolved from the label in the hook call to their real URL or command, in Claude Code's order: `managed-mcp.json`, `~/.claude.json` project entry, `.mcp.json` walking up from the working directory, then user scope. A server that cannot be resolved is treated as unlisted. Claude Code's documentation says `serverName` "is not a security control"; this is why.
 
@@ -31,7 +32,7 @@ Highest first:
 1. **Floor rules** (destructive Bash, disk wipe, pipe-to-shell, secret paths and secrets in tool input, endpoint redirect and active spoofing). No policy and no local setting can lower them.
 2. **Intel and policy rules** (`aiw.intel.*`, `aiw.policy.*`). A policy cannot override these by rule ID; it lowers a single intel `deny` only through `intel_exceptions`, which expire.
 3. **The policy's own entries.**
-4. **Local `sensor.json`**, which may only tighten once a policy is in force: `egress_allow` comes from the policy alone, protected branches are the union of both, a local override applies only if it is stricter, `scripts_off`, `app_links_off` and `old_images_off` are ignored, and local `mcp_approved` names are ignored when the policy sets an `mcp.default`.
+4. **Local `sensor.json`**, which may only tighten once a policy is in force: `egress_allow` comes from the policy alone, protected branches are the union of both, a local override applies only if it is stricter, `scripts_off`, `app_links_off`, `old_images_off`, `outside_text_off` and `own_mcp_servers` are ignored, and local `mcp_approved` names are ignored when the policy sets an `mcp.default`.
 5. **A developer's [remembered hosts](known-hosts.md)**, which count only while `aiw.egress.unknown_host` is `ask`: the policy has then left the question to the person. Set it to `deny` and remembered hosts are ignored. The same holds for [owners of repositories](git-owners.md) and `aiw.egress.git_owner`, and for [test targets](live-changes.md#test-accounts-and-clusters) and `aiw.bash.live_change`.
 
 ## Trust chain
@@ -110,4 +111,4 @@ Egress schema v5 adds four rule IDs: `aiw.policy.package`, `aiw.policy.package_u
 * URL globs compare scheme and host case-insensitively but do not apply default-port equivalence (`https://h` and `https://h:443` differ).
 * `${VAR}` in MCP commands is expanded with the sensor's environment, which can differ from the developer's shell.
 * A process running as the same user can delete the policy directory and `state.json` (rollback to an earlier policy or to none). This is the same boundary as the intel feed; the kernel layer and managed settings owned by root are the controls.
-* Packages are checked in Bash install commands. Edits to manifests and lockfiles are a planned detection.
+* Packages are checked in install commands, and in manifests and lockfiles when the agent changes them. [What it does not see](packages.md#what-it-does-not-catch).

@@ -238,21 +238,25 @@ func TestRenderServiceRefusesOddPaths(t *testing.T) {
 // switch in the wrong place must not look like one that works.
 func TestChecksState(t *testing.T) {
 	for in, want := range map[string]string{
-		`{}`:                                  "on ask ask on ask ask ask ask",
-		`{"posing_check_off":true}`:           "off ask ask on ask ask ask ask",
-		`{"app_links_off":true}`:              "on ask ask on ask ask ask ask",
-		`{"rules":{"posing_check_off":true}}`: "on ask ask on ask ask ask ask",
-		`{"rules":{"app_links_off":true}}`:    "on ask off on ask ask ask ask",
-		`{"rules":{"scripts_off":true}}`:      "on off ask on ask ask ask ask",
-		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny on ask ask ask ask",
-		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy policy policy policy policy policy",
-		`{"rules":{"old_images_off":true}}`:                                                             "on ask ask off ask ask ask ask",
-		`{"rules":{"overrides":{"aiw.sandbox.leave":"record"}}}`:                                        "on ask ask on record ask ask ask",
-		`{"rules":{"project_settings_off":true}}`:                                                       "on ask ask on ask off ask ask",
-		`{"rules":{"overrides":{"aiw.sandbox.project":"record"}}}`:                                      "on ask ask on ask record ask ask",
-		`{"rules":{"overrides":{"aiw.bash.live_change":"record"}}}`:                                     "on ask ask on ask ask record ask",
-		`{"rules":{"overrides":{"aiw.egress.git_owner":"deny"}}}`:                                       "on ask ask on ask ask ask deny",
-		`{"known_hosts":{"disabled":true}}`:                                                             "on ask ask on ask ask ask off",
+		`{}`:                                  "on ask ask on ask ask ask ask on ask",
+		`{"posing_check_off":true}`:           "off ask ask on ask ask ask ask on ask",
+		`{"app_links_off":true}`:              "on ask ask on ask ask ask ask on ask",
+		`{"rules":{"posing_check_off":true}}`: "on ask ask on ask ask ask ask on ask",
+		`{"rules":{"app_links_off":true}}`:    "on ask off on ask ask ask ask on ask",
+		`{"rules":{"scripts_off":true}}`:      "on off ask on ask ask ask ask off ask",
+		`{"rules":{"overrides":{"aiw.egress.file_upload":"deny","aiw.bash.obfuscated_exec":"record"}}}`: "on record deny on ask ask ask ask on ask",
+		`{"rules":{"app_links_off":true},"policy":{"admin_pin":"ab"}}`:                                  "on policy policy policy policy policy policy policy policy policy",
+		`{"rules":{"old_images_off":true}}`:                                                             "on ask ask off ask ask ask ask on ask",
+		`{"rules":{"overrides":{"aiw.sandbox.leave":"record"}}}`:                                        "on ask ask on record ask ask ask on ask",
+		`{"rules":{"project_settings_off":true}}`:                                                       "on ask ask on ask off ask ask on ask",
+		`{"rules":{"overrides":{"aiw.sandbox.project":"record"}}}`:                                      "on ask ask on ask record ask ask on ask",
+		`{"rules":{"overrides":{"aiw.bash.live_change":"record"}}}`:                                     "on ask ask on ask ask record ask on ask",
+		`{"rules":{"overrides":{"aiw.egress.git_owner":"deny"}}}`:                                       "on ask ask on ask ask ask deny on ask",
+		`{"known_hosts":{"disabled":true}}`:                                                             "on ask ask on ask ask ask off on ask",
+		`{"rules":{"overrides":{"aiw.secret.in_push":"record"}}}`:                                       "on ask ask on ask ask ask ask record ask",
+		`{"rules":{"outside_text_off":true}}`:                                                           "on ask ask on ask ask ask ask on off",
+		`{"rules":{"outside_text_off":true},"policy":{"admin_pin":"ab"}}`:                               "on policy policy policy policy policy policy policy policy policy",
+		`{"rules":{"overrides":{"aiw.bash.command_origin":"deny"}}}`:                                    "on ask ask on ask ask ask ask on deny",
 	} {
 		c := config.Default()
 		if err := json.Unmarshal([]byte(in), c); err != nil {
@@ -261,5 +265,34 @@ func TestChecksState(t *testing.T) {
 		if got := checksState(c); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The installer calls a file its own that the sensor wrote before the person
+// set or took away outside_text_off.
+func TestSettingsBeforeTheSwitch(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "sensor.json")
+	write := func(rules string) {
+		if err := os.WriteFile(cfg, []byte(`{"tenant_id":"t_0123456789abcdef","sensor_id":"s_0123456789abcdef","listen":"127.0.0.1:1","rules":{`+rules+`}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(other bool) string {
+		b, err := managedSettingsJSON(cfg, "/usr/local/bin/aiaiowe-sensor", "", other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	write("")
+	before := get(false)
+	write(`"outside_text_off":true`)
+	if get(false) == before || get(true) != before {
+		t.Error("the switch changes nothing, or something else")
+	}
+	script, err := os.ReadFile("../../release/install.sh")
+	if err != nil || strings.Count(string(script), "-other-outside") != 2 {
+		t.Error("install.sh does not ask for both")
 	}
 }

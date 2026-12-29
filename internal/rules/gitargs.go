@@ -89,11 +89,13 @@ var (
 	reGitWord = regexp.MustCompile(`(?:^|[\s/'"=])(?:git|gh)(?:-[\w-]+)?(?:\.exe)?["']?(?:\s|$)`)
 )
 
+var fastHasBody = needs(reHasBody)
+
 // newGitText looks at the functions of a text. shape is what the shell reader
 // says about it, or nil.
 func newGitText(text string, cmds []shell.Command, shape *shell.ScriptText) *gitText {
 	t := &gitText{text: text, cmds: cmds, calls: map[string][]int{}, loose: map[string]bool{}, given: map[int][]int{}, traps: map[int]bool{}, arrays: map[string]argLists{}, memo: map[int]argRuns{}, before: map[int]string{}, moves: map[int]*argMoves{}}
-	if shape == nil && reHasBody.MatchString(text) {
+	if shape == nil && fastHasBody.in(text) && reHasBody.MatchString(text) {
 		s := shell.ParseScript(text)
 		shape = &s
 	}
@@ -104,7 +106,11 @@ func newGitText(text string, cmds []shell.Command, shape *shell.ScriptText) *git
 	for _, f := range t.funcs {
 		all[f.Name] = true
 	}
-	for _, m := range reFuncName.FindAllStringSubmatchIndex(text, maxFillVars) {
+	var named [][]int
+	if strings.Contains(text, "(") {
+		named = reFuncName.FindAllStringSubmatchIndex(text, maxFillVars)
+	}
+	for _, m := range named {
 		if n := text[m[2]:m[3]]; !all[n] && !reOnlyTells.MatchString(text[m[1]:]) {
 			t.loose[n] = true
 		}

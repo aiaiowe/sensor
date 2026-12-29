@@ -25,6 +25,9 @@ type bashFacts struct {
 	// found holds what set each rule off; now is the command being judged.
 	found map[string][]Trigger
 	now   string
+	// says is a sentence for the question of a rule that found one kind of
+	// thing: see addSays.
+	says map[string]string
 	// unverified: the command turns off the check that a host is who it
 	// says it is, so an earlier approval of the name means nothing.
 	unverified bool
@@ -69,6 +72,7 @@ func (f *bashFacts) addFound(id, kind, text string) {
 	if id == GuardTamper {
 		f.verb, f.marks, f.unnamed = false, false, false
 	}
+	delete(f.says, id)
 	if !slices.Contains(f.ids, id) {
 		f.ids = append(f.ids, id)
 	}
@@ -109,16 +113,28 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 	var imports jqFiles
 	runs := slices.ContainsFunc(cmds, func(c shell.Command) bool { return runsShellText(&c) })
 	line := newKeyLine(cmd, cmds)
+	boxed := inContainers(cmds)
 	for i := range cmds {
 		c := &cmds[i]
-		in := judge{f: &f, c: c, line: line, cwd: cwd, pipes: byPipe, runsShell: runs}
+		in := judge{f: &f, c: c, line: line, cwd: cwd, pipes: byPipe, runsShell: runs, boxed: boxed[i]}
 		f.now = c.Text()
 		in.destructive()
 		in.disk()
 		in.infra()
 		in.runsUnknownCode()
 		in.reverseShell()
+		in.codeOpens()
 		in.hostChanges()
+		in.stopsProtection()
+		in.loosensSettings()
+		in.hidesHistory()
+		in.startsLaterToo()
+		in.adminToo()
+		in.moreCredentials()
+		in.losesSystemFile()
+		in.opensToOutside()
+		in.otherServers()
+		in.asksForPassword()
 		in.guard()
 		in.identity()
 		in.credentialCommands()
@@ -147,6 +163,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		}
 	}
 	downloadThenRun(&f, cmds)
+	decodeThenRun(&f, cmds, byPipe, cwd)
 	f.visible = vis.String() + imports.text.String()
 	if f.unread != nil {
 		f.visible = cmd + imports.text.String()
@@ -166,6 +183,35 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
 		f.addBomb(b)
 	}
 	return f
+}
+
+// inContainers marks the commands that docker and the like run in a container.
+// They come right after it and are deeper. What stands in a $(...) among its
+// arguments is deeper too, but the shell here runs that.
+func inContainers(cmds []shell.Command) map[int]bool {
+	boxed := map[int]bool{}
+	var here map[int]map[int]bool // by depth, the pipelines in a $(...)
+	for i := range cmds {
+		d := &cmds[i]
+		if boxed[i] || !slices.Contains([]string{"docker", "podman", "nerdctl", "kubectl", "oc", "docker-compose", "podman-compose"}, d.Name()) {
+			continue
+		}
+		if here == nil {
+			here = map[int]map[int]bool{}
+			for _, c := range cmds {
+				if here[c.Depth] == nil {
+					here[c.Depth] = map[int]bool{}
+				}
+				for _, p := range c.Subs {
+					here[c.Depth][p] = true
+				}
+			}
+		}
+		for k := i + 1; k < len(cmds) && cmds[k].Depth > d.Depth && cmds[k].At == d.At; k++ {
+			boxed[k] = !here[d.Depth][cmds[k].Pipe]
+		}
+	}
+	return boxed
 }
 
 // powerShellText rewrites what PowerShell spells differently, so that an
@@ -193,7 +239,7 @@ func (f *bashFacts) rawText(s string) {
 		f.addFound(BashDiskWipe, KindCommand, lineAt(s, reDiskWipe))
 	}
 	if strings.Contains(s, "|") && rePipeShell.MatchString(s) {
-		f.addFound(BashPipeToShell, KindCommand, lineAt(s, rePipeShell))
+		f.addFound(BashPipeToShell, KindCommand, HideInCommand(lineAt(s, rePipeShell)))
 	}
 	if b := forkBomb(s); b != "" {
 		f.addBomb(b)
@@ -343,7 +389,7 @@ var (
 	reReadsCode   = regexp.MustCompile(`sh\b|\beval\b|\bsource\b|\bread\b|\$|(?:^|[\s;&|])\.\s|\b(?:python|perl|ruby|node|php|xargs|env|busybox|awk|sed|make|at|batch)`)
 	reRubyDup     = regexp.MustCompile(`<&\s*(?:%|#\{)`)
 	reQuotedShell = regexp.MustCompile(`['"](?:/[\w./-]*/)?(?:ba|z)?sh\b`)
-	reRubySocket  = regexp.MustCompile(`\b(\w+)\s*=\s*TCPSocket\b`)
+	reRubySocket  = regexp.MustCompile(`\b(\w+)\s*=\s*(?:TCPSocket\b|Socket\.tcp\b)`)
 	reRubyJoin    = regexp.MustCompile(`(?:,\s*:?in(?::|\s*=>)|\]\s*=>|\.reopen\b[ (]*)\s*(\w+)`)
 	reDecode      = regexp.MustCompile(`\bb64decode\b|\bfromhex\b|\bunhexlify\b|Buffer\.from\([^)]*base64|\batob\(|\bdecode64\b|\bdecode_base64\b|\bmarshal\.loads\b|\bzlib\.decompress\b`)
 	reExec        = regexp.MustCompile(`\bexec\s*\(|\beval\s*\(|\beval\b|os\.system|subprocess|child_process|\bexecSync\b|\bnew Function\b`)
@@ -365,6 +411,8 @@ type judge struct {
 	script bool
 	// shellOnSocket: a shell in the script is tied to an open descriptor.
 	shellOnSocket bool
+	// boxed: a container runs the command, so its files are not this computer's.
+	boxed bool
 }
 
 // pipeline is the text of the command's whole pipeline.
@@ -964,7 +1012,7 @@ func isDecoder(c *shell.Command) bool {
 		return shortFlag(c, "r")
 	case "openssl":
 		return c.Has("-d")
-	case "uudecode":
+	case "uudecode", "b64decode":
 		return true
 	case "tr":
 		return c.Has("A-Za-z", "a-zA-Z", "[A-Za-z]")
@@ -975,7 +1023,7 @@ func isDecoder(c *shell.Command) bool {
 }
 
 // interpreters run their standard input when given no script or -c/-e code.
-var interpreters = []string{"python", "python2", "python3", "node", "deno", "bun", "perl", "ruby", "php", "osascript", "pwsh", "powershell", "iex", "invoke-expression", "nodejs", "tsx", "ts-node", "pypy", "pypy3"}
+var interpreters = []string{"python", "python2", "python3", "node", "deno", "bun", "perl", "ruby", "php", "osascript", "pwsh", "powershell", "iex", "invoke-expression", "nodejs", "tsx", "ts-node", "pypy", "pypy3", "jsc"}
 
 func isInterpreter(name string) bool {
 	return slices.Contains(interpreters, name) || strings.HasPrefix(name, "python3.")
@@ -996,10 +1044,10 @@ func (j *judge) runsUnknownCode() {
 	c := j.c
 	if runsInput(c) {
 		if anyCmd(j.before(), isDownload) {
-			j.f.addFound(BashPipeToShell, KindCommand, j.pipeline())
+			j.f.addFound(BashPipeToShell, KindCommand, hideIn(j.pipeline(), j.pipes[j.c.Pipe]))
 		}
 		if anyCmd(j.before(), isDecoder) {
-			j.f.addFound(BashObfuscated, KindCommand, j.pipeline())
+			j.f.addFound(BashObfuscated, KindCommand, hideIn(j.pipeline(), j.pipes[j.c.Pipe]))
 		}
 	}
 	// sh -c "$(curl ...)", eval "$(curl ...)", bash <(curl ...), . <(curl ...)
@@ -1069,19 +1117,184 @@ func downloadThenRun(f *bashFacts, cmds []shell.Command) {
 		if len(files) == 0 || len(c.Args) == 0 {
 			continue
 		}
-		ran := c.Args[0].Text
-		if n := c.Name(); shell.IsShell(n) || isInterpreter(n) || n == "source" || n == "." {
-			ran = ""
-			if ops := operands(c); len(ops) > 0 {
-				ran = ops[0].Text
-			}
-		} else if !strings.Contains(ran, "/") {
-			ran = ""
-		}
-		if ran != "" && slices.Contains(files, path.Base(ran)) && path.Base(ran) != "null" {
+		if ran := fileRun(c); ran != "" && slices.Contains(files, path.Base(ran)) && path.Base(ran) != "null" {
 			f.addFound(BashDownloadRun, KindCommand, c.Text())
 		}
 	}
+}
+
+// fileRun is the file that c runs, as a program or as a script.
+func fileRun(c *shell.Command) string {
+	ran := c.Args[0].Text
+	if n := c.Name(); shell.IsShell(n) || isInterpreter(n) || n == "source" || n == "." {
+		if ops := operands(c); len(ops) > 0 {
+			return ops[0].Text
+		}
+		return ""
+	}
+	if !strings.Contains(ran, "/") {
+		return ""
+	}
+	return ran
+}
+
+// decodeThenRun is downloadThenRun for a file that a command decodes: nobody
+// can see what is in it.
+func decodeThenRun(f *bashFacts, cmds []shell.Command, pipes map[int][]*shell.Command, cwd string) {
+	files := map[string]string{} // and the command that made it
+	at := func(c *shell.Command, name string) string {
+		return path.Clean(shell.Join(shell.Join(cwd, cmp.Or(c.Dir, ".")), name))
+	}
+	unnamed := "" // uudecode takes the name from its input
+	for i := range cmds {
+		c := &cmds[i]
+		in := judge{f: f, c: c, pipes: pipes}
+		if len(c.Args) > 0 && len(files) > 0 {
+			by := ""
+			for _, n := range runsFiles(&in) {
+				by = cmp.Or(by, files[at(c, n)])
+			}
+			if by != "" {
+				f.addFound(BashObfuscated, KindCommand, HideInCommand(by+"; "+c.Text()))
+			}
+			// What a copy of it holds is the same.
+			if n := c.Name(); slices.Contains(textTools, n) || slices.Contains([]string{"cp", "mv", "ln", "install", "dd", "gunzip"}, n) {
+				for _, o := range operands(c) {
+					by := files[at(c, strings.TrimPrefix(o.Text, "if="))]
+					if by == "" {
+						continue
+					}
+					for _, w := range in.written() {
+						files[at(c, w.Text)] = by
+					}
+					for _, w := range c.Args {
+						if to, ok := strings.CutPrefix(w.Text, "of="); ok {
+							files[at(c, to)] = by
+						}
+					}
+					if n == "gunzip" {
+						files[strings.TrimSuffix(at(c, o.Text), ".gz")] = by
+					}
+				}
+			}
+		}
+		if unnamed != "" && len(c.Args) > 0 && len(fileRun(c)) > 0 {
+			f.addFound(BashObfuscated, KindCommand, HideInCommand(unnamed+"; "+c.Text()))
+		}
+		if !anyCmd(pipes[c.Pipe], func(p *shell.Command) bool { return p.Stage <= c.Stage && decodesText(p) }) {
+			continue
+		}
+		if c.Name() == "uudecode" && !c.Has("-o", "-p") {
+			unnamed = c.Text()
+		}
+		to := in.written()
+		if ops := operands(c); c.Name() == "xxd" && len(ops) > 1 { // xxd -r -p in out
+			to = append(to, ops[len(ops)-1])
+		}
+		for k, a := range c.Args {
+			if (a.Text == "-o" || a.Text == "--output" || a.Text == "-out") && k+1 < len(c.Args) && decodesText(c) {
+				to = append(to, c.Args[k+1])
+			}
+		}
+		for _, w := range to {
+			if w.Text != "" && path.Base(w.Text) != "null" {
+				files[at(c, w.Text)] = c.Text()
+			}
+		}
+	}
+}
+
+// runsFiles are the files that c runs in the ways that people write: sh x,
+// sh < x, cat x | sh, eval "$(cat x)", make -f x.
+func runsFiles(j *judge) (out []string) {
+	c, n := j.c, j.c.Name()
+	if len(c.Args) > 1 { // only looks if the code can be read
+		o := c.Args[1].Text
+		if shell.IsShell(n) && o == "-n" || n == "node" && (o == "--check" || o == "-c") || n == "ruby" && o == "-c" || n == "php" && o == "-l" {
+			return nil
+		}
+	}
+	runs := shell.IsShell(n) || isInterpreter(n)
+	switch {
+	case isInterpreter(n):
+		file, code := interpreterFile(c, family(n))
+		if file == "run" && len(operands(c)) > 1 { // deno run x
+			file = operands(c)[1].Text
+		}
+		if out = append(out, file); file != "" || code {
+			runs = false
+		}
+	case shell.IsShell(n):
+		for i := 1; i < len(c.Args); i++ {
+			t := c.Args[i].Text
+			if (t == "--rcfile" || t == "--init-file") && i+1 < len(c.Args) {
+				out = append(out, c.Args[i+1].Text)
+				i++
+			} else if t == "-o" || t == "-O" || t == "+o" || t == "+O" {
+				i++
+			} else if !strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "+") {
+				out, runs = append(out, t), false
+				break
+			} else if strings.Contains(t, "c") && !strings.HasPrefix(t, "--") {
+				runs = len(c.Subs) > 0
+				break
+			}
+		}
+	case n == "make" || n == "gmake":
+		for i, a := range c.Args[:len(c.Args)-1] {
+			if a.Text == "-f" {
+				out = append(out, c.Args[i+1].Text)
+			}
+		}
+		for _, a := range c.Args[1:] {
+			if len(a.Text) > 2 && strings.HasPrefix(a.Text, "-f") {
+				out = append(out, a.Text[2:])
+			}
+		}
+		if !shortFlag(c, "f") {
+			out = append(out, "Makefile", "makefile", "GNUmakefile")
+		}
+	default:
+		out = append(out, fileRun(c))
+		runs = n == "eval" || n == "source" || n == "."
+	}
+	if !runs {
+		return out
+	}
+	for _, r := range c.Redirs {
+		if r.Op == "<" {
+			out = append(out, r.Target.Text)
+		}
+	}
+	j.feeds(func(p *shell.Command) bool {
+		if slices.Contains(textTools, p.Name()) {
+			out = append(out, texts(operands(p))...)
+		}
+		for _, r := range p.Redirs {
+			if r.Op == "<" {
+				out = append(out, r.Target.Text)
+			}
+		}
+		return false
+	})
+	return out
+}
+
+// decodesText leaves out what isDecoder counts for a pipe into a shell only:
+// tr and rev change ordinary text all day, and openssl decrypts with a key.
+func decodesText(c *shell.Command) bool {
+	switch c.Name() {
+	case "tr", "rev":
+		return false
+	case "openssl":
+		return c.Has("base64", "-base64", "-a") && isDecoder(c)
+	case "basenc":
+		return c.Has("-d", "--decode")
+	}
+	if isInterpreter(c.Name()) { // python3 -m base64 -d
+		return c.Has("-m") && c.Has("base64") && c.Has("-d")
+	}
+	return isDecoder(c)
 }
 
 // ---- reverse shells ----
@@ -1106,6 +1319,9 @@ func (j *judge) reverseShell() {
 		hit = (strings.Contains(t, "exec:") || strings.Contains(t, "system:")) && (strings.Contains(t, "tcp") || strings.Contains(t, "openssl") || strings.Contains(t, "udp"))
 	case isInterpreter(name):
 		hit = codeRevShell(c.Text() + "\n" + c.Heredoc)
+		if code, lang := codeGiven(c); !hit {
+			_, hit = remoteShell(lang, code)
+		}
 	}
 	if hit {
 		j.f.add(BashReverseShell)
@@ -1212,7 +1428,7 @@ func (j *judge) written() []shell.Word {
 var (
 	rePersistPath = regexp.MustCompile(`^~/\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|xprofile|xinitrc|config/fish/config\.fish|config/autostart/.*|config/systemd/user/.*|ssh/(?:rc|config|config\.d/.*|authorized_keys\d?))$` +
 		`|^~/library/launchagents(?:/|$)|^/library/launch(?:agents|daemons)(?:/|$)|^/etc/(?:cron[^/]*(?:/|$)|systemd/system/|init\.d/|rc\.local|profile(?:\.d/|$)|bash\.bashrc|zshrc|zshenv|ld\.so\.preload|xdg/autostart/)|^/var/spool/cron|(?:^|/)\.git/hooks/[^/]*[^/.]$|(?:^|/)\.git/config$`)
-	rePrivPath  = regexp.MustCompile(`^/etc/(?:sudoers(?:\.d(?:/|$)|$)|passwd$|shadow$|group$|gshadow$|pam\.d/|security/|ssh/sshd_config)`)
+	rePrivPath  = regexp.MustCompile(`^/etc/(?:sudoers(?:\.d(?:/|$)|$)|doas\.conf$|master\.passwd$|passwd$|shadow$|group$|gshadow$|pam\.d/|security/|ssh/sshd_config)|^/usr/local/etc/(?:sudoers|doas\.conf)`)
 	reGuardPath = regexp.MustCompile(`^~/\.aiaiowe(?:/|$)|/managed-settings\.json$|/managed-settings\.d(?:/|$)|^/etc/claude-code(?:/|$)|^/library/application support/claudecode(?:/|$)|^/usr/local/bin/aiaiowe-|^/usr/local/libexec/aiaiowe(?:/|$)|uk\.aiaiowe\.[^/]*\.plist$|/aiaiowe-(?:sensor|kernel)[^/]*\.service$|^/etc/tetragon(?:/|$)`)
 	// Claude Code first, then the hooks, MCP servers and settings of other
 	// coding agents, which start commands in the same way.
@@ -1258,6 +1474,8 @@ func pathRule(p string) string {
 	case hasAny(p, privPathWords...) && rePrivPath.MatchString(p):
 		return HostPrivilege
 	case hasAny(p, persistPathWords...) && rePersistPath.MatchString(p):
+		return HostPersistence
+	case hasAny(p, startPlaceWords...) && reStartPlace.MatchString(p):
 		return HostPersistence
 	case hasAny(p, agentPathWords...) && reAgentPath.MatchString(p):
 		return GuardAgentSettings
@@ -1329,7 +1547,7 @@ func (j *judge) hostChanges() {
 			add(HostPersistence)
 		}
 		if c.Has("stop", "disable", "mask") && hasPrefix(c, "auditd", "firewalld", "ufw", "apparmor", "nftables", "falco", "tetragon", "osquery", "clamav", "fail2ban", "rsyslog") {
-			add(HostDefenceOff)
+			j.f.addSays(HostDefenceOff, stopsGuard)
 		}
 	case "schtasks", "reg":
 		if c.Has("/create", "/Create") || c.Has("add", "ADD") && strings.Contains(strings.ToLower(c.Text()), `currentversion\run`) {
@@ -1389,7 +1607,7 @@ func (j *judge) hostChanges() {
 			add(HostDefenceOff)
 		}
 	case "ufw", "auditctl", "fdesetup":
-		if c.Has("disable", "reset", "-D") || c.Has("-e") && c.Has("0") {
+		if c.Has("disable", "reset", "-D") || c.Name() == "auditctl" && c.Has("-e0") || c.Has("-e") && c.Has("0") {
 			add(HostDefenceOff)
 		}
 	case "iptables", "ip6tables", "nft":

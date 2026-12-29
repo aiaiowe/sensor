@@ -239,6 +239,11 @@ if [ -e "$managed_path" ]; then
     state=plain
   elif [ -n "$old_ver" ] && [ "$current" = "$("$bin" managed-settings -config "$cfg" -policy-helper "$helper" 2>/dev/null)" ]; then
     state=helper
+  # The same, from before you set or took away outside_text_off.
+  elif [ -n "$old_ver" ] && [ "$current" = "$("$bin" managed-settings -config "$cfg" -other-outside 2>/dev/null)" ]; then
+    state=plain
+  elif [ -n "$old_ver" ] && [ "$current" = "$("$bin" managed-settings -config "$cfg" -policy-helper "$helper" -other-outside 2>/dev/null)" ]; then
+    state=helper
   elif printf '%s\n' "$current" | grep -qi aiaiowe; then
     state=edited
   else
@@ -344,6 +349,13 @@ hears_files() { case "$1" in *'"Edit|MultiEdit|Write|NotebookEdit"'*) return 0 ;
 if hears_files "$current" || { names_helper "$current" && [ "$had_helper" -eq 1 ] && hears_files "$("$helper" 2>/dev/null)"; }; then now_hears=1; fi
 if hears_files "$after" || { names_helper "$after" && [ "$want_helper" -eq 1 ] && hears_files "$("$next_bin" policy-helper 2>/dev/null)"; }; then hears=1
 elif [ "$managed_change" != no ] && [ -z "$after" ] && [ "$rollback" -eq 0 ]; then hears=1; fi
+# brings: whether Claude Code hands over all of what tools bring back, answers
+# of MCP servers too.
+brings=0 now_brings=0
+brings_all() { case "$1" in *'|WebSearch|AskUserQuestion|ReadMcpResourceTool"'*) return 0 ;; *) return 1 ;; esac; }
+if brings_all "$current" || { names_helper "$current" && [ "$had_helper" -eq 1 ] && brings_all "$("$helper" 2>/dev/null)"; }; then now_brings=1; fi
+if brings_all "$after" || { names_helper "$after" && [ "$want_helper" -eq 1 ] && brings_all "$("$next_bin" policy-helper 2>/dev/null)"; }; then brings=1
+elif [ "$managed_change" != no ] && [ -z "$after" ] && [ "$rollback" -eq 0 ]; then brings=1; fi
 # Does each check start the sensor's program (hook-send), or does Claude Code
 # call the sensor itself, before and after?
 sends() { case "$1" in *hook-send*) echo program ;; */v0/hook/*) echo itself ;; esac; }
@@ -414,26 +426,32 @@ fi
 # checks_state PROGRAM: what the settings make of its newer checks, on words
 # that look like our notices, packed scripts, mails and links for other apps,
 # base images, commands that leave Claude Code's own sandbox, commands that
-# change something live, and code that goes to a new owner. Nothing if that
-# version has none of them, and fewer words if it lacks the last ones.
+# change something live, code that goes to a new owner, keys in a push, and
+# packages that only text from outside named. Nothing if that version has none
+# of them, and fewer words if it lacks the last ones.
 checks_state() { "$1" setup -checks-state 2>/dev/null || :; }
 poses=0 old_poses=0 how_poses='' how_packed='' how_links=''
 images=0 old_images=0 how_images=''
 boxes=0 old_boxes=0 how_box='' how_loose=''
 lives=0 old_lives=0 how_live=''
 owners=0 old_owners=0 how_owner=''
+pushes=0 old_pushes=0 how_push=''
+outsides=0 old_outsides=0 how_outside=''
 checks_are=$(checks_state "$next_bin")
 if [ -n "$checks_are" ]; then
   # shellcheck disable=SC2086 # split into its words
   set -- $checks_are
-  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-} how_box=${5:-} how_loose=${6:-} how_live=${7:-} how_owner=${8:-}
+  poses=1 how_poses=$1 how_packed=$2 how_links=$3 how_images=${4:-} how_box=${5:-} how_loose=${6:-} how_live=${7:-} how_owner=${8:-} how_push=${9:-} how_outside=${10:-}
   if [ -n "$how_images" ]; then images=1; fi
   if [ -n "$how_box" ]; then boxes=1; fi
   if [ -n "$how_live" ]; then lives=1; fi
   if [ -n "$how_owner" ]; then owners=1; fi
+  if [ -n "$how_push" ]; then pushes=1; fi
+  if [ -n "$how_outside" ]; then outsides=1; fi
 fi
 if [ -n "$old_ver" ]; then case "$(checks_state "$bin")" in
   '') ;;
+  *' '*' '*' '*' '*' '*' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 old_lives=1 old_owners=1 old_pushes=1 old_outsides=1 ;;
   *' '*' '*' '*' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 old_lives=1 old_owners=1 ;;
   *' '*' '*' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 old_lives=1 ;;
   *' '*' '*' '*' '*) old_poses=1 old_images=1 old_boxes=1 ;;
@@ -465,6 +483,8 @@ before_16() { case "${1#v}" in 0.[0-9].*|0.1[0-5].*|unknown) return 0 ;; esac; r
 before_17() { before_16 "$1" || case "${1#v}" in 0.16.*) return 0 ;; *) return 1 ;; esac; }
 # before_18_1 VERSION: the same for 0.18.1.
 before_18_1() { before_17 "$1" || case "${1#v}" in 0.17.*|0.18.0) return 0 ;; *) return 1 ;; esac; }
+# before_19 VERSION: the same for 0.19.
+before_19() { before_17 "$1" || case "${1#v}" in 0.17.* | 0.18.*) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -473,8 +493,11 @@ checks() {
   if [ "$boxes" -eq 1 ]; then box_checks "$1" "$2"; fi
   if [ "$lives" -eq 1 ]; then live_checks "$1" "$2"; fi
   if [ "$owners" -eq 1 ]; then owner_checks "$1" "$2"; fi
+  if [ "$pushes" -eq 1 ]; then push_checks "$1" "$2"; fi
+  if [ "$outsides" -eq 1 ]; then outside_checks "$1" "$2"; fi
   if ! before_17 "$ver"; then tip_checks "$1" "$2"; fi
   if ! before_18_1 "$ver"; then folder_checks "$1" "$2"; fi
+  if ! before_19 "$ver"; then weaker_checks "$1" "$2"; package_checks "$1" "$2"; fi
 }
 # folder_checks FIRST NEXT: what came with 0.18.1.
 folder_checks() {
@@ -489,6 +512,73 @@ folder_checks() {
     echo "$1NEW: the rules follow a variable that is set behind then, else, do or {,"
     echo "$2so they can refuse or ask about commands that went through before"
   fi
+}
+# weaker_checks FIRST NEXT: what came with 0.19.
+weaker_checks() {
+  if [ -n "$old_ver" ] && ! before_19 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  echo "$1$(mark "$3")the sensor asks you before a command stops or removes a program"
+  echo "$2that protects this computer, turns its firewall off or takes rules out"
+  echo "$2of it, turns off a security check of the system, makes it trust another"
+  echo "$2certificate, or changes, empties or turns off the record of typed"
+  echo "$2commands. It also asks before a command deletes, moves or empties a"
+  echo "$2file of the system, or its logs, lets others reach this computer from"
+  echo "$2outside (ngrok, ssh -R, starting an SSH server), changes the proxy or"
+  echo "$2DNS server of the whole computer, or shows a window that asks for a"
+  echo "$2password. It asks each time, unless your settings or your"
+  echo "$2organisation's policy say otherwise. Inside script files it does not"
+  echo "$2look for these."
+  more=''
+  if [ -n "$old_ver" ] && [ "$3" -eq 0 ]; then more='more '; fi
+  echo "$1$(mark "$3")code in Python, Node, Ruby or Perl that runs what arrives over a"
+  if [ "$how_packed" = off ]; then echo "$2connection is refused if it stands in the command. The sensor asks about or"
+  else echo "$2connection is refused, also in a script. The sensor also asks about or"; fi
+  echo "$2refuses code that opens credential files, ${more}files that hold"
+  echo "$2credentials, ${more}places from which something starts by itself, ${more}ways"
+  echo "$2to give admin rights, and running a file that was just decoded"
+  echo "$2Where nobody can answer, as with claude -p, a question is a refusal."
+  echo "$2How to change a rule: $docs/detection.md"
+}
+# package_checks FIRST NEXT: what came with 0.19.
+package_checks() {
+  known=0
+  if [ -n "$old_ver" ] && ! before_19 "$old_ver"; then known=1; fi
+  if [ "$feed_off" -eq 1 ]; then
+    echo "$1$(mark "$known")the sensor can compare the packages in files such as package.json,"
+    echo "$2requirements.txt and lockfiles with the list of known-bad ones. That list"
+    echo "$2is off. Only one that was downloaded earlier, or an organisation's own"
+    echo "$2list, is still used. If one is, the sensor also asks about hosts that"
+    if [ "$how_packed" = off ]; then echo "$2you have not approved. Where nobody can answer, a question is a refusal."
+    else
+      echo "$2you have not approved, and an earlier download is compared before an"
+      echo "$2install too. Where nobody can answer, a question is a refusal."
+    fi
+    echo "$2See $docs/packages.md"
+    return
+  fi
+  echo "$1$(mark "$known")the sensor compares packages that the agent adds to a file such as"
+  echo "$2package.json, requirements.txt or a lockfile with the list of known-bad"
+  echo "$2ones, and with your organisation's list if there is one. It asks you"
+  echo "$2about a bad one, or refuses it if a list says so. It also asks if such a"
+  echo "$2file fetches packages from a host that you have not approved, or can't"
+  echo "$2be read in full. Your own settings for these rules count here too. Your"
+  echo "$2organisation can also have it ask about, or refuse, every package that it"
+  echo "$2does not list"
+  if [ "$how_packed" = off ]; then
+    echo "$2Before an install it does not look at such files, because of scripts_off"
+    echo "$2in your settings. Where nobody can answer, a question is a refusal. To"
+    echo "$2change this: $docs/packages.md"
+    return
+  fi
+  echo "$1$(mark "$known")before an install, such as npm ci, uv run, or a build or test with go or cargo,"
+  echo "$2the sensor reads the project's lockfile and package list. It asks if a"
+  echo "$2known-bad package is in them, or refuses if the list says so, each time"
+  echo "$2until the package is gone. AIAIOWE receives nothing of these files"
+  if [ "$os" = Darwin ]; then
+    echo "$2It does not read them in Desktop, Documents, Downloads, iCloud and on"
+    echo "$2other disks, so an install there is not checked in this way"
+  fi
+  echo "$2Where nobody can answer, each of these questions is a refusal. To change"
+  echo "$2this: $docs/packages.md"
 }
 # tip_checks FIRST NEXT: what came with 0.17.
 tip_checks() {
@@ -583,6 +673,142 @@ owner_checks() {
   echo "$2rule, not the owner or the address."
   if [ "$how_owner" = policy ]; then echo "$2More: $docs/git-owners.md"
   else echo "$2How to turn it off: $docs/git-owners.md"; fi
+}
+# push_checks FIRST NEXT: about keys and passwords in what a git push sends.
+push_checks() {
+  if [ "$how_push" = off ]; then
+    echo "$1$(mark "$old_pushes")the sensor can look for keys and passwords in what a git push sends."
+    echo "$2That is off, because of scripts_off in your settings."
+    echo "$2More: $docs/push-secrets.md"
+    return
+  fi
+  case "$how_push" in
+    record) then='only records' ;;
+    ask) then='asks you about' ;;
+    *) then=refuses ;;
+  esac
+  echo "$1$(mark "$old_pushes")the sensor $then a git push whose commits hold a private"
+  echo "$2key or a token of a known form, also from a script, and also if a later"
+  echo "$2commit deletes it again. It does not know every kind: a password in code"
+  echo "$2passes."
+  case "$how_push" in
+    deny|record|ask) echo "$2That is what your settings say for this rule." ;;
+  esac
+  case "$how_push" in
+    deny) echo "$2It also refuses if it is not sure, or could not read all commits." ;;
+    record) ;;
+    *)
+      echo "$2It asks if it is not sure, as with a test key or a password in .env, and"
+      echo "$2if it could not read all commits, as with a long history to a new remote."
+      echo "$2Such a push can wait up to 1.5 seconds."
+      echo "$2IF AN AGENT PUSHES WITH NOBODY THERE, as with claude -p, a question is a"
+      echo "$2refusal." ;;
+  esac
+  if [ "$how_push" = policy ]; then echo "$2Your organisation's policy can change that."; fi
+  echo "$2For this it reads the project's git files: the commits that the remote does"
+  echo "$2not have yet and, if the same command commits, the changed and new files,"
+  echo "$2its message, and git's lists of files to ignore and of attributes, also"
+  echo "$2your own and the system's."
+  if [ "$os" = Darwin ]; then
+    echo "$2In Desktop, Documents, Downloads, iCloud and on other disks it does not,"
+    echo "$2and a push from there is not checked."
+  fi
+  echo "$2A find is named by its kind, file, line and commit. The key itself is not"
+  echo "$2shown, kept or sent."
+  if [ "$how_push" != record ]; then echo "$2The agent sees the find too, and so does the company that runs its model."; fi
+  echo "$2If this sensor is connected to a dashboard, that gets the name of the rule."
+  case "$how_push" in
+    policy) ;;
+    *)
+      if [ "$how_push" = on ] || [ "$how_push" = deny ]; then echo "$2For a test key that it refuses: push it yourself in your own terminal."; fi
+      if [ -n "$old_ver" ] && [ "$old_pushes" -eq 0 ]; then
+        echo "$2If you turn this rule off in sensor.json, $old_ver does not start again"
+        echo "$2until that line is gone."
+      fi ;;
+  esac
+  if [ "$how_push" = policy ]; then echo "$2More: $docs/push-secrets.md"
+  else echo "$2How to turn it off: $docs/push-secrets.md"; fi
+}
+# outside_checks FIRST NEXT: about names that only text from outside gave.
+outside_checks() {
+  if [ "$how_outside" = off ]; then
+    echo "$1$(mark "$old_outsides")the sensor can ask before a command uses a package or repository that"
+    echo "$2the agent has only met in text from outside. That is off, as your"
+    echo "$2settings say (\"outside_text_off\")."
+    echo "$2More: $docs/command-origin.md"
+    return
+  fi
+  echo "$1$(mark "$old_outsides")the sensor $(does "$how_outside") a command that uses a package or"
+  echo "$2a repository, such as npx NAME or git clone, if the agent has only met"
+  echo "$2that name in text from outside and you have not typed it in this session."
+  echo "$2Somebody can plant such a command in an issue or on a page."
+  echo "$2After very much text from outside, that means every name new to the"
+  echo "$2session."
+  case "$how_outside" in
+    deny|record) echo "$2That is what your settings say for this rule." ;;
+    policy)
+      echo "$2Your organisation's policy can change that: refuse it, or only record"
+      echo "$2it. Where nobody can answer, as with claude -p, a question is a refusal." ;;
+    *)
+      echo "$2A Yes usually counts until that session ends."
+      echo "$2IF AN AGENT DOES THIS WITH NOBODY THERE, as with claude -p, the command"
+      echo "$2is refused."
+      if [ -n "$old_ver" ] && [ "$old_outsides" -eq 0 ]; then
+        echo "$2If you change this rule in sensor.json, $old_ver does not start again"
+        echo "$2until that line is gone."
+      fi ;;
+  esac
+  outside_reads "$2" "$2"
+  if [ "$how_outside" = policy ]; then echo "$2More: $docs/command-origin.md"
+  else echo "$2How to turn it off: $docs/command-origin.md"; fi
+}
+# brings_news FIRST NEXT: that Claude Code hands over more than before.
+brings_news() {
+  echo "$1NEW: Claude Code also hands over what MCP servers and web searches bring"
+  echo "$2back, so that the sensor can ask about a package or repository that the"
+  echo "$2agent has only met there"
+}
+# brings_less FIRST NEXT: that Claude Code hands over less than before.
+brings_less() {
+  echo "$1Claude Code no longer hands over what MCP servers and web searches bring"
+  echo "$2back, because outside_text_off is set in your settings. It still does for"
+  echo "$2browser tools and tools that run commands. To go back, take that line out"
+  echo "$2and run the installer again"
+}
+# outside_reads FIRST NEXT: what Claude Code hands over for it.
+outside_reads() {
+  if [ "$brings" -eq 0 ]; then
+    if [ -z "$then_sends" ]; then
+      echo "$1Claude Code's settings, which are left alone, do not call the sensor. Until"
+      echo "$2they do, it sees none of this. To change that, merge"
+    else
+      echo "$1Claude Code's settings, which are left alone, do not hand over what MCP"
+      echo "$2servers and web searches bring back, so for now the sensor sees only web"
+      echo "$2pages and the output of commands. To change that, merge"
+    fi
+    if [ "$no_managed" -eq 1 ]; then echo "$2~/.aiaiowe/managed-settings.json into them, or use -managed"
+    elif [ "$state" = edited ]; then echo "$2~/.aiaiowe/managed-settings.json into them, or use -replace-managed"
+    else echo "$2~/.aiaiowe/managed-settings.json into them"; fi
+    echo "$2FOR THIS THE SENSOR READS what web pages and commands such as gh and"
+    echo "$2curl bring back, and what you type or answer."
+  else
+    echo "$1FOR THIS THE SENSOR READS what web pages, web searches, MCP servers and"
+    echo "$2commands such as gh and curl bring back, and what you type or answer."
+  fi
+  echo "$2If Claude Code saved a long answer to a file, it reads that file. It"
+  echo "$2keeps no text: only fingerprints of the names, with where they came from, in"
+  echo "$2memory, until about a day after the last command or until it restarts."
+  if [ -n "$old_ver" ]; then
+    echo "$2A restart, as in this upgrade, makes it forget what you typed before too,"
+    echo "$2so in an open session it can ask about a name that you gave."
+  fi
+  echo "$2The log on this machine holds each name it stops at, and where it came from."
+  if [ "$brings" -eq 1 ]; then
+    echo "$2Each answer of an MCP server and each web search takes a moment longer,"
+    echo "$2about 30 ms, and more after a very long answer."
+  fi
+  echo "$2If this sensor is connected to a dashboard, that gets the name of the"
+  echo "$2rule, not the text, the package or the address."
 }
 # live_checks FIRST NEXT: about commands that change something that is running.
 live_checks() {
@@ -849,12 +1075,37 @@ gone_checks() {
     echo "$1$ver does not refuse a command that copies or reads a whole folder"
     echo "$2of keys or logins, such as tar cz ~/.ssh"
   fi
+  if [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then
+    echo "$1$ver does not refuse code that runs what arrives over a connection, or"
+    echo "$2a file that was just decoded. It asks about fewer ways to weaken this"
+    echo "$2computer's protection, to start something by itself, to give admin"
+    echo "$2rights, and to read credentials. It does not ask before a command"
+    echo "$2deletes a file of the system or its logs, lets others in from outside,"
+    echo "$2changes the proxy or DNS server, or shows a window that asks for a"
+    echo "$2password"
+  fi
+  if [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then
+    echo "$1$ver does not check packages in files such as package.json or a lockfile"
+  fi
   if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
     echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
     echo "$2forgets the owners that you approved when it next saves its list of hosts"
     echo "$1IF YOUR ORGANISATION'S POLICY NAMES OWNERS under egress_allow, such as"
     echo "$2github.com/acme, $ver refuses that whole policy when it starts. It then"
     echo "$2runs on this machine's own settings alone. Ask your organisation first"
+  fi
+  if [ "$pushes" -eq 0 ] && [ "$old_pushes" -eq 1 ]; then
+    echo "$1$ver does not look for keys and passwords in what a git push sends"
+    echo "$1IF YOUR ORGANISATION'S POLICY SETS aiw.secret.in_push, $ver refuses that"
+    echo "$2whole policy when it starts. It then runs on this machine's own settings"
+    echo "$2alone. Ask your organisation first"
+  fi
+  if [ "$outsides" -eq 0 ] && [ "$old_outsides" -eq 1 ]; then
+    echo "$1$ver does not ask before a command uses a package or repository that"
+    echo "$2only text from outside has named"
+    echo "$1IF YOUR ORGANISATION'S POLICY SETS aiw.bash.command_origin, $ver refuses"
+    echo "$2that whole policy when it starts. It then runs on this machine's own"
+    echo "$2settings alone. Ask your organisation first"
   fi
 }
 # about_vars FIRST NEXT: variables that could stop or bend that program.
@@ -997,8 +1248,8 @@ EOF
 7. Claude Code's managed settings (needs your password)
      $(shown "$managed_path")
        $managed_plan
-   Why: this file sends each tool call and prompt to the sensor, and usage
-   figures too.$(if [ "$managed_change" != no ]; then printf '\n   Restart open Claude Code sessions afterwards: they read it when they start.'; fi)
+   Why: this file sends each tool call, what tools bring back and each
+   prompt to the sensor, and usage figures too.$(if [ "$managed_change" != no ]; then printf '\n   Restart open Claude Code sessions afterwards: they read it when they start.'; fi)
 EOF
   if [ "$then_reads" -eq 1 ]; then cat <<EOF
    Replies: Claude Code also sends each finished reply. The sensor looks for
@@ -1040,6 +1291,8 @@ EOF
   fi
   full=1
   about_sends '   ' '   '
+  if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 1 ] && [ "$brings" -eq 1 ] && [ "$now_brings" -eq 0 ]; then brings_news '   ' '   '
+  elif [ "$how_outside" = off ] && [ "$brings" -eq 0 ] && [ "$now_brings" -eq 1 ]; then brings_less '   ' '   '; fi
   full=0
   if [ -n "$chat_plan" ]; then cat <<EOF
 
@@ -1239,6 +1492,7 @@ EOF
   fi
   if before_17 "$old_ver" && ! before_17 "$ver" && [ "$managed_new" = no ]; then tip_checks '  -  ' '     '; fi
   if before_18_1 "$old_ver" && ! before_18_1 "$ver" && [ "$managed_new" = no ]; then folder_checks '  -  ' '     '; fi
+  if before_19 "$old_ver" && ! before_19 "$ver" && [ "$managed_new" = no ]; then weaker_checks '  -  ' '     '; fi
   # Else what_you_notice says it.
   if [ "$managed_new" = no ]; then
     if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi
@@ -1247,6 +1501,14 @@ EOF
     if [ "$boxes" -eq 1 ] && [ "$old_boxes" -eq 0 ]; then box_checks '  -  ' '     '; fi
     if [ "$lives" -eq 1 ] && [ "$old_lives" -eq 0 ]; then live_checks '  -  ' '     '; fi
     if [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then owner_checks '  -  ' '     '; fi
+    if [ "$pushes" -eq 1 ] && [ "$old_pushes" -eq 0 ]; then push_checks '  -  ' '     '; fi
+    if before_19 "$old_ver" && ! before_19 "$ver"; then package_checks '  -  ' '     '; fi
+    if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then outside_checks '  -  ' '     '
+    elif [ "$outsides" -eq 1 ] && [ "$brings" -eq 1 ] && [ "$now_brings" -eq 0 ]; then
+      brings_news '  -  ' '     '
+      outside_reads '     ' '     '
+    elif [ "$how_outside" = off ] && [ "$brings" -eq 0 ] && [ "$now_brings" -eq 1 ]; then brings_less '  -  ' '     '
+    fi
   fi
   gone_checks '  -  ' '     '
 }
@@ -1454,6 +1716,7 @@ note_chat() {
 write_record() {
   sends='tool calls and prompts'
   if [ -r "$managed_path" ] && reads "$(cat "$managed_path")"; then sends='tool calls, prompts and finished replies'; fi
+  if [ -r "$managed_path" ] && brings_all "$(cat "$managed_path")"; then sends="$sends, and what tools bring back,"; fi
   {
     printf '%s  %s: %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" "$(id -un)" "$1"
     entry "$was_bin" "$bin" "the sensor: checks what Claude Code wants to run"
@@ -1664,6 +1927,8 @@ if [ -n "$old_ver" ] && before_17 "$old_ver" && ! before_17 "$ver"; then note "n
 elif [ -n "$old_ver" ] && ! before_17 "$old_ver" && before_17 "$ver"; then note "$ver gives no tip on ssh -A, and reads fewer ways to write a command"; fi
 if [ -n "$old_ver" ] && before_18_1 "$old_ver" && ! before_18_1 "$ver"; then note "new: a command that copies, packs or reads a whole folder of keys or logins, such as tar cz ~/.ssh, is refused; in a script it asks, and where nobody can answer, that is a refusal. The rules also follow a variable that is set behind then, else, do or {, so they can refuse or ask about commands that went through before: $docs/detection.md"
 elif [ -n "$old_ver" ] && ! before_18_1 "$old_ver" && before_18_1 "$ver"; then note "$ver does not refuse a command that copies or reads a whole folder of keys or logins"; fi
+if ! before_19 "$ver" && { [ -z "$old_ver" ] || before_19 "$old_ver"; }; then note "new: the sensor asks before a command stops or removes a program that protects this computer, turns its firewall off or takes rules out of it, turns off a security check of the system, makes it trust another certificate, or changes, empties or turns off the record of typed commands. It asks before a command deletes, moves or empties a file of the system, or its logs, lets others reach this computer from outside, changes the proxy or DNS server of the whole computer, or shows a window that asks for a password. It does not look for these inside script files. Code in Python, Node, Ruby or Perl that runs what arrives over a connection is refused$([ "$how_packed" != off ] || echo ', but not in script files, because of scripts_off in your settings'). It also asks about or refuses code that opens credential files, more files that hold credentials, more places from which something starts by itself, more ways to give admin rights, and running a file that was just decoded. Where nobody can answer, a question is a refusal: $docs/detection.md"
+elif [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then note "$ver does not refuse code that runs what arrives over a connection, or a file that was just decoded, and asks about fewer ways to weaken this computer's protection, to start something by itself, to give admin rights, and to read credentials. It does not ask before a command deletes a file of the system or its logs, lets others in from outside, changes the proxy or DNS server, or shows a window that asks for a password"; fi
 if [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ] && [ "$how_owner" = off ]; then note "new check: code that goes to a new owner. It is off, because your settings turn off the list of approved hosts: $docs/git-owners.md"
 elif [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then
   case "$how_owner" in
@@ -1680,6 +1945,42 @@ elif [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then
   fi
   note "new check: code that goes to an owner that you have not approved, as with git push or gh repo create, a git remote set-url or git config that makes later pushes go there, and gh making a repository public. $then $reads Why, and how to turn it off: $docs/git-owners.md"
 elif [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then note "$ver does not check which owner code goes to, and forgets the owners that you approved when it next saves its list of hosts. If the policy of an organisation names owners under egress_allow, $ver refuses that whole policy and runs on this machine's own settings"; fi
+if [ "$pushes" -eq 1 ] && [ "$old_pushes" -eq 0 ] && [ "$how_push" = off ]; then note "new check: keys and passwords in what a git push sends. It is off, because of scripts_off in your settings: $docs/push-secrets.md"
+elif [ "$pushes" -eq 1 ] && [ "$old_pushes" -eq 0 ]; then
+  case "$how_push" in
+    deny) then="Your settings refuse it, also if the sensor is not sure or could not read all commits." ;;
+    ask) then="Your settings ask about it. Where nobody can answer, that is a refusal." ;;
+    record) then="Your settings only record it." ;;
+    policy) then="It refuses, or asks if it is not sure or could not read all commits, unless your organisation's policy says otherwise. Where nobody can answer, a question is a refusal." ;;
+    *) then="It refuses, or asks if it is not sure or could not read all commits. Where nobody can answer, a question is a refusal." ;;
+  esac
+  reads="The sensor reads the project's git files and, if the same command commits, the changed and new files, its message, and git's lists of files to ignore and of attributes, also your own and the system's."
+  if [ "$os" = Darwin ]; then reads="$reads It does not in Desktop, Documents, Downloads, iCloud and on other disks, so a push from there is not checked."; fi
+  note "new check: private keys and tokens of a known form in the commits that a git push sends. $then $reads Why, and how to turn it off: $docs/push-secrets.md"
+elif [ "$pushes" -eq 0 ] && [ "$old_pushes" -eq 1 ]; then note "$ver does not look for keys and passwords in what a git push sends. If the policy of an organisation sets aiw.secret.in_push, $ver refuses that whole policy and runs on this machine's own settings"; fi
+if ! before_19 "$ver" && { [ -z "$old_ver" ] || before_19 "$old_ver"; }; then
+  before="Before an install, uv run, or a build or test with go or cargo, the sensor reads the project's lockfile and package list, and asks or refuses if a known-bad package is in them."
+  if [ "$how_packed" = off ]; then before="Before an install the sensor does not look at them, because of scripts_off in your settings."
+  elif [ "$os" = Darwin ]; then before="$before It does not in Desktop, Documents, Downloads, iCloud and on other disks."; fi
+  note "new check: known-bad packages that the agent adds to files such as package.json or a lockfile, and hosts that such a file fetches packages from. $before Where nobody can answer, a question is a refusal$([ "$feed_off" -eq 0 ] || echo ' (only with a list of known-bad packages, which is off, or an organisation policy)'). Why, and how to change it: $docs/packages.md"
+elif [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then note "$ver does not check packages in files such as package.json or a lockfile"; fi
+if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ] && [ "$how_outside" = off ]; then note "new check: packages and repositories that only text from outside has named. It is off, as your settings say (outside_text_off): $docs/command-origin.md"
+elif [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then
+  case "$how_outside" in
+    deny) then="Your settings refuse it." ;;
+    record) then="Your settings only record it." ;;
+    policy) then="Your organisation's policy decides if it asks, refuses or only records." ;;
+    *) then="Where nobody can answer, the command is refused." ;;
+  esac
+  if [ "$brings" -eq 1 ]; then reads='what web pages, web searches, MCP servers and commands such as gh and curl bring back'
+  else reads="what web pages and commands such as gh and curl bring back. What MCP servers and web searches bring back is missing, because Claude Code's settings were left alone and do not hand it over"; fi
+  note "new check: a command that uses a package or a repository whose name the agent has only met in text from outside. $then For this the sensor reads $reads. It keeps fingerprints of the names in memory, and no text. Why, and how to turn it off: $docs/command-origin.md"
+elif [ "$outsides" -eq 0 ] && [ "$old_outsides" -eq 1 ]; then note "$ver does not check for packages and repositories that only text from outside has named. If the policy of an organisation sets aiw.bash.command_origin, $ver refuses that whole policy and runs on this machine's own settings"
+elif [ "$outsides" -eq 1 ] && [ "$brings" -eq 1 ] && [ "$now_brings" -eq 0 ]; then
+  note "Claude Code now also hands what MCP servers and web searches bring back to the sensor, which keeps fingerprints of the package and repository names in memory, and no text: $docs/command-origin.md"
+elif [ "$how_outside" = off ] && [ "$brings" -eq 0 ] && [ "$now_brings" -eq 1 ]; then
+  note "Claude Code no longer hands what MCP servers and web searches bring back to the sensor, except from browser tools and tools that run commands, because outside_text_off is set: $docs/command-origin.md"
+fi
 gap='every command is refused, and file reads and edits, prompts and replies are not checked'
 case "$now_sends:$then_sends" in
   itself:program)

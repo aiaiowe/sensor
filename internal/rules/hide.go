@@ -40,6 +40,8 @@ var (
 	reSecretIn = regexp.MustCompile(`(?i)^--?[\w-]*(?:password|passwd|passphrase|pass|secret|secret-string|token|api-?key|access-?key|bearer)$`)
 	reQueryKey = regexp.MustCompile(`(?i)[?&][\w-]*(?:key|sig|signature|token|secret|pass|password)=([^&\s]+)`)
 	reUserFlag = regexp.MustCompile(`^(?:-[a-zA-Z]*[uU]|--user|--proxy-user|--cert|-E)$`)
+	reNoScheme = regexp.MustCompile(`^(?:-[LF]=?)?[^:/@\s]*:([^@\s]+)@`) // gost -L bob:pass@:8080
+	reEndsInS  = regexp.MustCompile(`^-[a-zA-Z]*s$`)                     // gs-netcat -ls PW
 	reDashP    = regexp.MustCompile(`^(?:mysql\w*|mariadb\w*|sshpass)$`)
 	rePort     = regexp.MustCompile(`^\d+(?:/|$)`)
 	// In a line of code, or what the above did not see.
@@ -63,7 +65,7 @@ func secretsIn(c *shell.Command) (out []string) {
 			}
 		}
 		switch {
-		case i > 1 && reSecretIn.MatchString(last), name == "sshpass" && last == "-p",
+		case i > 1 && reSecretIn.MatchString(last), i > 1 && opensWith(name, c.Args, i), name == "sshpass" && last == "-p",
 			last == "-p" && strings.HasPrefix(name, "mongo"), last == "-a" && name == "redis-cli",
 			name == "zip" && reZipPassword.MatchString(last), last == "--value" && name == "aws" && c.Has("put-parameter"),
 			isDownload(c) && (last == "-b" || last == "--cookie") && strings.Contains(a, "="):
@@ -73,6 +75,8 @@ func secretsIn(c *shell.Command) (out []string) {
 			user(a)
 		case isDownload(c) && (strings.HasPrefix(a, "-u") || strings.HasPrefix(a, "-U") || strings.HasPrefix(a, "--user=") || strings.HasPrefix(a, "--proxy-user=")):
 			user(a)
+		case len(a) > 2 && a[:2] == "-s" && (name == "bore" || strings.HasPrefix(name, "gs-")):
+			out = append(out, a[2:])
 		case len(a) > 2 && a[:2] == "-p" && reDashP.MatchString(name):
 			out = append(out, a[2:])
 		}
@@ -84,6 +88,8 @@ func secretsIn(c *shell.Command) (out []string) {
 		}
 		if s := inURL(a); s != "" {
 			out = append(out, s)
+		} else if m := reNoScheme.FindStringSubmatch(a); m != nil && name == "gost" {
+			out = append(out, m[1])
 		}
 	}
 	for _, s := range c.Assign {
@@ -92,6 +98,37 @@ func secretsIn(c *shell.Command) (out []string) {
 		}
 	}
 	return out
+}
+
+// opensWith: the word at i is the password of a tunnel, a shared terminal or a
+// proxy, by its place.
+func opensWith(name string, args []shell.Word, i int) bool {
+	last := args[i-1].Text
+	switch name {
+	case "ttyd", "gotty":
+		return last == "-c" || last == "--credential"
+	case "chisel":
+		return last == "--auth"
+	case "ngrok":
+		return slices.Contains([]string{"--basic-auth", "--auth", "--authtoken", "authtoken", "add-authtoken"}, last)
+	case "bore", "gs-netcat", "gsocket", "gs-sftp", "gs-mount":
+		return last == "--secret" || reEndsInS.MatchString(last) && (name != "bore" || last == "-s")
+	case "openssl":
+		return slices.Contains([]string{"-k", "-K", "-pass", "-passin", "-passout"}, last)
+	case "tmate":
+		return last == "-k" || last == "-a"
+	case "croc":
+		return last == "--code"
+	case "tailscale":
+		return last == "--auth-key" || last == "--authkey"
+	case "cloudflared":
+		return last == "install"
+	case "networksetup":
+		return i == 7 && args[5].Text == "on"
+	case "gsettings", "dconf":
+		return strings.HasSuffix(last, "authentication-password")
+	}
+	return false
 }
 
 // inURL returns the user and password in https://user:password@host.

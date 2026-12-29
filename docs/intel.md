@@ -9,7 +9,7 @@ The sensor pulls a signed feed of indicators, like antivirus definitions, and ma
 | Indicator type | Matched in v0 | Rule ID on a match | Example |
 | :- | :- | :- | :- |
 | `dest` | Yes: a host and all its subdomains, an IP CIDR | `aiw.intel.dest` | `{"host":"evil.example"}` |
-| `package` | Yes: packages named in `npm`, `yarn`, `pnpm`, `bun`, `npx`, `pip`, `uv`, `poetry`, `pipx`, `go get/install`, `cargo` and `gem` install commands | `aiw.intel.package` | `{"ecosystem":"npm","name":"reqeusts-async","versions":["1.0.2"]}` |
+| `package` | Yes: packages named in `npm`, `yarn`, `pnpm`, `bun`, `npx`, `pip`, `uv`, `poetry`, `pipx`, `go get/install`, `cargo` and `gem` install commands, and after v0.18.0 in [the files that name them](packages.md) | `aiw.intel.package` | `{"ecosystem":"npm","name":"reqeusts-async","versions":["1.0.2"]}` |
 | `extension` | Yes, after v0.7.5: editor extensions installed by id with `--install-extension` (VS Code, VSCodium, Cursor, Windsurf, Antigravity, Kiro, Trae, Positron, code-server) or `ovsx get` | `aiw.intel.package` | `{"ecosystem":"openvsx","name":"publisher.name","versions":["1.8.12"]}` |
 | `system_package`, `system_package_fixed` | Yes, after v0.13.0: Linux packages by exact version, and the versions that repaired them. [How they are judged](dockerfiles.md#backdoored-linux-packages) | `aiw.intel.package` | `{"ecosystem":"ubuntu:26.10","name":"anacron","versions":["2.3-53"]}` |
 | `base_image_old`, `base_image_current` | Yes, after v0.13.0: releases of a container image that get no more fixes, and the ones to use, best first. [What happens](dockerfiles.md#base-images-that-get-no-more-fixes) | none, only in local evidence | `{"ecosystem":"docker","name":"ubuntu","versions":["20.04","focal"]}` |
