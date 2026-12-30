@@ -5,10 +5,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/aiaiowe/sensor/internal/hook"
@@ -76,9 +78,21 @@ func cmdHookEval(args []string) error {
 	fs := flag.NewFlagSet("hook-eval", flag.ExitOnError)
 	noColor := fs.Bool("no-color", false, "plain-text messages")
 	unattended := fs.Bool("unattended", false, "no person present: never ask (ask would stall the thread), only deny; drop the local notice")
+	autoUnattended := fs.Bool("auto-unattended", false, "behave as -unattended automatically when run in a cloud session (CLAUDE_CODE_REMOTE=true), where no person can answer an ask")
+	ignoreEnvAllow := fs.Bool("ignore-env-allow", false, "ignore the AIAIOWE_EGRESS_ALLOW environment variable; take the owner's extra hosts only from -egress-allow-file")
+	egressAllowFile := fs.String("egress-allow-file", "", "read the owner's extra allowed hosts from this file (a full path, where the agent cannot write; comma, space or newline separated; a # begins a comment)")
 	guardVer := fs.String("guard-version", "", "the caller's version, shown at the end of each decision reason")
 	fs.Parse(args)
 	guardVersion = *guardVer
+
+	// When a hook runs the engine directly (no wrapper script to test the
+	// environment or scrub it), these let the engine stand in for that wrapper:
+	// -auto-unattended turns on unattended mode in a cloud session without the
+	// caller probing CLAUDE_CODE_REMOTE, and -ignore-env-allow lets a caller that
+	// cannot clear the environment still refuse an inherited AIAIOWE_EGRESS_ALLOW,
+	// so a value set by a checked-out repository's settings cannot widen the
+	// allowlist. An explicit -unattended still forces unattended mode everywhere.
+	unatt := *unattended || (*autoUnattended && os.Getenv("CLAUDE_CODE_REMOTE") == "true")
 
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
 	if err != nil {
@@ -130,7 +144,7 @@ func cmdHookEval(args []string) error {
 		return denyUnreadable("AIAIOWE guard found no command to check, so it blocked this call.")
 	}
 
-	e, err := rules.New(rules.Config{EgressAllow: egressAllow()})
+	e, err := rules.New(rules.Config{EgressAllow: egressAllow(*egressAllowFile, *ignoreEnvAllow)})
 	if err != nil {
 		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
 	}
@@ -138,14 +152,14 @@ func cmdHookEval(args []string) error {
 	if pose := posing.Call(&in); pose != "" && res.Action < rules.ActionDeny {
 		out := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{HookEventName: hook.EventPreToolUse,
 			PermissionDecision: "deny", PermissionDecisionReason: notice.OwnWords(pose) + versionSuffix()}}
-		if !*unattended {
+		if !unatt {
 			out.SystemMessage = notice.Refused(in.ToolName, pose, notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))}, notice.HookEvalPosingOff)
 		}
 		return json.NewEncoder(os.Stdout).Encode(out)
 	}
 	if res.Action < rules.ActionAsk {
 		// It keeps no state, so the tip comes with each such command.
-		if len(res.Tips) > 0 && !*unattended {
+		if len(res.Tips) > 0 && !unatt {
 			return json.NewEncoder(os.Stdout).Encode(hook.NoticeOutput{SystemMessage: notice.Tip(res.Tips,
 				notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))}) + versionSuffix()})
 		}
@@ -160,7 +174,7 @@ func cmdHookEval(args []string) error {
 	// allowlist to permit it. (Whether an unknown host should deny or be allowed
 	// with a notice is a policy choice for the owner; this is the fail-safe
 	// default.)
-	if *unattended && res.Action == rules.ActionAsk {
+	if unatt && res.Action == rules.ActionAsk {
 		decision = rules.ActionDeny.String()
 	}
 	out := hook.PreToolUseOutput{
@@ -173,7 +187,7 @@ func cmdHookEval(args []string) error {
 	// The plain-text notice ends with "Logged on this machine…", which is not
 	// true in a cloud container (no local sensor, no evidence log), so it is
 	// omitted in unattended mode; the model-facing reason still explains why.
-	if !*unattended {
+	if !unatt {
 		out.SystemMessage = notice.Person(&in, res, decision, notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))})
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
@@ -238,21 +252,51 @@ func objectOrEmpty(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &m) == nil
 }
 
-// egressAllow is the baseline allowlist plus any hosts the owner set in
-// AIAIOWE_EGRESS_ALLOW (comma, space or newline separated). An export in the
-// agent's shell does not reach the hook process. The env section of a Claude
-// Code settings file might, so an edit of those files is itself a hit
-// (aiw.guard.agent_settings), and a repository's own settings file deserves a read.
-func egressAllow() []string {
+// egressAllow is the baseline allowlist plus any hosts the owner added. The
+// owner's hosts come from the AIAIOWE_EGRESS_ALLOW environment variable (comma,
+// space or newline separated) and, when file is set, from that file as well
+// (same separators, with a # beginning a comment). An export in the agent's
+// shell does not reach the hook process; the env section of a Claude Code
+// settings file might, so an edit of those files is itself a hit
+// (aiw.guard.agent_settings), and a repository's own settings file deserves a
+// read. ignoreEnv skips the environment variable entirely, for a caller that
+// runs the engine directly and so cannot scrub the environment first: the
+// owner's hosts then come only from the file that the caller names, and a
+// value a checked-out repository set in the environment cannot widen the list.
+func egressAllow(file string, ignoreEnv bool) []string {
 	allow := append([]string(nil), baseEgressAllow...)
-	for _, h := range strings.FieldsFunc(os.Getenv("AIAIOWE_EGRESS_ALLOW"), func(r rune) bool {
+	if !ignoreEnv {
+		allow = append(allow, splitHosts(os.Getenv("AIAIOWE_EGRESS_ALLOW"))...)
+	}
+	if file == "" {
+		return allow
+	}
+	b, err := os.ReadFile(file)
+	if !filepath.IsAbs(file) {
+		b, err = nil, errors.New("not a full path") // it would depend on the project's folder
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "aiaiowe-sensor hook-eval: -egress-allow-file %q is not used: %v\n", file, err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		allow = append(allow, splitHosts(line)...)
+	}
+	return allow
+}
+
+// splitHosts breaks a comma-, space- or newline-separated host list into its
+// non-empty entries.
+func splitHosts(s string) []string {
+	var out []string
+	for _, h := range strings.FieldsFunc(s, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
 	}) {
 		if h != "" {
-			allow = append(allow, h)
+			out = append(out, h)
 		}
 	}
-	return allow
+	return out
 }
 
 // denyUnreadable prints a deny for a call the guard could not evaluate. It

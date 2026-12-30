@@ -485,6 +485,8 @@ before_17() { before_16 "$1" || case "${1#v}" in 0.16.*) return 0 ;; *) return 1
 before_18_1() { before_17 "$1" || case "${1#v}" in 0.17.*|0.18.0) return 0 ;; *) return 1 ;; esac; }
 # before_19 VERSION: the same for 0.19.
 before_19() { before_17 "$1" || case "${1#v}" in 0.17.* | 0.18.*) return 0 ;; *) return 1 ;; esac; }
+# before_20 VERSION: the same for 0.20.
+before_20() { before_19 "$1" || case "${1#v}" in 0.19.*) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -498,6 +500,24 @@ checks() {
   if ! before_17 "$ver"; then tip_checks "$1" "$2"; fi
   if ! before_18_1 "$ver"; then folder_checks "$1" "$2"; fi
   if ! before_19 "$ver"; then weaker_checks "$1" "$2"; package_checks "$1" "$2"; fi
+  if ! before_20 "$ver"; then config_checks "$1" "$2"; fi
+}
+# config_checks FIRST NEXT: what came with 0.20.
+config_checks() {
+  if [ -n "$old_ver" ] && ! before_20 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  more=''
+  if [ -n "$old_ver" ] && [ "$3" -eq 0 ]; then more='more '; fi
+  echo "$1$(mark "$3")the agent can read ~/.ssh/config with ${more}commands that only print,"
+  echo "$2such as awk or nl. Many loops are still refused. That file names your"
+  echo "$2servers, user names and keys. It does not hold the keys. A command that"
+  echo "$2itself sends it away, or uses it to open a key, is refused in the common"
+  echo "$2forms$([ -z "$more" ] || echo ', also some that went through before'). A copy of it is not followed."
+  echo "$2More: $docs/detection.md"
+  echo "$1$(mark "$3")the log on this computer notes when an agent repeats itself or"
+  echo "$2spends more than \$10 since your last message, if it keeps usage numbers."
+  echo "$2Nobody is told or asked, and it stays on this computer. You can see in it"
+  echo "$2whether an alarm would be right. The count of repeats has no switch of"
+  echo "$2its own. More: $docs/usage.md#loops"
 }
 # folder_checks FIRST NEXT: what came with 0.18.1.
 folder_checks() {
@@ -1087,6 +1107,11 @@ gone_checks() {
   if [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then
     echo "$1$ver does not check packages in files such as package.json or a lockfile"
   fi
+  if [ -n "$old_ver" ] && ! before_20 "$old_ver" && before_20 "$ver"; then
+    echo "$1$ver refuses fewer commands that could use ~/.ssh/config to open a key,"
+    echo "$2and refuses some that only read it. It does not note when an agent"
+    echo "$2repeats itself"
+  fi
   if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
     echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
     echo "$2forgets the owners that you approved when it next saves its list of hosts"
@@ -1493,6 +1518,7 @@ EOF
   if before_17 "$old_ver" && ! before_17 "$ver" && [ "$managed_new" = no ]; then tip_checks '  -  ' '     '; fi
   if before_18_1 "$old_ver" && ! before_18_1 "$ver" && [ "$managed_new" = no ]; then folder_checks '  -  ' '     '; fi
   if before_19 "$old_ver" && ! before_19 "$ver" && [ "$managed_new" = no ]; then weaker_checks '  -  ' '     '; fi
+  if before_20 "$old_ver" && ! before_20 "$ver" && [ "$managed_new" = no ]; then config_checks '  -  ' '     '; fi
   # Else what_you_notice says it.
   if [ "$managed_new" = no ]; then
     if [ "$poses" -eq 1 ] && [ "$old_poses" -eq 0 ]; then older_checks '  -  ' '     '; fi
@@ -1964,6 +1990,8 @@ if ! before_19 "$ver" && { [ -z "$old_ver" ] || before_19 "$old_ver"; }; then
   elif [ "$os" = Darwin ]; then before="$before It does not in Desktop, Documents, Downloads, iCloud and on other disks."; fi
   note "new check: known-bad packages that the agent adds to files such as package.json or a lockfile, and hosts that such a file fetches packages from. $before Where nobody can answer, a question is a refusal$([ "$feed_off" -eq 0 ] || echo ' (only with a list of known-bad packages, which is off, or an organisation policy)'). Why, and how to change it: $docs/packages.md"
 elif [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then note "$ver does not check packages in files such as package.json or a lockfile"; fi
+if ! before_20 "$ver" && { [ -z "$old_ver" ] || before_20 "$old_ver"; }; then note "new: the agent can read ~/.ssh/config with more commands that only print. A command that itself sends that file away, or uses it to open a key, is refused in the common forms. A copy of it is not followed: $docs/detection.md. The log on this computer notes when an agent repeats itself or spends more than \$10 since the last message. Nobody is told or asked, and it stays on this computer. The count of repeats has no switch of its own: $docs/usage.md#loops"
+elif [ -n "$old_ver" ] && ! before_20 "$old_ver" && before_20 "$ver"; then note "$ver refuses fewer commands that could use ~/.ssh/config to open a key, refuses some that only read it, and does not note when an agent repeats itself"; fi
 if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ] && [ "$how_outside" = off ]; then note "new check: packages and repositories that only text from outside has named. It is off, as your settings say (outside_text_off): $docs/command-origin.md"
 elif [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then
   case "$how_outside" in

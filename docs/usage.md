@@ -36,6 +36,23 @@ Signals are summed per (UTC minute, session, model, query source, speed, effort)
 
 Signals with no time, or a time more than an hour from the sensor's clock, count at the current minute. At most 20,000 minutes are open at once; beyond that signals are dropped and counted (`usage_dropped`).
 
+## Loops
+
+The sensor counts how often an agent repeats itself. For now it only writes down what an alarm would have done: nobody is told or asked, and nothing about it leaves the machine.
+
+| Sign | When | What the alarm would do |
+| :- | :- | :- |
+| `repeat` | The same call with the same input, 5 times in a row; then at 20, 40, 80 and so on | Tell the person at 5, ask from 20 on |
+| `circle` | The last 30 calls were 2 to 4 different ones; then at 60, 120 and so on | Ask |
+| `spend` | $10 by Claude Code's own estimate since the person's last message, then at each doubling. Needs the usage numbers, so not with `disable_usage` | Tell the person |
+
+These start all counts again, the money too: a message that the person typed, and the person's answer to a question that Claude asked. Claude's own wake-ups and a question that nobody answered don't. An hour without a call, or an edit with one of Claude Code's edit tools, starts the counts of calls again. The edit doesn't if the sensor refused it, or if it is one of the last eight once more. Each subagent counts for itself; the money is summed for the whole session. For a shell command, its description, its time limit and spaces around it don't count as a difference.
+
+The counts are kept in memory only: a salted hash of each of an agent's last 30 calls and 8 edits, with the session, the subagent, the times and the amount, for at most 2,000 agents. They go when the person types a message, when newer ones need the room, or when the sensor restarts. A money sign that was already reached is still written with the next usage record. The counting has no switch of its own. A sign is kept in the local evidence log, in the field `loop` of the call's own record or, for the money, of the usage record: the sign, what the alarm would do, the session, the subagent, the tool's name, the counts, the seconds and the amount. It never makes a record of its own, because the number of records is sent each hour ([transparency-log.md](transparency-log.md)) and could hint at a loop.
+
+* **Also counted:** honest repetition, such as waiting for a build by asking again and again, or stepping through pages or a debugger. That is why the alarm is silent at first.
+* **Not seen:** a loop whose commands differ a little each time, such as one that holds the time of day; one of five or more different calls, or with others mixed in; one with a new edit in each round; one that is handed to a new subagent every few calls. The money still shows these.
+
 ## Uploading
 
 The egress spool (`egress.jsonl`) and the kernel layer's spool (`kernel-egress.jsonl`) are sent to the metrics server once the sensor is enrolled:

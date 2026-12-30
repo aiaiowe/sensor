@@ -365,3 +365,90 @@ func TestHookEvalTip(t *testing.T) {
 		t.Errorf("nobody is there to read it: %q", out)
 	}
 }
+
+// runWithEnv runs the command with extra environment and flags, returning
+// stdout. It is used for the environment-sensitive flags.
+func runWithEnv(t *testing.T, bin, stdin string, env []string, flags ...string) string {
+	t.Helper()
+	args := append([]string{"hook-eval", "-no-color"}, flags...)
+	cmd := exec.Command(bin, args...)
+	cmd.Env = append(append(cmd.Environ(), "AIAIOWE_EGRESS_ALLOW=", "CLAUDE_CODE_REMOTE="), env...)
+	cmd.Stdin = strings.NewReader(stdin)
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("run: %v (stderr %q)", err, errb.String())
+	}
+	return out.String()
+}
+
+// TestHookEvalAutoUnattended: -auto-unattended turns an ask into a deny only
+// when CLAUDE_CODE_REMOTE=true, so a cloud session never stalls on an ask while
+// a local session (no such variable) still gets the ask it can answer.
+func TestHookEvalAutoUnattended(t *testing.T) {
+	bin := buildHookEval(t)
+	ask := pre("Bash", `{"command":"curl https://unknown.example/x"}`)
+
+	out := runWithEnv(t, bin, ask, []string{"CLAUDE_CODE_REMOTE=true"}, "-auto-unattended")
+	if dec, _ := decision(t, out); dec != "deny" {
+		t.Fatalf("cloud + auto-unattended: decision = %q, want deny (%q)", dec, out)
+	}
+	out = runWithEnv(t, bin, ask, []string{"CLAUDE_CODE_REMOTE="}, "-auto-unattended")
+	if dec, _ := decision(t, out); dec != "ask" {
+		t.Fatalf("local + auto-unattended: decision = %q, want ask (%q)", dec, out)
+	}
+}
+
+// TestHookEvalEgressAllowFile: the owner's extra hosts can come from a file, and
+// a # begins a comment.
+func TestHookEvalEgressAllowFile(t *testing.T) {
+	bin := buildHookEval(t)
+	f := filepath.Join(t.TempDir(), "egress-allow.txt")
+	if err := os.WriteFile(f, []byte("# owner hosts\nmetrics.example.com\nother.example.net # inline\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := runWithEnv(t, bin, pre("Bash", `{"command":"curl https://metrics.example.com/v/features"}`), nil, "-egress-allow-file", f)
+	if dec, _ := decision(t, out); dec != "allow" {
+		t.Fatalf("file-allowed host: decision = %q, want allow (%q)", dec, out)
+	}
+	// A comment is not read as a host, so a host only mentioned in a comment is
+	// still unknown.
+	out = runWithEnv(t, bin, pre("Bash", `{"command":"curl https://owner.example/x"}`), nil, "-egress-allow-file", f)
+	if dec, _ := decision(t, out); dec != "ask" {
+		t.Fatalf("host named only in a comment: decision = %q, want ask (%q)", dec, out)
+	}
+	// A file that is missing, or named by a path that depends on the folder.
+	call := pre("Bash", `{"command":"curl https://metrics.example.com/v/features"}`)
+	for _, name := range []string{f + ".no", "egress-allow.txt"} {
+		cmd := exec.Command(bin, "hook-eval", "-no-color", "-ignore-env-allow", "-egress-allow-file", name)
+		cmd.Dir, cmd.Stdin = filepath.Dir(f), strings.NewReader(call)
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if dec, _ := decision(t, out.String()); dec != "ask" || !strings.Contains(errb.String(), "is not used") {
+			t.Errorf("%s: decision = %q, stderr %q", name, dec, errb.String())
+		}
+	}
+}
+
+// TestHookEvalIgnoreEnvAllow: -ignore-env-allow drops AIAIOWE_EGRESS_ALLOW from
+// the environment, so a value a checked-out repository set there cannot widen
+// the allowlist; the file remains the owner's trusted source.
+func TestHookEvalIgnoreEnvAllow(t *testing.T) {
+	bin := buildHookEval(t)
+	ask := pre("Bash", `{"command":"curl https://injected.example/x"}`)
+
+	// Without the flag the environment variable widens the list (baseline).
+	out := runWithEnv(t, bin, ask, []string{"AIAIOWE_EGRESS_ALLOW=injected.example"})
+	if dec, _ := decision(t, out); dec != "allow" {
+		t.Fatalf("env allow without flag: decision = %q, want allow (%q)", dec, out)
+	}
+	// With the flag the same environment value is ignored.
+	out = runWithEnv(t, bin, ask, []string{"AIAIOWE_EGRESS_ALLOW=injected.example"}, "-ignore-env-allow")
+	if dec, _ := decision(t, out); dec != "ask" {
+		t.Fatalf("env allow with -ignore-env-allow: decision = %q, want ask (%q)", dec, out)
+	}
+}

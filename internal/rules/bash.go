@@ -400,6 +400,7 @@ type judge struct {
 	c     *shell.Command
 	line  *keyLine
 	wrote []string      // writes, once harmlessSSH has asked
+	names *bool         // makesNames, once asked
 	keyOK map[bool]bool // what harmlessSSH found, true: for a name without * and ?
 	cwd   string
 	pipes map[int][]*shell.Command
@@ -2353,6 +2354,9 @@ func (j *judge) harmlessSSH(w string) bool {
 	if !public && !reSSHPublic.MatchString(w) {
 		return false
 	}
+	if !public && j.makesNames() {
+		return false // f=~/.ssh/config; cat ${f%config}x
+	}
 	p, _ := normal(w, j.c.Dir, j.cwd)
 	if j.wrote == nil {
 		j.wrote = append([]string{}, j.writes()...)
@@ -2369,9 +2373,12 @@ func (j *judge) harmlessSSH(w string) bool {
 	if anyCmd(j.after(), sendsOut) {
 		return false
 	}
+	if !public && (j.sendsStream() || j.c.Name() == "less" && shortFlag(j.c, "oO")) {
+		return false
+	}
 	reads := j.isSearch() || slices.Contains(readers, j.c.Name())
 	if !public {
-		return reads
+		return reads || j.readsConfig()
 	}
 	one := reSSHPublic.MatchString(w) // a name without * and ?
 	ok, known := j.keyOK[one]
@@ -2490,14 +2497,19 @@ func (j *judge) namesStay() bool {
 
 // keyLine is what a whole line does with names, for the commands that read a
 // public key. Each answer is worked out once, as a line can name many keys.
-type keyLine struct{ cutsNames, usesNames, loopShows func() bool }
+type keyLine struct {
+	cutsNames, usesNames, loopShows, plain func() bool
+	config                                 func() configLine
+}
 
 func newKeyLine(cmd string, cmds []shell.Command) *keyLine {
 	// r\ead and "read" are read.
 	bare := sync.OnceValue(func() string { return strings.NewReplacer("\\\n", "", `\`, "", `"`, "", "'", "").Replace(cmd) })
 	return &keyLine{
 		cutsNames: sync.OnceValue(func() bool { return reCutsName.MatchString(cmd) || reCutsName.MatchString(bare()) }),
+		config:    sync.OnceValue(func() configLine { return newConfigLine(cmd, cmds) }),
 		usesNames: sync.OnceValue(func() bool { return reUsesNames.MatchString(cmd) || reUsesNames.MatchString(bare()) }),
+		plain:     sync.OnceValue(func() bool { return plainLine(cmd, cmds) }),
 		loopShows: sync.OnceValue(func() bool {
 			return !reAssigns.MatchString(cmd) && !slices.ContainsFunc(cmds, func(c shell.Command) bool { return !slices.Contains(loopReaders, c.Name()) })
 		}),

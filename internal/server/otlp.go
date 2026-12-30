@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/loop"
 	"github.com/aiaiowe/sensor/internal/otlp"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/usage"
@@ -66,7 +67,10 @@ func (s *Server) handleOTLP(metrics bool) http.HandlerFunc {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		s.usage.agg.Add(sigs, s.Now())
+		for _, g := range sigs {
+			s.loops.Spend(g.SessionID, g.CostMicros, s.Now())
+		}
+		s.usage.agg.Add(sigs, s.Now()) // after Spend: its record takes the sign
 		s.usage.signals.Add(uint64(st.Signals))
 		s.usage.cumulated.Add(uint64(st.Cumulative))
 		w.Header().Set("Content-Type", "application/json")
@@ -104,6 +108,8 @@ type usageEvidence struct {
 	Kind  string       `json:"kind"`
 	Usage usage.Rollup `json:"usage"`
 	Actor string       `json:"actor,omitempty"`
+	// Loop: the session spent much since the person's last message.
+	Loop []loop.Finding `json:"loop,omitempty"`
 }
 
 // FlushUsage closes finished minutes, records each in local evidence and
@@ -115,7 +121,7 @@ func (s *Server) FlushUsage(all bool) int {
 	now := s.Now()
 	rs := s.usage.agg.Flush(now, all)
 	for _, r := range rs {
-		h, err := s.Evidence.Append(usageEvidence{Kind: "usage", Usage: r, Actor: s.actor}, now)
+		h, err := s.Evidence.Append(usageEvidence{Kind: "usage", Usage: r, Actor: s.actor, Loop: s.loops.TakeSpend(r.SessionID)}, now)
 		if err != nil {
 			s.evidenceErrs.Add(1)
 			s.Log.Error("evidence append failed", "err", err)

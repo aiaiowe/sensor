@@ -189,6 +189,9 @@ func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 		if in.HookEventName == hook.EventPermissionRequest {
 			s.asks.seen(&in)
 		} else {
+			if _, person := personAt(r.Header.Get(notice.Header)); person && answeredQuestion(&in, body) {
+				s.loops.Message(in.SessionID) // the person is there
+			}
 			read = s.readOutside(&in, body)
 			if read != nil {
 				defer read()
@@ -210,6 +213,26 @@ func (s *Server) handleAnswer(events ...string) http.HandlerFunc {
 			f.Flush()
 		}
 	}
+}
+
+// answeredQuestion reports whether a question that Claude asked got an answer.
+// Claude Code goes on without one after a while, or if the person skips it.
+func answeredQuestion(in *hook.Input, body []byte) bool {
+	if in.ToolName != "AskUserQuestion" || in.HookEventName != hook.EventPostToolUse {
+		return false
+	}
+	var a struct {
+		Response struct {
+			Answers map[string]any `json:"answers"`
+		} `json:"tool_response"`
+	}
+	_ = json.Unmarshal(body, &a)
+	for _, v := range a.Response.Answers {
+		if t, ok := v.(string); ok && strings.TrimSpace(t) != "" && !strings.HasPrefix(t, "[") {
+			return true
+		}
+	}
+	return false
 }
 
 // approve logs a person's Yes, and keeps the hosts or project settings that it

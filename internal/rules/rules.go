@@ -331,6 +331,8 @@ type Result struct {
 	Unattended bool
 	// onlyRemoves: the command holds nothing that could put a file back.
 	onlyRemoves bool
+	// text is the command, or what a file tool writes. Local only.
+	text string
 }
 
 // maxRemember bounds how many hosts one Yes can approve. Nobody reads a
@@ -457,7 +459,7 @@ var (
 		`|(?:Google/Chrome|Chromium|BraveSoftware|google-chrome|Firefox|\.mozilla)\b[^"']*(?:Login Data|Cookies|logins\.json|key4\.db|cookies\.sqlite)`)
 	// SSH files with no secret in them: the client config and public keys.
 	// Only a whole word or path counts, so ~/.ssh/config/../id_rsa does not.
-	reSSHPublic = regexp.MustCompile(`^(?:(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/)?\.ssh/(?:config|config\.d/[\w.-]+|[\w.@-]+\.pub)$` +
+	reSSHPublic = regexp.MustCompile(`^(?:(?:~|\$HOME|/home/[^/\s]+|/Users/[^/\s]+|/root)/)?(?:` + configFile + `|\.ssh/[\w.@-]+\.pub)$` +
 		`|^(?:[\w.~$/-]+/)?id_(?:rsa|ed25519|ecdsa)(?:_sk)?\.pub$`)
 	// A public key, also as ~/.ssh/*.pub: no pattern that ends in .pub finds a
 	// private key.
@@ -566,6 +568,8 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	r.orderSteps()
 	hideInSteps(r.Steps)
 	r.saysWhatRuns()
+	r.saysSSHChange(r.text)
+	r.aboutSSHConfig(r.text)
 	// Nothing shows yet that a person, and not a program, answers Cowork's
 	// questions, so a Yes there counts once.
 	// A Yes to a dialog that does not show the question counts once.
@@ -579,6 +583,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 	var ti map[string]any
 	_ = json.Unmarshal(in.ToolInput, &ti)
 	r.session = in.SessionID
+	r.text = writtenText(ti)
 	str := func(k string) string { s, _ := ti[k].(string); return s }
 
 	switch {
@@ -587,6 +592,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		if in.ToolName == "PowerShell" {
 			cmd = powerShellText(cmd)
 		}
+		r.text = cmd
 		facts := inspectBash(cmd, in.CWD, st.protected)
 		if in.ToolName == "PowerShell" {
 			facts.powerShellLinks(cmd)

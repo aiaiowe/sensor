@@ -27,6 +27,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/features"
 	"github.com/aiaiowe/sensor/internal/hook"
 	"github.com/aiaiowe/sensor/internal/knownhosts"
+	"github.com/aiaiowe/sensor/internal/loop"
 	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/posing"
@@ -77,6 +78,7 @@ type Server struct {
 	settled      settled
 	answers      answers
 	policyNotice atomic.Pointer[string]
+	loops        loop.Counter
 }
 
 // sandboxState names the kinds of settings, not their values: those are in
@@ -137,6 +139,11 @@ type evidenceBody struct {
 	Policy *tlogFinding `json:"policy,omitempty"`
 	// Reply says why a person could not read a reply (kind "reply").
 	Reply *replyFinding `json:"reply,omitempty"`
+	// Loop holds signs that an agent repeats itself. The alarm is silent for
+	// now: nobody is told or asked. They are part of the call's own record,
+	// because the number of records leaves the machine (transparency-log.md)
+	// and must not tell of a loop.
+	Loop []loop.Finding `json:"loop,omitempty"`
 }
 
 // outsideName is a name that the command itself or a script of it holds. The
@@ -387,11 +394,18 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 			f.Flush()
 		}
 
+		var loops []loop.Finding
+		if event == hook.EventPreToolUse {
+			loops = s.loops.Call(&in, cmp.Or(kept, decision) == "deny", now)
+		} else if event == hook.EventUserPromptSubmit && in.Typed() {
+			s.loops.Message(in.SessionID)
+		}
 		answered := s.answers.take()
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Answers: answered, Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
 			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Outside: outsideNames(&res), Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor, Version: s.Version,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
+			Loop: loops,
 		}, now)
 		if err != nil {
 			s.answers.add(answered...)
