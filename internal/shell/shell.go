@@ -14,6 +14,7 @@ package shell
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"hash/maphash"
 	"path"
 	"regexp"
@@ -33,10 +34,17 @@ const (
 	// Script files are longer than command lines.
 	maxScript         = 256 << 10
 	maxScriptCommands = 32 << 10
+
+	// So is text that goes to an MCP server.
+	maxLong         = 128 << 10
+	maxLongCommands = 4 << 10
 )
 
 // ErrTooComplex means the input is over a limit or not valid shell.
 var ErrTooComplex = errors.New("shell: cannot parse")
+
+// errDocs is ErrTooComplex because of maxDocs.
+var errDocs = fmt.Errorf("%w: limit", ErrTooComplex)
 
 // UnreadError is returned with the commands that could be read. A real shell
 // runs those too, so the caller must judge them, and must not treat the rest
@@ -44,6 +52,8 @@ var ErrTooComplex = errors.New("shell: cannot parse")
 type UnreadError struct {
 	Near string // the text where reading stopped
 	at   int    // where that is, or -1 if it is in a nested script
+	// Limit: some of it was over a limit, whether or not it is valid shell.
+	Limit bool
 }
 
 func (e *UnreadError) Error() string { return ErrTooComplex.Error() }
@@ -176,6 +186,10 @@ func (c *Command) Text() string {
 // With an *UnreadError the list holds what was read.
 func Parse(src string) ([]Command, error) { return parse(src, maxInput, maxCommands) }
 
+// ParseLong is Parse with more room, for text that is often long and seldom
+// shell. It is as strict as Parse about what it could not read.
+func ParseLong(src string) ([]Command, error) { return parse(src, maxLong, maxLongCommands) }
+
 // ParseScript is Parse for the text of a script file.
 func ParseScript(src string) ScriptText {
 	p, err := parseText(src, maxScript, maxScriptCommands)
@@ -229,6 +243,7 @@ func parseText(src string, input, commands int) (*parser, error) {
 func readText(src string, input, commands int, follow bool, names *namesIn) (*parser, error) {
 	p := &parser{follow: follow, namesIn: names, vars: map[string]string{}, given: map[string][]string{}, all: map[string][]string{}, over: map[string]bool{}, sure: map[string]bool{}, copies: map[string][]string{}, find: ownFind(src), alias: map[string]string{}, input: input, commands: commands}
 	if len(src) > input {
+		p.limit = true
 		p.unread(src[input:], input)
 		src = src[:input]
 	}
@@ -257,6 +272,7 @@ func readText(src string, input, commands int, follow bool, names *namesIn) (*pa
 		}
 	}
 	if p.failed != nil {
+		p.failed.Limit = p.limit
 		return p, p.failed
 	}
 	return p, nil
@@ -449,7 +465,7 @@ func (p *parser) unread(s string, at int) {
 	p.partly = p.partly || p.loose > 0
 	if p.failed == nil && p.loose == 0 {
 		s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-		p.failed = &UnreadError{s[:min(len(s), 200)], at}
+		p.failed = &UnreadError{Near: s[:min(len(s), 200)], at: at}
 	}
 }
 
@@ -478,6 +494,7 @@ type parser struct {
 	// failed is set if any part could not be read.
 	failed *UnreadError
 	partly bool // some nested text could not be read
+	limit  bool // some text was over a limit
 	loose  int  // above 0 while reading text that need not be shell
 	at     int  // where the outermost command being read starts
 	// Limits on the length of the source and on len(out).
@@ -612,6 +629,7 @@ func (p *parser) scriptIn(src, in string, depth int, from spot) error {
 	}
 	*work += len(src)
 	if depth > maxDepth || *work > 8*p.input {
+		p.limit = true
 		p.unread(src, -1)
 		return ErrTooComplex
 	}
@@ -621,6 +639,7 @@ func (p *parser) scriptIn(src, in string, depth int, from spot) error {
 		p.last = l.folder
 	}
 	if err != nil {
+		p.limit = p.limit || errors.Is(err, errDocs)
 		at := min(l.i, len(src))
 		start := -1
 		if depth == 0 {
@@ -1017,6 +1036,7 @@ func (l *lexer) argument() error {
 	l.cur.Args = append(l.cur.Args, w)
 	l.cur.Args = append(l.cur.Args, extra...)
 	if len(l.cur.Args) > 4096 {
+		l.p.limit = true
 		return ErrTooComplex
 	}
 	return nil
@@ -1144,6 +1164,7 @@ func (l *lexer) word() (Word, []Word, error) {
 loop:
 	for l.i < len(l.s) {
 		if b.Len() > maxInput {
+			l.p.limit = true
 			return w, nil, ErrTooComplex
 		}
 		c := l.s[l.i]
@@ -1281,6 +1302,7 @@ func (l *lexer) doubleQuoted(b *strings.Builder, end byte) error {
 	defer func() { l.quoted, l.doc = false, false }()
 	for l.i < len(l.s) {
 		if b.Len() > maxInput {
+			l.p.limit = true
 			return ErrTooComplex
 		}
 		c := l.s[l.i]
@@ -1657,7 +1679,7 @@ func closingIn(s string, i int, comments bool) (int, error) {
 			if e, ok := skipDoc(s, i); ok {
 				i = e
 			} else if docs++; docs > maxDocs {
-				return 0, ErrTooComplex
+				return 0, errDocs
 			}
 		case '(':
 			depth++
@@ -2038,6 +2060,7 @@ func (l *lexer) end(piped bool) error {
 		return nil
 	}
 	if l.p.full() {
+		l.p.limit = true
 		return ErrTooComplex
 	}
 	c.Pipe, c.Stage, c.Dir, c.Folder, c.Depth, c.At = l.pipe, l.stage, l.dir, l.folder, l.depth, l.p.at
@@ -2062,6 +2085,7 @@ func (l *lexer) end(piped bool) error {
 	again, both := behindAssign(&c)
 	if both && l.p.more >= l.p.commands {
 		both = false
+		l.p.limit = true
 		l.p.unread(all[0].Src+" "+c.Text(), l.p.at)
 	}
 	c.Again = both

@@ -50,7 +50,7 @@ func TestEveryNoticeIsKnownToPosing(t *testing.T) {
 		"opened once":   {NewHosts: []string{"a.example"}, Opened: []string{"a.example"}},
 		"one opened":    {NewHosts: []string{"a", "b"}, Opened: []string{"b"}},
 	} {
-		copies["contact, "+name] = contact(res)
+		copies["contact, "+name] = contact(res, "")
 		res.Action, res.Hits = rules.ActionAsk, []rules.Hit{hosts}
 		copies["Model, "+name] = Model(call, res, "ask")
 	}
@@ -96,7 +96,7 @@ func TestOpenedHostNamesTheWayOut(t *testing.T) {
 		"unreadable": {rules.Result{NewHosts: []string{"(unreadable)"}, Opened: []string{"(unreadable)"}}, false},
 		"two":        {rules.Result{NewHosts: []string{"a.example", "b"}, Opened: []string{"a.example", "b"}}, false},
 	} {
-		s := contact(c.res)
+		s := contact(c.res, "")
 		if strings.Contains(s, way) != c.want || strings.Contains(s, "hosts trust") != c.want || !strings.Contains(s, "its sandbox, if that is on, to this host") && !strings.Contains(s, "to these hosts") {
 			t.Errorf("%s: %s", name, s)
 		}

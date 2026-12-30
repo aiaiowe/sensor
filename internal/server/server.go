@@ -29,6 +29,7 @@ import (
 	"github.com/aiaiowe/sensor/internal/knownhosts"
 	"github.com/aiaiowe/sensor/internal/loop"
 	"github.com/aiaiowe/sensor/internal/notice"
+	"github.com/aiaiowe/sensor/internal/origin"
 	"github.com/aiaiowe/sensor/internal/policy"
 	"github.com/aiaiowe/sensor/internal/posing"
 	"github.com/aiaiowe/sensor/internal/rules"
@@ -108,6 +109,8 @@ type evidenceBody struct {
 	KnownHosts []string `json:"known_hosts,omitempty"`
 	// Outside are names that only text from outside had given, and where.
 	Outside []outsideName `json:"outside,omitempty"`
+	// Passed is what a call hands to an MCP server, and where it came from.
+	Passed *origin.Note `json:"passed,omitempty"`
 	// Scripts are the files the command ran, by path and hash.
 	Scripts []rules.Script `json:"scripts,omitempty"`
 	// Projects are project settings that the person has not accepted, by
@@ -400,10 +403,14 @@ func (s *Server) handleHook(event string) http.HandlerFunc {
 		} else if event == hook.EventUserPromptSubmit && in.Typed() {
 			s.loops.Message(in.SessionID)
 		}
+		var passed *origin.Note
+		if event == hook.EventPreToolUse && decision != "deny" && kept != "deny" {
+			passed = s.passes(&in)
+		}
 		answered := s.answers.take()
 		evHash, err := s.Evidence.Append(evidenceBody{
 			Kind: "hook", Answers: answered, Input: &in, Hits: res.Hits, Decision: cmp.Or(kept, decision),
-			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Outside: outsideNames(&res), Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor, Version: s.Version,
+			DestHosts: res.DestHosts, KnownHosts: res.KnownHosts, Outside: outsideNames(&res), Passed: passed, Scripts: res.Scripts, Projects: res.Projects, Sandbox: sandboxOf(&res), Challenges: res.Challenges, LatencyUS: latency.Microseconds(), Actor: s.actor, Version: s.Version,
 			Run: runID(r.Header.Get(policy.RunHeader)), Entrypoint: entrypoint(r.Header.Get(notice.Header)), Cowork: in.Cowork(),
 			Loop: loops,
 		}, now)

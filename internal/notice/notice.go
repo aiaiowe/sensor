@@ -7,6 +7,7 @@
 package notice
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -35,7 +36,11 @@ func ColourFor(v string) bool {
 }
 
 // Style paints text, or leaves it alone when Colour is false.
-type Style struct{ Colour bool }
+type Style struct {
+	Colour bool
+	// NoLog: the caller keeps no log, so the notice names none.
+	NoLog bool
+}
 
 func (s Style) paint(code, t string) string {
 	if !s.Colour {
@@ -95,7 +100,7 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 		}
 		why, next := h.Why(), h.Next()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
-			why, next = contact(res), ""
+			why, next = contact(res, h.Aside), ""
 		} else if h.RuleID == rules.EgressGitOwner && decision == "ask" {
 			why, next = owner(h, res), ""
 		} else if h.RuleID == rules.BashCommandOrigin && decision == "ask" {
@@ -122,6 +127,9 @@ func Person(in *hook.Input, res rules.Result, decision string, s Style) string {
 	}
 	if t := subject(in, res); t != "" {
 		fmt.Fprintf(&b, "  %s\n", s.Dim("From:  "+t))
+	}
+	if s.NoLog {
+		return strings.TrimSuffix(b.String(), "\n")
 	}
 	b.WriteString("  " + s.Dim("Logged on this machine. See recent blocks: aiaiowe-sensor check"))
 	return b.String()
@@ -160,7 +168,7 @@ func Model(in *hook.Input, res rules.Result, decision string) string {
 	for i, h := range shown(res) {
 		t := h.Why()
 		if h.RuleID == rules.EgressUnknownHost && decision == "ask" {
-			t = contact(res)
+			t = contact(res, h.Aside)
 		} else if h.RuleID == rules.EgressGitOwner && decision == "ask" {
 			t = owner(h, res)
 		} else if h.RuleID == rules.BashCommandOrigin && decision == "ask" {
@@ -204,8 +212,12 @@ func Model(in *hook.Input, res rules.Result, decision string) string {
 }
 
 // contact asks about hosts the way ssh does on first contact, and says what
-// each answer does. The hosts themselves are on the line above.
-func contact(res rules.Result) string {
+// each answer does. The hosts themselves are on the line above. A command to
+// paste comes last, behind aside.
+func contact(res rules.Result, aside string) string {
+	if aside != "" {
+		aside = " " + aside
+	}
 	it, them := "this host", "it"
 	if len(res.NewHosts) > 1 {
 		it, them = "these hosts", "them"
@@ -223,12 +235,12 @@ func contact(res rules.Result) string {
 	}
 	switch {
 	case res.Remember:
-		return asks + "First contact. Yes: allow, and remember " + it + " so later calls pass. No: stop."
+		return asks + "First contact. Yes: allow, and remember " + it + " so later calls pass. No: stop." + aside
 	case res.Unverified:
-		return asks + "The command cannot prove " + it + " to be real, so any earlier approval does not count. Yes: allow this call only. No: stop."
+		return asks + "The command cannot prove " + it + " to be real, so any earlier approval does not count. Yes: allow this call only. No: stop." + aside
 	}
-	t := asks + "You have not approved " + them + ". Yes: allow this call only. No: stop."
-	if (len(res.Opened) == 1 || res.Unattended) && len(res.NewHosts) == 1 {
+	t := asks + "You have not approved " + them + ". Yes: allow this call only. No: stop." + aside
+	if (len(res.Opened) == 1 || res.Unattended || res.Once()) && len(res.NewHosts) == 1 {
 		// In auto mode a Yes is not remembered. A pattern cannot be.
 		if h, ok := knownhosts.Normal(slices.Concat(res.Opened, res.NewHosts)[0]); ok {
 			t += " To accept it for good, in your own terminal: aiaiowe-sensor hosts trust " + h
@@ -342,13 +354,15 @@ func subject(in *hook.Input, res rules.Result) string {
 	}
 	var t struct {
 		Command  string `json:"command"`
+		Cmd      string `json:"cmd"`
+		Script   string `json:"script"`
 		FilePath string `json:"file_path"`
 		Path     string `json:"path"`
 		URL      string `json:"url"`
 	}
 	_ = json.Unmarshal(in.ToolInput, &t)
 	name := Printable(in.ToolName, 60)
-	if t.Command != "" {
+	if t.Command = cmp.Or(res.ServerCommand, t.Command, t.Cmd, t.Script); t.Command != "" {
 		t.Command = rules.HideInCommand(t.Command)
 	}
 	for _, v := range []string{t.Command, t.FilePath, t.Path, t.URL} {

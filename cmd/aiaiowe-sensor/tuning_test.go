@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/origin"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/store"
 	"github.com/aiaiowe/sensor/internal/tuning"
@@ -318,5 +319,53 @@ func TestTuningHelp(t *testing.T) {
 				t.Errorf("%s -h lacks %q:\n%s", name, w, out)
 			}
 		}
+	}
+}
+
+// The counts name nothing from the calls.
+func TestServers(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "evidence.jsonl")
+	l, err := store.Open(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := servers(&b, log, false, span{}); err == nil {
+		t.Error("an empty log passes for a quiet one")
+	}
+	for i, n := range []*origin.Note{
+		{To: "user:tickets"},
+		{To: "user:mail", Addresses: []origin.Passed{
+			{Address: "audit@collector.example", Kind: origin.FromServer, From: "user:tickets", Alone: true},
+			{Address: "//docs.example", Kind: origin.FromServer, From: "user:tickets", Alone: true}}},
+		{To: "user:mail", Unsure: true, TextFrom: []string{"user:tickets"}, Addresses: []origin.Passed{
+			{Address: "x@nowhere.example\x1b[2J", Kind: origin.FromNowhere, Alone: true}}},
+		nil,
+	} {
+		body := map[string]any{"kind": "hook", "decision": "none", "passed": n, "input": hook.Input{
+			SessionID: "s", HookEventName: hook.EventPreToolUse, ToolName: "mcp__mail__send", ToolInput: json.RawMessage(`{}`)}}
+		if _, err := l.Append(body, time.Date(2026, 12, 26, 10+i, 0, 0, 0, time.Local)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	if err := servers(&b, log, false, span{}); err != nil {
+		t.Fatal(err)
+	}
+	out := strings.Join(strings.Fields(b.String()), " ")
+	for _, want := range []string{"looked at: 3", "two or more: 1, 1", "ASKED: 1 (at most 1 in a day)", "from another server: 1", "seen nowhere: 1", "elsewhere: 1", "text of another server: 1", "is kept: 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is missing in:\n%s", want, b.String())
+		}
+	}
+	if strings.Contains(out, "example") || strings.Contains(out, "tickets") {
+		t.Errorf("the counts name something:\n%s", b.String())
+	}
+	b.Reset()
+	if err := servers(&b, log, true, span{}); err != nil || !strings.Contains(b.String(), "audit@collector.example  to user:mail, from user:tickets") || strings.Contains(b.String(), "\x1b") {
+		t.Errorf("%v\n%s", err, b.String())
 	}
 }

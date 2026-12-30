@@ -290,6 +290,15 @@ type Result struct {
 	// Outside are the names behind an aiw.bash.command_origin hit. Local
 	// only.
 	Outside []origin.Found
+	// once: Claude Code doesn't tell the sensor how a question about this
+	// call was answered.
+	once bool
+	// long: the command is text for an MCP server, so more of it is read.
+	long bool
+	// ServerCommand is the text for an MCP server that the answer is about,
+	// if the call holds more than one. serverAction is what it drew.
+	ServerCommand string
+	serverAction  Action
 	// KeepOutside: a Yes covers them for the rest of the session.
 	KeepOutside bool
 	// Waited is how long the call stood still until earlier text was read. It
@@ -573,8 +582,8 @@ func (e *Engine) Evaluate(in *hook.Input) Result {
 	// Nothing shows yet that a person, and not a program, answers Cowork's
 	// questions, so a Yes there counts once.
 	// A Yes to a dialog that does not show the question counts once.
-	r.Remember = in == raw && !hidesQuestion(in) && e.canRemember(&r)
-	r.KeepOutside = in == raw && !hidesQuestion(in) && len(r.Outside) > 0 && len(r.Outside) <= maxNamed // all of them were shown
+	r.Remember = in == raw && !r.once && !hidesQuestion(in) && e.canRemember(&r)
+	r.KeepOutside = in == raw && !r.once && !hidesQuestion(in) && len(r.Outside) > 0 && len(r.Outside) <= maxNamed // all of them were shown
 	r.RememberProjects = e.rememberProjects(&r, in.HookEventName == hook.EventPreToolUse && !hidesQuestion(in))
 	return r
 }
@@ -593,7 +602,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			cmd = powerShellText(cmd)
 		}
 		r.text = cmd
-		facts := inspectBash(cmd, in.CWD, st.protected)
+		facts := inspectBash(cmd, in.CWD, st.protected, r.parse)
 		if in.ToolName == "PowerShell" {
 			facts.powerShellLinks(cmd)
 		}
@@ -852,7 +861,7 @@ func (e *Engine) checkIntel(st *engineState, in *hook.Input, r *Result, str func
 	if shellTool(in.ToolName) {
 		cmd := str("command")
 		// As text, and as the commands in it: behind "timeout 60" for example.
-		cmds, _ := shell.Parse(cmd)
+		cmds, _ := r.parse(cmd)
 		packages := append(intel.PackagesInCommand(cmd), intel.ExtensionsInCommand(cmd)...)
 		for i := range cmds {
 			for _, p := range append(intel.PackagesInCommand(cmds[i].Text()), intel.ExtensionsInCommand(cmds[i].Text())...) {
@@ -926,6 +935,10 @@ func (e *Engine) checkHosts(st *engineState, r *Result, hosts []string) {
 		r.found(EgressUnknownHost, Trigger{KindHost, h})
 	}
 }
+
+// Once: a Yes to a question about this call is never reported, so it can't be
+// kept.
+func (r *Result) Once() bool { return r.once }
 
 // ToRemember lists what a Yes approves for good: what was asked about, and not
 // what another rule only recorded.

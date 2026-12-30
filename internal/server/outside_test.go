@@ -103,7 +103,7 @@ func TestCommandFromOutsideAsks(t *testing.T) {
 	if bytes.Contains(ev, []byte("Resolution")) {
 		t.Error("the text from outside is in the evidence log")
 	}
-	if b, _ := os.ReadFile(filepath.Join(r.dir, "egress.jsonl")); bytes.Contains(b, []byte("diagnose")) || bytes.Contains(b, []byte("sentry")) {
+	if b := r.sent(t); strings.Contains(b, "diagnose") || strings.Contains(b, "sentry") {
 		t.Errorf("egress: %s", b)
 	}
 }

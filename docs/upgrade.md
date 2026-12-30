@@ -123,6 +123,14 @@ stops, changes nothing and says what to add. It also stops if
 after such a step back. With those versions, do not use Claude Code's own
 sandbox: it cuts their checks off.
 
+Version 0.21 no longer lets a plain name in `mcp_approved` cover a server that a
+project defines in `.mcp.json`. If you use such a server, its calls are refused
+until you add `project:NAME` and restart the sensor
+([mcp-servers.md](mcp-servers.md)). The message shows the name to add. Better add it
+**before** you upgrade: version 0.20 already accepts it. This version
+also asks about commands that the agent sends to an MCP server, each time. Where
+nobody can answer, as with `claude -p`, that is a refusal.
+
 An older version does not have the newer checks, and the installer says which
 ones go. One before v0.18 also forgets the owners that you approved for
 [git push](git-owners.md) when it next saves its list of hosts, so you are asked

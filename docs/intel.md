@@ -93,6 +93,21 @@ The free community feed runs 72 hours behind for our own verdicts. With `live_ur
 - Every file is verified exactly as above. The pass only opens the door.
 - The pass request tells the metrics server which sensor asked, and when. Matching stays on the sensor, so nobody learns what it matched.
 
+### A single check without the sensor
+
+`hook-eval` judges one call and keeps nothing, so on its own it has no feed. Two parts give it one:
+
+```
+aiaiowe-sensor intel-fetch -dir /full/path/feed
+aiaiowe-sensor hook-eval -intel-dir /full/path/feed
+```
+
+* `intel-fetch` downloads the free community feed once, checks it as above and keeps it in the folder. Run it again for a newer one. `-url` takes another address. The download says nothing about you or your work. As with any download, the server sees your address on the internet and when you ran it. It runs only when you call it, also after `-no-feed`.
+* `-intel-dir` can be given more than once, for example for a copy that came with an install and one that was downloaded. The feed that was issued last is used.
+* A feed that is missing, fails a check or takes more than 2 seconds to read is not used. `hook-eval` says so on its error output if there was one, and judges the call by every other rule.
+* A listed host draws an answer even if your own list allows it. With `-unattended` that answer is a refusal.
+* Each check reads the whole feed. That took about 0.2 seconds more per call on a cloud machine on 30 December 2026. `Read`, `Grep`, `Glob` and `WebSearch` go without, because they name no host and no package.
+
 ## Publishing (AIAIOWE side)
 
 1. **Delegation (root ceremony).** A founder signs on their own machine with a root hardware key:

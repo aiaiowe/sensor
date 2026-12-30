@@ -92,9 +92,9 @@ func (f *bashFacts) addFound(id, kind, text string) {
 // of the line cannot be read, the rest is judged as usual, the raw text is
 // matched as well, and unread is set, so that a person is asked: a shell
 // runs every complete line before the one it cannot read.
-func inspectBash(cmd, cwd string, protected *regexp.Regexp) bashFacts {
+func inspectBash(cmd, cwd string, protected *regexp.Regexp, parse func(string) ([]shell.Command, error)) bashFacts {
 	var f bashFacts
-	cmds, err := shell.Parse(cmd)
+	cmds, err := parse(cmd)
 	if err != nil {
 		if !errors.As(err, &f.unread) {
 			f.unread = &shell.UnreadError{Near: cmd}
@@ -2760,6 +2760,16 @@ func commandHosts(c *shell.Command, words []string) []string {
 		if p := strings.Split(r.Target.Text, "/"); len(p) > 3 && p[1] == "dev" && (p[2] == "tcp" || p[2] == "udp") {
 			add(p[3])
 		}
+	}
+	return out
+}
+
+// HostsInCommand are the hosts that a command names, also one without a dot.
+func HostsInCommand(s string) []string {
+	out := textHosts(s)
+	cmds, _ := shell.ParseLong(s)
+	for i := range cmds {
+		out = addHosts(out, commandHosts(&cmds[i], texts(cmds[i].Args))...)
 	}
 	return out
 }

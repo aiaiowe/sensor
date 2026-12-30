@@ -274,3 +274,18 @@ func TestTooLong(t *testing.T) {
 		t.Error("text limit")
 	}
 }
+
+// The record of a call to an MCP server holds no hosts, so they come from the
+// command. A name without a dot is a machine of the home or the company.
+func TestPrivateHostOfAnMCPCommand(t *testing.T) {
+	for _, c := range []string{"curl http://buildbox:8080/x", "ls; nc buildbox 80", "wget -q http://kim@buildbox/a"} {
+		b := block("mcp__shell__run", map[string]any{"command": c})
+		b.Hosts = nil
+		if got, _, _ := b.Optional(Local{}); strings.Contains(got, "buildbox") || !strings.Contains(got, InternalHost) {
+			t.Errorf("%q: %q", c, got)
+		}
+		if r := NewReport(b, Local{}, "0.21.0", "linux", now); len(r.Hosts) != 0 {
+			t.Errorf("%q: the report holds %v without a question", c, r.Hosts)
+		}
+	}
+}

@@ -10,6 +10,7 @@
 //	aiaiowe-sensor watch                  follow blocks, alerts and Claude sessions live
 //	aiaiowe-sensor review                 mark logged questions and blocks as needed or not
 //	aiaiowe-sensor replay                 judge the logged calls again with this version's rules
+//	aiaiowe-sensor servers                count what went from one MCP server to another
 //	aiaiowe-sensor hosts [list | trust HOST... | forget HOST... | forget -all]
 //	                                      hosts you have approved
 //	aiaiowe-sensor targets [list | trust TARGET... | forget TARGET... | forget -all]
@@ -31,6 +32,7 @@
 //	aiaiowe-sensor endpoints [-config FILE] [-json]
 //	                                      check Anthropic endpoints for spoofing
 //	aiaiowe-sensor verify-evidence FILE   check the evidence hash chain
+//	aiaiowe-sensor intel-fetch -dir DIR   download the threat-intel feed once
 //	aiaiowe-sensor verify-intel DIR       check a threat-intel feed directory
 //	aiaiowe-sensor verify-receipts [-config FILE] [-key VKEY]
 //	                                      check transparency-log receipts offline
@@ -103,6 +105,8 @@ func main() {
 		err = cmdReview(os.Args[2:])
 	case "replay":
 		err = cmdReplay(os.Args[2:])
+	case "servers":
+		err = cmdServers(os.Args[2:])
 	case "hook-eval":
 		err = cmdHookEval(os.Args[2:])
 	case "project":
@@ -131,6 +135,8 @@ func main() {
 		err = cmdVerify(os.Args[2:])
 	case "verify-intel":
 		err = cmdVerifyIntel(os.Args[2:])
+	case "intel-fetch":
+		err = cmdIntelFetch(os.Args[2:])
 	case "verify-policy":
 		err = cmdVerifyPolicy(os.Args[2:])
 	case "policy-helper":
@@ -149,7 +155,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|watch|review|replay|hook-eval|hook-send|hosts|targets|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|watch|review|replay|servers|hook-eval|hook-send|hosts|targets|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|intel-fetch|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 

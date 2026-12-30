@@ -81,7 +81,7 @@ while True:
     except OSError: break
     if not b: break
     sys.stdout.buffer.write(b); seen += b
-    if seen.endswith((b"with the reason): ", b"or [N]o: ")):
+    if seen.endswith((b"with the reason): ", b"[N]o, or [w]hy: ")):
         seen = b""; os.write(fd, next(keys, "n").encode() + b"\n")
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))' "$keys" "$w/install.sh" "$@" >"$w/out" 2>&1
 }
@@ -124,7 +124,7 @@ cat "$w/old.json" > "$HOME/.aiaiowe/sensor.json"
 "$bin" endpoints -config "$HOME/.aiaiowe/sensor.json" >"$w/out" 2>&1 || fail "the test config does not load"
 if typed wn -from "$w/9.0.1"; then fail "went ahead after no"; fi
 printed "from 0.2.0 to 9.0.1:" "the program is replaced; 0.2.0 is kept" "NEW: it downloads" "the sensor restarts: for a second or two, Claude Code refuses commands" "Go ahead, and restart the sensor now?" "1. The sensor program" "Nothing was changed."
-if grep -qF "Allow project chat?" "$w/out"; then fail "asked about project chat after a no"; fi
+if grep -qF "Do you use Claude projects here?" "$w/out"; then fail "asked about project chat after a no"; fi
 answers 0.2.0; cmp -s "$record" "$w/record" || fail "a no wrote to the record"
 ok "in a terminal: a short list, every file after w, and no means no"
 inst -from "$w/9.0.1" || fail "upgrade to 9.0.1"
@@ -178,13 +178,13 @@ sudo rm -f "$gone"
 inst -repair -from "$w/9.0.2" || fail "repair"
 printed "8. Project chat:" "not allowed. To allow it:" "project threads cannot send you messages; to allow it:"
 if allowed dynamic:hearthbot || [ -e "$gone" ]; then fail "project chat was decided with nobody there"; fi
-typed yon -repair -from "$w/9.0.2" || fail "no to project chat"
-[ "$(grep -cF "Allow project chat?" "$w/out")" = 2 ] || fail "an unclear answer was taken for one"
+typed yown -repair -from "$w/9.0.2" || fail "no to project chat"
+[ "$(grep -oF "Do you use Claude projects here?" "$w/out" | wc -l)" -eq 3 ] || fail "an unclear answer or a why was taken for a no"
 recorded "you said no to messages"
-printed "Allow project chat?" "What it writes goes to your project at claude.ai."
+printed "No, or never heard of it:  press Enter." "Press y, n or w." "the sensor refuses tools that it does not know" "writes goes to your project at claude.ai."
 if allowed dynamic:hearthbot || [ ! -e "$gone" ]; then fail "a no was not kept"; fi
 typed y -repair -from "$w/9.0.2" || fail "repair after a no"
-if grep -qF "Allow project chat?" "$w/out"; then fail "asked again after a no"; fi
+if grep -qF "Do you use Claude projects here?" "$w/out"; then fail "asked again after a no"; fi
 if grep -qF "project threads cannot" "$w/out"; then fail "a no is brought up again"; fi
 inst -from "$w/9.0.2" -project-chat || fail "-project-chat"
 if ! allowed dynamic:hearthbot || [ -e "$gone" ]; then fail "-project-chat did not allow it"; fi

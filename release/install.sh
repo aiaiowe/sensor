@@ -487,6 +487,8 @@ before_18_1() { before_17 "$1" || case "${1#v}" in 0.17.*|0.18.0) return 0 ;; *)
 before_19() { before_17 "$1" || case "${1#v}" in 0.17.* | 0.18.*) return 0 ;; *) return 1 ;; esac; }
 # before_20 VERSION: the same for 0.20.
 before_20() { before_19 "$1" || case "${1#v}" in 0.19.*) return 0 ;; *) return 1 ;; esac; }
+# before_21 VERSION: the same for 0.21.
+before_21() { before_20 "$1" || case "${1#v}" in 0.20.*) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -501,6 +503,7 @@ checks() {
   if ! before_18_1 "$ver"; then folder_checks "$1" "$2"; fi
   if ! before_19 "$ver"; then weaker_checks "$1" "$2"; package_checks "$1" "$2"; fi
   if ! before_20 "$ver"; then config_checks "$1" "$2"; fi
+  if ! before_21 "$ver"; then server_checks "$1" "$2"; fi
 }
 # config_checks FIRST NEXT: what came with 0.20.
 config_checks() {
@@ -518,6 +521,52 @@ config_checks() {
   echo "$2Nobody is told or asked, and it stays on this computer. You can see in it"
   echo "$2whether an alarm would be right. The count of repeats has no switch of"
   echo "$2its own. More: $docs/usage.md#loops"
+}
+# server_checks FIRST NEXT: what came with 0.21.
+server_checks() {
+  if [ -n "$old_ver" ] && ! before_21 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  echo "$1$(mark "$3")a tool server (MCP) that a project defines in .mcp.json is refused,"
+  echo "$2even if you approved a server of the same name. If your settings only"
+  echo "$2record calls to servers that you did not approve, it is recorded."
+  echo "$2To approve it, add project:NAME to mcp_approved, under rules in"
+  echo "$2~/.aiaiowe/sensor.json. If you use such a server, do that before you"
+  echo "$2upgrade: v0.20.0 already accepts it. Then restart the sensor. Commands"
+  echo "$2are refused for a second or two:"
+  echo "$2$restart_cmd"
+  echo "$2If your organisation's policy decides about tool servers, that list does"
+  echo "$2not count"
+  echo "$1$(mark "$3")the sensor reads commands that the agent sends to a tool server, in"
+  echo "$2the fields command, cmd and script, and asks about what it would refuse"
+  echo "$2or ask about in the shell. It asks each time: a yes counts for one call."
+  echo "$2It refuses a key in the command, what the list of known-bad addresses"
+  echo "$2names, and what your settings or your organisation refuse. It can also ask"
+  echo "$2about SQL or other text that looks like a command or is very long. Where"
+  echo "$2nobody can answer, a question is a refusal. This has no switch of its"
+  echo "$2own: a rule that you turn off is off for the shell too"
+  if [ "$how_outside" = off ]; then
+    echo "$2The log can also note what goes from one tool server to another. That is"
+    echo "$2off, because of outside_text_off in your settings"
+  else
+    echo "$1$(mark "$3")the log on this machine notes when the agent sends a tool server a"
+    echo "$2mail address, phone number or web host that you didn't type, or text of"
+    echo "$2another server, and where it came from. For that the sensor keeps"
+    echo "$2fingerprints of addresses and of some runs of words in memory, also of"
+    echo "$2what you type. It asks nothing about it and sends nothing of it. To count"
+    echo "$2the notes: aiaiowe-sensor servers"
+    if [ "$how_outside" = policy ]; then
+      echo "$2Your organisation's policy is in force, so your own settings can't turn"
+      echo "$2the notes off"
+    else
+      echo "$2To stop them, and the check of packages that only text from outside"
+      echo "$2names, set \"outside_text_off\": true under rules in"
+      echo "$2~/.aiaiowe/sensor.json and restart the sensor"
+    fi
+    if [ "$brings" -eq 0 ]; then
+      echo "$2For now it can't tell what came from another server, because Claude"
+      echo "$2Code's settings, which are left alone, do not hand over their answers"
+    fi
+  fi
+  echo "$2More: $docs/mcp-servers.md"
 }
 # folder_checks FIRST NEXT: what came with 0.18.1.
 folder_checks() {
@@ -816,7 +865,11 @@ outside_reads() {
     echo "$2commands such as gh and curl bring back, and what you type or answer."
   fi
   echo "$2If Claude Code saved a long answer to a file, it reads that file. It"
-  echo "$2keeps no text: only fingerprints of the names, with where they came from, in"
+  if before_21 "$ver"; then echo "$2keeps no text: only fingerprints of the names, with where they came from, in"
+  else
+    echo "$2keeps no text: only fingerprints of names, of addresses and of some runs"
+    echo "$2of words, with where they came from, in"
+  fi
   echo "$2memory, until about a day after the last command or until it restarts."
   if [ -n "$old_ver" ]; then
     echo "$2A restart, as in this upgrade, makes it forget what you typed before too,"
@@ -1112,6 +1165,11 @@ gone_checks() {
     echo "$2and refuses some that only read it. It does not note when an agent"
     echo "$2repeats itself"
   fi
+  if [ -n "$old_ver" ] && ! before_21 "$old_ver" && before_21 "$ver"; then
+    echo "$1$ver lets a tool server (MCP) that a project defines pass if you"
+    echo "$2approved another one of that name. It does not read commands that the"
+    echo "$2agent sends to a tool server, or note what goes from one to another"
+  fi
   if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
     echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
     echo "$2forgets the owners that you approved when it next saves its list of hosts"
@@ -1374,37 +1432,56 @@ EOF
 }
 
 # ask_about_chat: the only question whose usual answer is no, because a yes
-# lets something through.
+# lets something through. It says what to press, and leaves the rest to [w]hy.
 ask_about_chat() {
   cat <<EOF
 
-One question. A thread of a Claude project writes to you through a tool called
-hearthbot. The sensor refuses tools that it does not know, so unless you allow
-this one, such a thread on this machine cannot send you a message, not even to
-say that it is stuck. What it writes goes to your project at claude.ai.
+One question: do you use Claude projects on this computer?
+A Claude project is a chat at claude.ai where Claude splits the work into
+threads. A folder with your code is not one.
 
-A yes allows all tools of the server that was added when Claude started, not of
-one with the same name in a project's own files. If you do not use projects,
-say no. Your answer is kept. To change it later:
-  $me -project-chat, or -no-project-chat
+  No, or never heard of it:  press Enter. The sensor checks the same either way.
+  Yes:                       press y. Threads that run on this computer can then
+                             send you messages. With a no, they can't.
+
+You are not asked again. To change it later:
+  $me -project-chat
+  $me -no-project-chat
 
 EOF
-  if [ "$posts" -eq 1 ]; then cat <<EOF
-A message from such a thread that you could not read is stopped once, so that it
-is explained. The sensor's log keeps these messages in full, on this machine.
-EOF
-  like_ours ''
-  echo
-  fi
   while :; do
-    printf 'Allow project chat? [y]es, or [N]o: '
+    printf 'Do you use Claude projects here? [y]es, [N]o, or [w]hy: '
     read -r answer || answer=n
     case "$answer" in
       [Yy]|[Yy][Ee][Ss]) chat=on; break ;;
       ''|[Nn]|[Nn][Oo]) chat=off; break ;;
+      [Ww]|[Ww][Hh][Yy]|'?') why_chat ;;
+      *) echo 'Press y, n or w. Enter alone means no.' ;;
     esac
   done
   echo
+}
+
+# why_chat: how it works, for a person who asks.
+why_chat() {
+  cat <<EOF
+
+Why you are asked: a thread writes to you through a tool called hearthbot, and
+the sensor refuses tools that it does not know. Without a yes, a thread on this
+computer can't even tell you that it is stuck.
+
+What a yes allows: all tools of the hearthbot server that was added when Claude
+started, but not of one with that name in a project's own files. What a thread
+writes goes to your project at claude.ai.
+
+EOF
+  if [ "$posts" -eq 1 ]; then cat <<EOF
+The sensor's log on this computer keeps these messages in full. One that you
+could not read is stopped once, so that it is explained.
+EOF
+  like_ours ''
+  echo
+  fi
 }
 
 # short_first: the list for a machine without the sensor.
@@ -1529,6 +1606,7 @@ EOF
     if [ "$owners" -eq 1 ] && [ "$old_owners" -eq 0 ]; then owner_checks '  -  ' '     '; fi
     if [ "$pushes" -eq 1 ] && [ "$old_pushes" -eq 0 ]; then push_checks '  -  ' '     '; fi
     if before_19 "$old_ver" && ! before_19 "$ver"; then package_checks '  -  ' '     '; fi
+    if before_21 "$old_ver" && ! before_21 "$ver"; then server_checks '  -  ' '     '; fi
     if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then outside_checks '  -  ' '     '
     elif [ "$outsides" -eq 1 ] && [ "$brings" -eq 1 ] && [ "$now_brings" -eq 0 ]; then
       brings_news '  -  ' '     '
@@ -1992,6 +2070,8 @@ if ! before_19 "$ver" && { [ -z "$old_ver" ] || before_19 "$old_ver"; }; then
 elif [ -n "$old_ver" ] && ! before_19 "$old_ver" && before_19 "$ver"; then note "$ver does not check packages in files such as package.json or a lockfile"; fi
 if ! before_20 "$ver" && { [ -z "$old_ver" ] || before_20 "$old_ver"; }; then note "new: the agent can read ~/.ssh/config with more commands that only print. A command that itself sends that file away, or uses it to open a key, is refused in the common forms. A copy of it is not followed: $docs/detection.md. The log on this computer notes when an agent repeats itself or spends more than \$10 since the last message. Nobody is told or asked, and it stays on this computer. The count of repeats has no switch of its own: $docs/usage.md#loops"
 elif [ -n "$old_ver" ] && ! before_20 "$old_ver" && before_20 "$ver"; then note "$ver refuses fewer commands that could use ~/.ssh/config to open a key, refuses some that only read it, and does not note when an agent repeats itself"; fi
+if ! before_21 "$ver" && { [ -z "$old_ver" ] || before_21 "$old_ver"; }; then note "new: a tool server (MCP) that a project defines in .mcp.json is refused even if a server of the same name is approved, unless the settings only record that rule; project:NAME in mcp_approved approves it. The sensor also asks about commands that the agent sends to a tool server, in the fields command, cmd and script, if it would ask about or refuse them in the shell; a yes counts for one call, and where nobody can answer, a question is a refusal.$([ "$how_outside" = off ] || echo ' The log on this machine notes when the agent sends a tool server an address that you did not type, or text of another server, and where it came from. For that the sensor keeps fingerprints of addresses and of some runs of words in memory, also of what you type. Nothing of it is asked or sent.')$(case "$how_outside" in off) ;; policy) echo " An organisation's policy is in force, so this machine's settings can't turn it off." ;; *) echo ' "outside_text_off": true under rules in ~/.aiaiowe/sensor.json stops it.' ;; esac) How it works, and what to restart after a change: $docs/mcp-servers.md"
+elif [ -n "$old_ver" ] && ! before_21 "$old_ver" && before_21 "$ver"; then note "$ver lets a tool server (MCP) that a project defines pass if another one of that name is approved, does not read commands that the agent sends to a tool server, and does not note what goes from one to another"; fi
 if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ] && [ "$how_outside" = off ]; then note "new check: packages and repositories that only text from outside has named. It is off, as your settings say (outside_text_off): $docs/command-origin.md"
 elif [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then
   case "$how_outside" in

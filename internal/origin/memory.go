@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"hash"
+	"hash/maphash"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,7 @@ type Memory struct {
 
 	mu       sync.Mutex
 	mac      hash.Hash
+	seed     maphash.Seed // for runs of words, see passed.go
 	sessions map[string]*session
 }
 
@@ -55,6 +57,7 @@ type session struct {
 	fullCommand, fullLink *seen
 	reading               int
 	read                  chan struct{} // closed when reading is 0 again
+	passed                *passed       // what goes between MCP servers
 }
 
 type seen struct {
@@ -76,7 +79,7 @@ type Found struct {
 func New() *Memory {
 	key := make([]byte, 32)
 	_, _ = rand.Read(key) // never fails
-	return &Memory{Now: time.Now, Wait: MaxWait, mac: hmac.New(sha256.New, key), sessions: map[string]*session{}}
+	return &Memory{Now: time.Now, Wait: MaxWait, mac: hmac.New(sha256.New, key), seed: maphash.MakeSeed(), sessions: map[string]*session{}}
 }
 
 // print is the fingerprint of a name in one session. The caller holds mu.
@@ -136,11 +139,13 @@ func (m *Memory) Unread(id string) {
 		at := seen{at: m.Now()}
 		s := m.of(id)
 		s.fullCommand, s.fullLink = &at, &at
+		s.pass().full = true
 		return
 	}
 	for _, s := range m.sessions {
 		at := seen{at: m.Now()}
 		s.fullCommand, s.fullLink = &at, &at
+		s.pass().full = true
 	}
 }
 
@@ -250,7 +255,9 @@ func (m *Memory) Typed(id, prompt string) {
 	// The end of a long prompt is where people write what they want.
 	if len(prompt) > maxPrompt {
 		prompt = prompt[len(prompt)-maxPrompt:]
+		s.pass().full = true
 	}
+	m.typedText(id, prompt)
 	InText(prompt, func(n string, _ bool) { add(n) })
 	// Japanese and Chinese have no spaces, so a name ends where its letters do.
 	for w := range strings.FieldsFuncSeq(prompt, func(r rune) bool { return r <= ' ' || r == ',' || r >= 0x80 }) {
@@ -302,35 +309,41 @@ func (m *Memory) Typed(id, prompt string) {
 // maxPrompt is how much of a prompt is read for names.
 const maxPrompt = 256 << 10
 
+// settle waits, at most as long as limit, until what the session has received
+// is read. The caller holds mu, which is free in between.
+func (m *Memory) settle(s *session, limit time.Duration) (late bool, waited time.Duration) {
+	if s.reading == 0 {
+		return false, 0
+	}
+	done := s.read
+	m.mu.Unlock()
+	start := time.Now()
+	t := time.NewTimer(limit)
+	select {
+	case <-done:
+	case <-t.C:
+		late = true
+	}
+	t.Stop()
+	waited = time.Since(start)
+	m.mu.Lock()
+	return late && s.reading > 0, waited
+}
+
 // Check returns the names that the session knows only from outside. The others
 // count as the agent's own from now on, except those that may be the value of
 // an option. all is false if the command names more: then one Found without a
 // name stands for the rest, if anything came from outside.
 //
 // waited is how long it stood still for text that was being read.
-func (m *Memory) Check(id string, names []Name, all bool) (out []Found, waited time.Duration) {
+func (m *Memory) Check(id string, names []Name, all bool) (out []Found, _ time.Duration) {
 	if id == "" || len(names) == 0 && all {
 		return nil, 0
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.of(id)
-	late := false
-	if s.reading > 0 {
-		done := s.read
-		m.mu.Unlock()
-		start := time.Now()
-		t := time.NewTimer(m.Wait)
-		select {
-		case <-done:
-		case <-t.C:
-			late = true
-		}
-		t.Stop()
-		waited = time.Since(start)
-		m.mu.Lock()
-		late = late && s.reading > 0
-	}
+	late, waited := m.settle(s, m.Wait)
 	now := m.Now()
 	for _, n := range names {
 		p := m.print(id, n.Name)

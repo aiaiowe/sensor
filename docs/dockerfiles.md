@@ -72,4 +72,4 @@ Claude Code has to report what became of a question about a file. The report com
 5. In a project that the sensor may not read, an edit in the middle of a long `RUN`: the new line alone does not say what it belongs to.
 6. A comment is the agent's word. It can give a reason that is not true. That is why you decide, and not the comment.
 7. Text inside a quoted word that looks like an install, as in `echo 'missing (npm install axios)'`, can draw a question. So can a file without an ending whose name starts like a Dockerfile, such as `dockerfile_lint_notes`: many projects have a `Dockerfile_prod`.
-8. A Dockerfile that a tool of an MCP server writes, and calls that [`hook-eval`](threat-model.md) judges. It has no feed, so none of this applies there.
+8. A Dockerfile that a tool of an MCP server writes, and calls that [`hook-eval`](threat-model.md) judges without a feed. It has none unless it is given a folder with [`-intel-dir`](intel.md#a-single-check-without-the-sensor).

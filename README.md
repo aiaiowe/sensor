@@ -16,6 +16,7 @@ Status: **pre-release (v0), not yet externally reviewed.** Read [docs/threat-mod
 * **Asks before code goes to a new owner.** `git push` and `gh repo create`: once for each owner, such as `github.com/acme`, wherever the remote's name really leads, and every time `gh` makes a repository public. `git remote set-url` and `git config` count too ([docs/git-owners.md](docs/git-owners.md)).
 * **Looks for keys in what you push.** Before `git push` it reads the commits that the remote does not have yet, and refuses if they hold a private key or token. It asks if it is not sure. The key itself is never shown or stored ([docs/push-secrets.md](docs/push-secrets.md)).
 * **Asks when a package or repository came from something the agent read.** `npx NAME`, `pip install NAME` or `git clone`: if the name stood only on a web page, in an issue or in an MCP server's answer, and you never typed it, you decide. The text stays on your machine and is not kept ([docs/command-origin.md](docs/command-origin.md)).
+* **Watches what goes to MCP servers.** Commands for them are read by the rules for the shell, and ask. A server that a project brings along does not pass under a name that you approved. If an address from one server's answer goes to another server, the local log says so; it asks nothing about that yet ([docs/mcp-servers.md](docs/mcp-servers.md)).
 * **Reads the Dockerfiles that the agent writes.** A base image without security fixes goes back to the agent once; if it insists, you see why and decide. Packages in the file, and Linux packages that a command installs, are compared with the threat feed ([docs/dockerfiles.md](docs/dockerfiles.md)).
 * **Checks packages in files too.** A package that the agent adds to `package.json`, `requirements.txt`, a lockfile and others is compared with the threat feed and your organisation's lists, like one in an install command ([docs/packages.md](docs/packages.md)).
 * **Refuses imitations of itself.** If the agent's question, plan or description of a command looks like a notice from the sensor, it is refused and the agent is asked to use its own words ([docs/who-is-asking.md](docs/who-is-asking.md)).
@@ -95,7 +96,7 @@ Releases are built reproducibly (`make repro-check`), signed keylessly with Sigs
 | Path | What |
 | :- | :- |
 | `release/` | `install.sh` (install, upgrade, rollback), `uninstall.sh`, maintainer `sign-release.sh` and `bump-tap.sh`, Homebrew formula generator, release keys |
-| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `contact`, `ask`, `answer`, `init`, `serve`, `hook-send`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
+| `cmd/aiaiowe-sensor` | CLI: `setup`, `check`, `hosts`, `contact`, `ask`, `answer`, `init`, `serve`, `hook-send`, `kernel`, `managed-settings`, `enroll`, `otel-headers`, `endpoints`, `intel-fetch`, `verify-evidence`, `verify-intel`, `verify-policy`, `policy-helper` |
 | `cmd/aiaiowe-run` | Launcher that anchors the agent's process tree for the kernel layer ([docs/ebpf.md](docs/ebpf.md)) |
 | `internal/kernel` | Reconciler: kernel events against hook calls |
 | `deploy/tetragon` | Tetragon policies, daemon config, installer and real-kernel test |

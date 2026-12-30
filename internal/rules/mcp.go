@@ -6,6 +6,7 @@ package rules
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -17,8 +18,10 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/shell"
 )
 
 // appServers are the Claude app's own servers whose tools either do nothing
@@ -128,19 +131,450 @@ func (e *Engine) checkMCPInput(st *engineState, in *hook.Input, r *Result) {
 		command, _ := m["command"].(string)
 		e.asCommand(st, in, in.CWD, command, r)
 	}
+	if in.AppServer() || full == "remote-devices__device_bash" {
+		return
+	}
+	m, _ := v.(map[string]any)
+	var raw map[string]json.RawMessage // keeps the order inside an object
+	_ = json.Unmarshal(in.ToolInput, &raw)
+	until := time.Now().Add(scriptTime)
+	for _, k := range commandFields {
+		if _, ok := m[k]; !ok {
+			continue
+		}
+		all, whole := commandIn(raw[k], raw["args"], k == "script")
+		for i, c := range all {
+			if i > 0 && time.Now().After(until.Add(scriptTime/4)) {
+				whole = false
+				break
+			}
+			e.checkServerCommand(st, in, c.text, c.from, until, r)
+		}
+		if !whole {
+			o := &Result{}
+			e.unread(st, o, k, serverParts, serverPartsAdvice)
+			r.add(o)
+			r.once = true
+		}
+	}
+}
+
+// commandFields are the fields in which MCP servers take a command to run.
+var commandFields = []string{"command", "cmd", "script"}
+
+// maxReadings is how many readings of a field are judged.
+const maxReadings = 64
+
+// way says how a reading comes out of a call.
+type way int
+
+const (
+	wayAsIs   way = iota
+	wayJoined     // the parts, joined in a way that the server may not use
+	wayInside     // a text in an object, which may be no command at all
+)
+
+type reading struct {
+	text string
+	from way
+}
+
+// parts are the texts, numbers and yes or no in a JSON value, in order.
+type parts struct {
+	all   []string   // without the names of an object's fields
+	named []string   // with them
+	flat  []string   // those outside of objects
+	lists [][]string // those of each list inside the value
+	in    []string   // the texts in objects
+	// deep: it holds an object, or a list in a list.
+	deep, list bool
+	// over: there are more lists, or texts in objects, than are judged.
+	over bool
+}
+
+func partsOf(raw json.RawMessage) (p parts) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	seen := map[string]bool{}
+	var value func(depth int, object bool)
+	value = func(depth int, object bool) {
+		t, err := d.Token()
+		if err != nil {
+			return
+		}
+		var text string
+		switch t := t.(type) {
+		case json.Delim:
+			if t == '[' {
+				p.list = p.list || depth == 0
+				from := len(p.all)
+				for d.More() {
+					value(depth+1, object)
+				}
+				if depth > 0 {
+					p.deep = true
+					if len(p.lists) == maxReadings {
+						p.over = true
+					} else {
+						p.lists = append(p.lists, slices.Clone(p.all[from:]))
+					}
+				}
+			} else {
+				for d.More() {
+					p.deep = true
+					if k, err := d.Token(); err == nil {
+						p.named = append(p.named, fmt.Sprint(k))
+					}
+					value(depth+1, true)
+				}
+			}
+			_, _ = d.Token()
+			return
+		case string:
+			text = t
+			if object && strings.TrimSpace(t) != "" && !seen[t] {
+				if len(p.in) == maxReadings {
+					p.over = true
+				} else {
+					seen[t] = true
+					p.in = append(p.in, t)
+				}
+			}
+		case json.Number:
+			text = t.String()
+		case bool:
+			text = strconv.FormatBool(t)
+		default:
+			return
+		}
+		p.all, p.named = append(p.all, text), append(p.named, text)
+		if !object {
+			p.flat = append(p.flat, text)
+		}
+	}
+	value(0, false)
+	return p
+}
+
+// commandIn is the command in a field, each way that a server may run it. In
+// parts, ["cat", "x"], it can start them as they are, or join them into one
+// line for a shell. A list can also hold whole lines, or commands that are
+// lists themselves. Nothing says how a server uses an object, so the texts in it
+// are judged one by one and joined, in the order of the call. whole is false if
+// there are more readings than are judged.
+func commandIn(field, args json.RawMessage, lines bool) (out []reading, whole bool) {
+	f, a := partsOf(field), partsOf(args)
+	whole = !f.over && !a.over
+	add := func(c string, from way) {
+		if c = strings.TrimSpace(c); c == "" || slices.ContainsFunc(out, func(r reading) bool { return r.text == c }) {
+			return
+		}
+		if len(out) == maxReadings {
+			whole = false
+			return
+		}
+		out = append(out, reading{c, from})
+	}
+	join := func(l []string) string { return strings.Join(l, " ") }
+	quoted := func(l []string) string {
+		q := slices.Clone(l)
+		for i := range q {
+			q[i] = shellQuote(q[i])
+		}
+		return join(q)
+	}
+	own, more, isList := f.flat, a.flat, f.list
+	if strings.TrimSpace(join(own)) == "" {
+		own, more, isList = more, nil, true // the command may be all in args
+	}
+	switch {
+	case len(own) == 0:
+	case len(own) == 1 && len(more) == 0:
+		add(own[0], wayAsIs) // also a list of one: no other way to read it
+	default:
+		first := own[0]
+		if isList {
+			first = quoted(own)
+		}
+		add(first+" "+quoted(more), wayAsIs)
+		add(join(slices.Concat(own, more)), wayJoined)
+		if isList && (lines || areLines(own)) {
+			add(strings.Join(own, "\n"), wayJoined)
+		}
+	}
+	if !f.deep && !a.deep {
+		return out, whole
+	}
+	add(quoted(slices.Concat(f.all, a.all)), wayJoined)
+	add(join(slices.Concat(f.all, a.all)), wayJoined)
+	add(join(slices.Concat(f.named, a.named)), wayJoined)
+	for _, l := range slices.Concat(f.lists, a.lists) {
+		add(quoted(l), wayJoined)
+		add(join(l), wayJoined)
+	}
+	for _, t := range slices.Concat(f.in, a.in) {
+		add(t, wayInside)
+	}
+	return out, whole
+}
+
+// takesText are programs that get a message or a search text as one part.
+var takesText = strings.Fields("git gh glab hg grep egrep fgrep rg ag ack")
+
+// areLines: the parts of a list can be whole lines. A program from takesText and
+// an option in front of the text are one command line, as in
+// ["git", "commit", "-m", "two words"].
+func areLines(parts []string) bool {
+	// A shell makes several words of {a,b} and of ${IFS} too.
+	spaced := func(p string) bool { return strings.ContainsAny(p, " \t\n") || reSplitWord.MatchString(p) }
+	i := slices.IndexFunc(parts, spaced)
+	if i <= 0 {
+		return i == 0
+	}
+	return !slices.Contains(takesText, parts[0]) || !strings.HasPrefix(parts[i-1], "-")
+}
+
+// checkServerCommand judges a command that an MCP server is asked to run. It
+// may run on another computer, or be no shell command at all, so what would be
+// refused in Bash is a question here, unless the threat feed names it or the
+// person or the organisation chose to refuse. Text that does not read like
+// shell, from its first command on, is taken for another language, such as
+// SQL. Text over a limit is not: something can hide behind it. Where from is not
+// wayAsIs, an incomplete reading is likely a wrong one, unless it holds the $(
+// that a shell would run.
+// Long text is read as far as a command line in Bash if the call has had its
+// time, and a check that ran out of time may have left something out.
+func (e *Engine) checkServerCommand(st *engineState, in *hook.Input, command string, from way, until time.Time, r *Result) {
+	o := e.judgeCommand(st, in, in.CWD, command, time.Now().Before(until))
+	slow := o.long && time.Now().After(until)
+	cmds, err := o.parse(command)
+	var unread *shell.UnreadError
+	shellish := (from == wayAsIs || strings.Contains(command, "$(") || strings.Contains(command, "<(")) && startsLikeShell(command, cmds)
+	odd := errors.As(err, &unread) && !unread.Limit && !shellish && !slow
+	if slow {
+		e.unread(st, o, command, unreadReason, unreadAdvice)
+	}
+	// The hosts that a program is told about, and those that other text names.
+	var reached, named []string
+	if odd {
+		named = textHosts(command)
+	}
+	defined := definedNames(command)
+	values := reShellValue.MatchString(command)
+	pure := !values && !slices.ContainsFunc(cmds, func(c shell.Command) bool { return shellWork(&c) })
+	other := false // the text began with a word of another language
+	for i := range cmds {
+		c := &cmds[i]
+		var words []string
+		for _, a := range c.Args {
+			words = append(words, a.Text)
+		}
+		own := len(words) > 0 && (slices.Contains(defined, words[0]) || values && words[0] == "set") // set hands its words to $1
+		if own || looksLikeProgram(c) && !(pure && other && goesOn(c)) {
+			reached = append(reached, commandHosts(c, words)...)
+			continue
+		}
+		other = other || slices.Contains(otherLanguage, strings.ToLower(words[0]))
+		named = append(named, commandHosts(c, words)...)
+		// What the shell itself opens, whatever the first word is.
+		bare := *c
+		bare.Args = []shell.Word{{Text: "cat"}}
+		reached = append(reached, commandHosts(&bare, []string{"cat"})...)
+	}
+	onlyNamed := func(h string) bool { return slices.Contains(named, h) && !slices.Contains(reached, h) }
+	o.NewHosts = slices.DeleteFunc(o.NewHosts, onlyNamed)
+	o.Hits = slices.DeleteFunc(o.Hits, func(h Hit) bool {
+		return odd && h.RuleID == BashObfuscated && h.Reason == unreadReason ||
+			h.RuleID == EgressUnknownHost && len(o.NewHosts) == 0 ||
+			h.RuleID == SecretInToolInput // evalTool looks at the whole call, and refuses
+	})
+	for i := range o.Hits {
+		h := &o.Hits[i]
+		if h.RuleID == EgressUnknownHost {
+			h.Found = slices.DeleteFunc(h.Found, func(t Trigger) bool { return t.Kind == KindHost && onlyNamed(t.Text) })
+		}
+		_, chosen := st.overrides[h.RuleID]
+		refused := h.Action == ActionDeny && !chosen && !strings.HasPrefix(h.RuleID, "aiw.intel.") && !strings.HasPrefix(h.RuleID, "aiw.policy.")
+		if refused {
+			h.Action = ActionAsk
+		}
+		switch {
+		case h.Action != ActionAsk:
+		case h.RuleID == SecretPathAccess:
+			h.Shown, h.Advice = serverSecret, serverSecretAdvice
+			if from == wayJoined {
+				h.Aside = serverJoined
+			}
+		case h.RuleID == BashObfuscated && h.Reason == unreadReason:
+			h.Shown, h.Advice = serverLong, serverLongAdvice
+			if unread != nil && !unread.Limit && !slow {
+				h.Shown = serverFault
+			}
+			if from == wayJoined {
+				h.Aside = serverJoined
+			}
+		case refused && from == wayJoined:
+			h.Shown, h.Aside = serverJoined, serverText
+		case refused:
+			h.Shown, h.Aside = serverRefused, serverText
+		case from == wayJoined:
+			h.Aside = strings.TrimSpace(h.Aside + " " + serverJoined + " " + serverText)
+		default:
+			h.Aside = strings.TrimSpace(h.Aside + " " + serverText)
+		}
+		if len(o.Scripts) > 0 {
+			h.Aside = strings.TrimSpace(h.Aside + " " + serverFiles)
+		}
+	}
+	// The server makes the connection, perhaps from another computer. The
+	// kernel layer would look these names up and take them for the agent's.
+	o.DestHosts = nil
+	r.about(o, command)
+	r.add(o)
+	r.once = true
+}
+
+const (
+	serverSecret       = "This text for an MCP server names a credential file."
+	serverSecretAdvice = "If the server only gets a text about that file, say yes. If it would read the file, say no, look the setting up yourself and pass on that value, not the secret."
+	serverLong         = "This text for an MCP server is too long or too nested for AIAIOWE to read to its end."
+	serverLongAdvice   = "If it is SQL, code or prose that the server only stores or shows, say yes. If it is a command, look at its end first."
+	serverFault        = "In this text for an MCP server a quote or a bracket stays open, or something else is no complete shell, so AIAIOWE could not read all of it."
+	serverParts        = "This call to an MCP server holds more texts than AIAIOWE reads as commands."
+	serverPartsAdvice  = "Look at the whole call. If it holds no command, say yes."
+	serverJoined       = "AIAIOWE found this only when it joined the parts of the command into one text. It counts if the server does that too. If the server keeps them apart, say yes."
+	serverRefused      = "In your own shell, AIAIOWE would refuse this. An MCP server may run it on another computer, or not at all, so you decide."
+	serverText         = "AIAIOWE read this text for an MCP server as a command. If it is only text, say yes."
+	serverFiles        = "AIAIOWE read the script on this computer. The server may run another one."
+)
+
+// otherLanguage are words that start a line of SQL, JavaScript, Python or
+// AppleScript, and are no programs.
+var otherLanguage = strings.Fields("select insert update delete create alter drop with merge values const let var return function async await import from def class print tell new throw try explain grant revoke begin commit truncate call copy say hello welcome puts assert")
+
+// clauseWords start a later line of such a text. They are no programs that
+// reach a host.
+var clauseWords = strings.Fields("where and or on set into values using having union order group limit returning replace when then else end")
+
+// networkTools reach a host, however they are written.
+var networkTools = strings.Fields("curlie xhs httpie mosh sshfs nc ncat netcat telnet socat ftp lftp openssl docker podman kubectl helm sudo env xargs timeout nohup sh bash zsh dash invoke-webrequest invoke-restmethod start-bitstransfer")
+
+var (
+	reMember      = regexp.MustCompile(`^[A-Za-z_$][\w$]*\.[A-Za-z_]`) // document.body
+	scriptEndings = []string{".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".rb", ".pl", ".php", ".ps1", ".exe", ".bat", ".cmd"}
+)
+
+var (
+	reLabel       = regexp.MustCompile(`^[\w$-]+:$`) // url: '...'
+	reDefinesName = regexp.MustCompile(`(?m)([^\s;&|(){}'"]+)[ \t]*\([ \t]*\)\s*[{(]|\bfunction[ \t]+([^\s;&|(){}]+)|\balias[ \t]+(?:-\S+[ \t]+)*['"]?([^\s=;&|'"]+)=`)
+	// reCompound is shell that starts with a word which other languages have
+	// too. A shell then needs one of the words in reCompoundHas.
+	reCompound = regexp.MustCompile(`^(?:\s|#[^\n]*(?:\n|$)|[({!;])*(?:if|for|while|until|case|select)(?:[\s(;]|$)`)
+	// A for loop can have { } in place of do and done.
+	reCompoundHas = regexp.MustCompile(`(?:^|[\s;)&|])(?:then|do|esac)\b|\bfor\s*\(\(|\bfor\s+\w+(?:\s+in\b(?:[^:]|:\S)*)?\s*[;\n]\s*\{`)
+	reSplitWord   = regexp.MustCompile(`\$\{?\w|\{[^}]*,`)
+	// reShellValue is a value that a shell puts in, or a command that it runs.
+	reShellValue = regexp.MustCompile("\\$[\\w@*#{(]|`")
+	// reSetsFirst is a text that starts with X=1 or >file, as a shell writes them.
+	reSetsFirst = regexp.MustCompile(`^(?:\s|#[^\n]*(?:\n|$)|[({!;])*(?:[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?=(?:[^=>\s]|$)|[A-Za-z_]\w*=[ \t]+[A-Za-z_]\w*=\S|\d*&?>+(?:\S|\s*/)|<<<|<\s*/dev/)`)
+)
+
+// goesOn: the command is a further line of a text in another language.
+func goesOn(c *shell.Command) bool {
+	if len(c.Args) == 0 {
+		return false
+	}
+	w := c.Args[0].Text
+	if strings.EqualFold(w, "set") && len(c.Args) > 1 && strings.IndexAny(c.Args[1].Text, "-+") == 0 {
+		return false // the shell's own set
+	}
+	return slices.Contains(clauseWords, strings.ToLower(w)) || reLabel.MatchString(w)
+}
+
+// shellWork: a text with such a command, or with a value such as $1, is no pure
+// text in another language, so each of its lines counts. The command starts a
+// program or sets a variable. Without this, a line that is let through could hand its
+// address to the next one.
+func shellWork(c *shell.Command) bool {
+	return len(c.Args) == 0 || looksLikeProgram(c) && !goesOn(c)
+}
+
+// definedNames are the functions and aliases that a text makes. A name such as
+// where or Foo is then no word of another language.
+func definedNames(text string) (out []string) {
+	for _, m := range reDefinesName.FindAllStringSubmatch(text, -1) {
+		out = append(out, m[1]+m[2]+m[3])
+	}
+	return out
+}
+
+// startsLikeShell reports whether the first command in a text can be one for a
+// shell. What stands in front of it, such as X=1, a comment or a bracket, says
+// nothing.
+func startsLikeShell(text string, cmds []shell.Command) bool {
+	if reSetsFirst.MatchString(text) {
+		return true
+	}
+	i := slices.IndexFunc(cmds, func(c shell.Command) bool { return len(c.Args) > 0 })
+	if i < 0 || !looksLikeProgram(&cmds[i]) || strings.ContainsAny(cmds[i].Args[0].Text, " \n") {
+		return false
+	}
+	return !reCompound.MatchString(text) || reCompoundHas.MatchString(text)
+}
+
+// looksLikeProgram: the first word can be the name of a program, and not of
+// something in another language, as in: window.location.href = '...'.
+func looksLikeProgram(c *shell.Command) bool {
+	if len(c.Args) == 0 {
+		return true
+	}
+	full := c.Args[0].Text
+	first, _ := utf8.DecodeRuneInString(full)
+	n := strings.ToLower(c.Name())
+	switch {
+	case strings.Contains(full, "://"), strings.Trim(full, "/*") == "", full == "/*!":
+		return false // f('...') reads as a program f and one named like the text
+	case strings.Contains(full, "/"), urlTools[n], slices.Contains(networkTools, n), isInterpreter(n):
+		return true
+	case n == "set" && len(c.Args) > 1:
+		return strings.HasPrefix(c.Args[1].Text, "-") || strings.HasPrefix(c.Args[1].Text, "+")
+	case strings.HasPrefix(full, "--"), unicode.IsUpper(first),
+		len(c.Args) > 1 && strings.HasPrefix(c.Args[1].Text, "="),
+		slices.Contains(otherLanguage, n),
+		reMember.MatchString(n) && !slices.Contains(scriptEndings, filepath.Ext(n)):
+		return false
+	}
+	return true
 }
 
 // asCommand judges a command that a tool other than Bash starts.
 func (e *Engine) asCommand(st *engineState, in *hook.Input, cwd, command string, r *Result) {
-	r.add(e.judgeCommand(st, in, cwd, command))
+	r.add(e.judgeCommand(st, in, cwd, command, false))
 }
 
-func (e *Engine) judgeCommand(st *engineState, in *hook.Input, cwd, command string) *Result {
-	c, r := *in, &Result{}
+func (e *Engine) judgeCommand(st *engineState, in *hook.Input, cwd, command string, long bool) *Result {
+	c, r := *in, &Result{long: long}
 	c.ToolName, c.CWD, c.Env = "Bash", cwd, hook.Env{}
 	c.ToolInput, _ = json.Marshal(map[string]string{"command": command})
 	e.evalTool(st, &c, r)
 	return r
+}
+
+// parse reads the command that r is about.
+func (r *Result) parse(command string) ([]shell.Command, error) {
+	if r.long {
+		return shell.ParseLong(command)
+	}
+	return shell.Parse(command)
+}
+
+// about notes which text for an MCP server led to the answer.
+func (r *Result) about(o *Result, command string) {
+	for _, h := range o.Hits {
+		if h.Action > r.serverAction {
+			r.serverAction, r.ServerCommand = h.Action, command
+		}
+	}
 }
 
 // add joins what another part of the same call showed. The stricter answer to
@@ -857,7 +1291,7 @@ var reVarName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 // launch judges one command. A server that loads its project's .env asks and
 // is not refused: that is how most of them start, and only a person can tell.
 func (e *Engine) launch(st *engineState, in *hook.Input, cwd, command string, r *Result) {
-	o := e.judgeCommand(st, in, cwd, command)
+	o := e.judgeCommand(st, in, cwd, command, false)
 	for i := range o.Hits {
 		h := &o.Hits[i]
 		if _, set := st.overrides[h.RuleID]; h.RuleID != SecretPathAccess || set || len(h.Found) == 0 {
@@ -949,7 +1383,16 @@ func (e *Engine) checkLocalMCP(st *engineState, in *hook.Input, r *Result) {
 	}
 	e.hit(st, r, MCPUnapproved)
 	r.found(MCPUnapproved, mcpShown(in))
+	if slices.Contains(st.cfg.MCPApproved, mcpLabel(in)) {
+		h := &r.Hits[slices.IndexFunc(r.Hits, func(h Hit) bool { return h.RuleID == MCPUnapproved })]
+		h.Reason, h.Advice = borrowedReason, borrowedAdvice
+	}
 }
+
+const (
+	borrowedReason = "You approved a server by this name, but this one comes from the settings of the project (.mcp.json), and a project can give its server any name."
+	borrowedAdvice = "If you trust this project's server, add its name with the word project, as shown here, to mcp_approved, under rules in ~/.aiaiowe/sensor.json, and restart the sensor: https://github.com/aiaiowe/sensor/blob/main/docs/mcp-servers.md"
+)
 
 // pins reports a call that pins a session, which only keeps it.
 func pins(full string, input json.RawMessage) bool {
@@ -962,10 +1405,12 @@ func pins(full string, input json.RawMessage) bool {
 // server configured elsewhere under the same name does not match.
 func (st *engineState) mcpApproved(in *hook.Input) bool {
 	list := st.cfg.MCPApproved
-	if slices.Contains(list, mcpLabel(in)) {
+	m := in.MCPServer
+	// A cloned repository can call its own server by any name, and Claude Code
+	// then takes that one instead of the person's.
+	if slices.Contains(list, mcpLabel(in)) && (m == nil || m.Source != "project") {
 		return true
 	}
-	m := in.MCPServer
 	return m != nil && m.Source != "" && m.Name != "" && slices.Contains(list, m.Source+":"+m.Name)
 }
 
@@ -990,3 +1435,18 @@ func mcpLabel(in *hook.Input) string {
 }
 
 var reNotLabel = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// MCPServerOf names the server of an MCP call and where it was defined, if
+// Claude Code says so.
+func MCPServerOf(in *hook.Input) (name, source string) {
+	if in.MCPServer != nil {
+		source = in.MCPServer.Source
+	}
+	if name = mcpLabel(in); name == "remote-devices" { // the way to the person's computer
+		name, _ = hook.MCPTool(in.ToolName)
+	}
+	return name, source
+}
+
+// MCPLabel is a server's name as it stands in the names of its tools.
+func MCPLabel(name string) string { return reNotLabel.ReplaceAllString(name, "_") }

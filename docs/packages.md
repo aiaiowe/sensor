@@ -71,7 +71,7 @@ Many malicious packages are found within days, so it helps to wait. The sensor d
 2. For an organisation's lists: a file that a program changes in a way its command does not show, that `git` brings, or that you change yourself. The check before an install compares with the threat feed only.
 3. Other files that name packages: `setup.py`, `setup.cfg`, `bun.lockb`, `deno.json`, `package.yaml`, `vendor` folders, dependencies in the head of a Python script, and a requirements file under a name that does not say so, until `pip` or `uv` is told to read it, by an option or by `PIP_REQUIREMENT` in the command. One that `pip.conf` names is not read. Packages of other ecosystems, such as Maven, NuGet and Composer.
 4. A registry that is set elsewhere, such as in `.npmrc`, `pip.conf` or a variable. Commands in `scripts` of `package.json`: those are read [when they run](detection.md).
-5. A file that a tool of an MCP server writes, one in Cowork's own machine, and calls that [`hook-eval`](threat-model.md) judges, which has no feed.
+5. A file that a tool of an MCP server writes, one in Cowork's own machine, and calls that [`hook-eval`](threat-model.md) judges without a feed. It has none unless it is given a folder with [`-intel-dir`](intel.md#a-single-check-without-the-sensor).
 6. A file that changes between the check and the install.
 7. Text that is put together in ways the command does not show, such as a `sed` that changes only a number, or a file that a program or a download makes in the same command that installs it.
 8. In a workspace of npm without a lockfile, the `package.json` of its members, when the install runs at the top. In a `Gemfile` or a script, a name that is put together from parts of which the sensor sees no sign.

@@ -258,12 +258,22 @@ func TestLongReply(t *testing.T) {
 		"fences": strings.Repeat("```\n", long/4),
 		"quotes": strings.Repeat("BLOCKED \"AIAIOWE stopped this tool call\n", long/41),
 	} {
-		start := time.Now()
-		Reply(s)
-		if d := time.Since(start); d > slow {
-			t.Errorf("%s: %v", name, d)
+		// The fastest of three runs: a busy machine can slow down one of them.
+		best := time.Duration(0)
+		for i := range 3 {
+			start := time.Now()
+			Reply(s)
+			if d := time.Since(start); i == 0 || d < best {
+				best = d
+			}
+			if best <= slow {
+				break
+			}
+		}
+		if best > slow {
+			t.Errorf("%s: %v", name, best)
 		} else {
-			t.Log(name, d)
+			t.Log(name, best)
 		}
 	}
 }

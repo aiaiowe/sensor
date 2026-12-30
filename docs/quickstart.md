@@ -96,6 +96,10 @@ answer of an MCP server, and that you have not typed. For that the sensor reads 
 these bring back, on your machine, and keeps no text. Where nobody can answer, the
 command is refused ([when it asks, and how to turn it off](command-origin.md)).
 
+It asks about commands that the agent sends to an MCP server, and refuses an MCP
+server that a project brings along until you approve it as `project:NAME`
+([mcp-servers.md](mcp-servers.md)).
+
 It asks before a command weakens the computer's own protection: stops or removes a
 virus scanner, turns a firewall off, trusts another certificate, lets others in
 from outside, or empties the record of typed commands or the system's logs. It also

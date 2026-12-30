@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,8 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/notice"
 	"github.com/aiaiowe/sensor/internal/posing"
 	"github.com/aiaiowe/sensor/internal/rules"
@@ -81,6 +84,11 @@ func cmdHookEval(args []string) error {
 	autoUnattended := fs.Bool("auto-unattended", false, "behave as -unattended automatically when run in a cloud session (CLAUDE_CODE_REMOTE=true), where no person can answer an ask")
 	ignoreEnvAllow := fs.Bool("ignore-env-allow", false, "ignore the AIAIOWE_EGRESS_ALLOW environment variable; take the owner's extra hosts only from -egress-allow-file")
 	egressAllowFile := fs.String("egress-allow-file", "", "read the owner's extra allowed hosts from this file (a full path, where the agent cannot write; comma, space or newline separated; a # begins a comment)")
+	var intelDirs []string
+	fs.Func("intel-dir", "check hosts and packages against the signed threat feed in this folder (a full path; repeat it to use the newest of several)", func(d string) error {
+		intelDirs = append(intelDirs, d)
+		return nil
+	})
 	guardVer := fs.String("guard-version", "", "the caller's version, shown at the end of each decision reason")
 	fs.Parse(args)
 	guardVersion = *guardVer
@@ -148,6 +156,9 @@ func cmdHookEval(args []string) error {
 	if err != nil {
 		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
 	}
+	if len(intelDirs) > 0 && !noFeedNeeded[in.ToolName] {
+		e.SetIntel(feedFrom(intelDirs))
+	}
 	res := e.Evaluate(&in)
 	if pose := posing.Call(&in); pose != "" && res.Action < rules.ActionDeny {
 		out := hook.PreToolUseOutput{HookSpecificOutput: hook.PreToolUseDecision{HookEventName: hook.EventPreToolUse,
@@ -184,15 +195,89 @@ func cmdHookEval(args []string) error {
 			PermissionDecisionReason: notice.Model(&in, res, decision) + versionSuffix(),
 		},
 	}
-	// The plain-text notice ends with "Logged on this machine…", which is not
-	// true in a cloud container (no local sensor, no evidence log), so it is
-	// omitted in unattended mode; the model-facing reason still explains why.
+	// Nobody reads the plain-text notice in unattended mode; the model-facing
+	// reason still explains why.
 	if !unatt {
-		out.SystemMessage = notice.Person(&in, res, decision, notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT"))})
+		out.SystemMessage = notice.Person(&in, res, decision, notice.Style{Colour: !*noColor && notice.ColourFor(os.Getenv("CLAUDE_CODE_ENTRYPOINT")), NoLog: true})
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 		return err // a write that could not complete must not look like an allow
 	}
+	return nil
+}
+
+// noFeedNeeded are tools whose calls name no host and no package. Reading the
+// feed takes about 0.15 seconds, so they go without.
+var noFeedNeeded = map[string]bool{"Read": true, "Grep": true, "Glob": true, "WebSearch": true}
+
+// feedTime is how long hook-eval waits for the feed. Claude Code gives a hook 5
+// seconds or more, and the rules need some of them.
+const feedTime = 2 * time.Second
+
+// feedFrom is the newest feed in the folders, or nil. A feed that is missing or
+// fails a check costs only its own answers: every other rule still judges the
+// call, as it does without -intel-dir.
+func feedFrom(dirs []string) *intel.Set {
+	now := time.Now()
+	roots, err := intel.Roots()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aiaiowe-sensor hook-eval: no threat feed:", err)
+		return nil
+	}
+	// Each on its own: a pipe or an endless file in one folder must not hold up
+	// the call, nor cost the feed in another.
+	read := make(chan *intel.Verified, len(dirs))
+	for _, d := range dirs {
+		go func() {
+			v, err := intel.Newest([]string{d}, roots, now)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "aiaiowe-sensor hook-eval: threat feed not used:", err)
+			}
+			read <- v
+		}()
+	}
+	var best *intel.Verified
+	late := time.After(feedTime)
+wait:
+	for range dirs {
+		select {
+		case v := <-read:
+			if v != nil && (best == nil || v.Feed.Issued.After(best.Feed.Issued)) {
+				best = v
+			}
+		case <-late:
+			fmt.Fprintln(os.Stderr, "aiaiowe-sensor hook-eval: threat feed not used: reading a folder took too long")
+			break wait
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return intel.NewSet(&best.Feed, now)
+}
+
+// cmdIntelFetch downloads the threat feed once and keeps it in a folder that
+// hook-eval -intel-dir reads. The feed is used only if its signatures are
+// right, so it doesn't matter who carried it.
+func cmdIntelFetch(args []string) error {
+	fs := flag.NewFlagSet("intel-fetch", flag.ExitOnError)
+	dir := fs.String("dir", "", "keep the feed in this folder (a full path)")
+	url := fs.String("url", communityFeed, "address of the feed")
+	fs.Parse(args)
+	if !filepath.IsAbs(*dir) || fs.NArg() > 0 {
+		return errors.New("intel-fetch -dir FOLDER [-url URL]")
+	}
+	roots, err := intel.Roots()
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	v, err := (&intel.Manager{Dir: *dir, URL: *url, Roots: roots}).Refresh(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("ok: feed serial %d (%s tier), issued %s\n", v.Feed.Serial, v.Feed.Tier, v.Feed.Issued.UTC().Format(time.RFC3339))
 	return nil
 }
 

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/aiaiowe/sensor/internal/hook"
+	"github.com/aiaiowe/sensor/internal/origin"
 	"github.com/aiaiowe/sensor/internal/rules"
 	"github.com/aiaiowe/sensor/internal/store"
 	"github.com/aiaiowe/sensor/internal/watch"
@@ -35,6 +36,8 @@ type Call struct {
 	// Projects are project settings that nobody had accepted.
 	Projects []rules.ProjectSettings
 	Version  string // of the sensor; empty before it was logged
+	// Passed is what the call handed to an MCP server; nil if nobody looked.
+	Passed *origin.Note
 }
 
 // Read calls f for each tool call in the log at path, oldest first, leaving
@@ -55,6 +58,7 @@ func Read(path, skip string, f func(*Call)) error {
 			Version string         `json:"sensor_version"`
 
 			Projects []rules.ProjectSettings `json:"project_settings"`
+			Passed   *origin.Note            `json:"passed"`
 		}
 		// A damaged line is verify-evidence's job.
 		if json.Unmarshal(line, &rec) != nil || json.Unmarshal(rec.Body, &b) != nil {
@@ -63,7 +67,7 @@ func Read(path, skip string, f func(*Call)) error {
 		if b.Kind != "hook" || b.Input == nil || b.Input.HookEventName != hook.EventPreToolUse || b.Input.SessionID == skip {
 			return
 		}
-		f(&Call{rec.Seq, rec.Time, rec.Hash, b.Input, b.Hits, b.Scripts, b.Projects, b.Version})
+		f(&Call{rec.Seq, rec.Time, rec.Hash, b.Input, b.Hits, b.Scripts, b.Projects, b.Version, b.Passed})
 	})
 }
 

@@ -132,7 +132,10 @@ func (s *Server) readOutside(in *hook.Input, body []byte) func() {
 	return func() {
 		var texts []string
 		all := false
-		defer func() { done(source, all, texts...) }()
+		defer func() {
+			s.Engine.Origin.Met(in.SessionID, place(in, source), all, texts...)
+			done(source, all, texts...)
+		}()
 		var res hook.Result
 		if json.Unmarshal(body, &res) != nil {
 			return
@@ -164,6 +167,35 @@ func (s *Server) readOutside(in *hook.Input, body []byte) func() {
 			}
 		}
 	}
+}
+
+// place says which MCP server an answer came from, or which other place.
+func place(in *hook.Input, source string) origin.Place {
+	if in.ToolName == "ReadMcpResourceTool" {
+		var t struct {
+			Server string `json:"server"`
+		}
+		_ = json.Unmarshal(in.ToolInput, &t)
+		return origin.Place{Name: rules.MCPLabel(t.Server), MCP: true}
+	}
+	if !strings.HasPrefix(in.ToolName, "mcp__") || in.AsBuiltin() != in {
+		return origin.Place{Name: source}
+	}
+	name, from := rules.MCPServerOf(in)
+	return origin.Place{Name: name, Source: from, MCP: true}
+}
+
+// passes notes what a call hands to an MCP server and where the session met it
+// (docs/mcp-servers.md). It decides nothing. nil: the call was not looked at.
+func (s *Server) passes(in *hook.Input) *origin.Note {
+	if !s.Engine.OutsideOn() || !strings.HasPrefix(in.ToolName, "mcp__") || in.AsBuiltin() != in || in.AppServer() || in.ProjectPost() != "" {
+		return nil
+	}
+	n := s.Engine.Origin.Pass(in.SessionID, place(in, ""), in.ToolInput)
+	for i := range n.Addresses {
+		n.Addresses[i].Address = rules.HideSecrets(n.Addresses[i].Address)
+	}
+	return n
 }
 
 const maxSaved = 256

@@ -122,7 +122,12 @@ func (b Block) Optional(l Local) (command, file, refused string) {
 	if raw != "" && slices.ContainsFunc(b.Hits, func(h rules.Hit) bool { return h.RuleID == rules.SecretInToolInput }) {
 		return "", file, "it holds a secret"
 	}
-	return cut(l.Redact(raw, b.Hosts), maxCommand), file, ""
+	hosts := b.Hosts
+	if len(hosts) == 0 {
+		// The record of a call to an MCP server leaves them out.
+		hosts = rules.HostsInCommand(raw)
+	}
+	return cut(l.Redact(raw, hosts), maxCommand), file, ""
 }
 
 func cut(s string, limit int) string {

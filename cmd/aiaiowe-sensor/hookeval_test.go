@@ -452,3 +452,34 @@ func TestHookEvalIgnoreEnvAllow(t *testing.T) {
 		t.Fatalf("env allow with -ignore-env-allow: decision = %q, want ask (%q)", dec, out)
 	}
 }
+
+// TestHookEvalFeedNeverWeakens: without a usable feed every other rule still
+// answers, and an allowed call still passes. What a good feed adds is tested in
+// internal/intel (Newest) and internal/rules (TestIntelMatches).
+func TestHookEvalFeedNeverWeakens(t *testing.T) {
+	bin := buildHookEval(t)
+	forged := t.TempDir()
+	for _, n := range []string{"delegation.json", "timestamp.json", "feed.json"} {
+		for _, f := range []string{n, n + ".sig"} {
+			if err := os.WriteFile(filepath.Join(forged, f), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for name, dir := range map[string]string{"empty": t.TempDir(), "missing": filepath.Join(t.TempDir(), "x"), "forged": forged, "relative": "feed"} {
+		for event, want := range map[string]string{
+			pre("Bash", `{"command":"rm -rf ~"}`):                   "deny",
+			pre("WebFetch", `{"url":"https://evil.example/x"}`):     "ask",
+			pre("WebFetch", `{"url":"https://api.github.com/x"}`):   "allow",
+			pre("Read", `{"file_path":"/Users/x/.ssh/id_ed25519"}`): "deny",
+		} {
+			out, stderr := runHookEval(t, bin, event, "-intel-dir", dir)
+			if dec, _ := decision(t, out); dec != want {
+				t.Errorf("%s feed: %s = %q, want %q", name, event, dec, want)
+			}
+			if said := stderr != ""; !strings.Contains(event, `"Read"`) && said != (name == "forged" || name == "relative") {
+				t.Errorf("%s feed: stderr %q", name, stderr)
+			}
+		}
+	}
+}
