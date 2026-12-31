@@ -285,8 +285,10 @@ recorded "removed the sensor"
 typed y -from "$w/9.0.2" || fail "first install"
 printed "AIAIOWE sensor 9.0.2. Signature good" "This will:" "use the settings, keys and log you already have" "What you will notice in Claude Code:" "/goal" "each check starts the sensor's program" "can no longer set GOMAXPROCS" "To undo it:     sh /usr/local/libexec/aiaiowe/uninstall.sh" "Then you are covered."
 recorded "Claude Code starts $bin hook-send for each check"
-tac "$record" | sed '/removed the sensor/q' | grep -qF "new check: known-bad packages" || fail "a first install does not record the check of package files"
-tac "$record" | sed '/removed the sensor/q' | grep -qF "new: the sensor asks before a command stops or removes a program" || fail "a first install does not record the questions about protection"
+# The record after the last removal. macOS has no tac.
+since_removed() { awk '/removed the sensor/ { t = ""; next } { t = t $0 "\n" } END { printf "%s", t }' "$record"; }
+since_removed | grep -qF "new check: known-bad packages" || fail "a first install does not record the check of package files"
+since_removed | grep -qF "new: the sensor asks before a command stops or removes a program" || fail "a first install does not record the questions about protection"
 answers 9.0.2
 ok "a first install in a terminal"
 old_token=$(cat "$HOME/.aiaiowe/token")

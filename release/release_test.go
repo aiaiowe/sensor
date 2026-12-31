@@ -7,6 +7,10 @@ package release
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -56,5 +60,31 @@ func TestInstallerEmbedsReleaseSigners(t *testing.T) {
 	embedded := strings.TrimSpace(s[i+len("<<'SIGNERS'\n") : j])
 	if want := strings.Join(keyLines(t, "release_signers"), "\n"); embedded != want {
 		t.Fatalf("install.sh keys differ from release_signers:\n%s\nwant\n%s", embedded, want)
+	}
+}
+
+// The person's own sh must be able to read every script to its end: a shell
+// reads a script as it runs it, so a line that it can't read stops an install
+// half-way. On macOS sh is bash 3.2, where a case inside $(...) is such a line.
+func TestScriptsReadable(t *testing.T) {
+	scripts, err := filepath.Glob("*.sh")
+	if err != nil || len(scripts) < 5 {
+		t.Fatalf("%v %v", scripts, err)
+	}
+	reCase := regexp.MustCompile(`\$\(\s*case\s`)
+	for _, s := range scripts {
+		b, err := os.ReadFile(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loc := reCase.FindIndex(b); loc != nil {
+			t.Errorf("%s:%d: a case inside $(...), which bash 3.2 can't read", s, 1+strings.Count(string(b[:loc[0]]), "\n"))
+		}
+		if runtime.GOOS == "windows" {
+			continue
+		}
+		if out, err := exec.Command("/bin/sh", "-n", s).CombinedOutput(); err != nil {
+			t.Errorf("%s: sh can't read it: %v\n%s", s, err, out)
+		}
 	}
 }
