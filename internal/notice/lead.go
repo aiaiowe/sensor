@@ -131,13 +131,20 @@ func Exact(kind, s string) string {
 	switch kind {
 	case rules.KindHost, rules.KindPackage, rules.KindServer:
 		// Real names here are plain ASCII, so anything else stands out.
-		t, odd := spell(s, func(r rune) bool { return r > ' ' && r < 0x7f || r == ' ' && kind == rules.KindPackage })
+		plain := s
+		if kind == rules.KindHost && s != rules.Unreadable {
+			plain = spellSpaces(s)
+		}
+		t, odd := spell(plain, func(r rune) bool { return r > ' ' && r < 0x7f || r == ' ' && kind != rules.KindServer })
+		odd = odd || plain != s
 		t = middle(t, 90, 60)
 		switch {
 		case odd:
 			t += " (look-alike or hidden characters)"
 		case kind == rules.KindHost && slices.ContainsFunc(strings.Split(strings.ToLower(s), "."), func(l string) bool { return strings.HasPrefix(l, "xn--") }):
 			t += " (non-English letters in encoded form)"
+		case kind == rules.KindHost && reFilledIn.MatchString(s):
+			t += " (may be filled in when the command runs)"
 		}
 		return t
 	}
@@ -154,6 +161,66 @@ func Exact(kind, s string) string {
 		t += " (look-alike or hidden characters)"
 	}
 	return t
+}
+
+// reFilledIn finds what a shell or a script puts a value for.
+var reFilledIn = regexp.MustCompile(`\$[({\w]`)
+
+// reVar is a variable in braces, with nothing else there.
+var reVar = regexp.MustCompile(`^\{\w+\}`)
+
+// spellSpaces spells out the spaces of a host, except inside $(...): there
+// they are part of code, such as $(hostname -I). Anywhere else they could pass
+// off a sentence as part of the address. Where it is not certain where the
+// code ends, every space is spelled out.
+func spellSpaces(s string) string {
+	const space = "<U+0020>"
+	all := strings.ReplaceAll(s, " ", space)
+	var b strings.Builder
+	open := 0 // brackets
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		dollar := i > 0 && s[i-1] == '$'
+		switch {
+		case dollar && c == '$':
+			return all // $$ is a number, and a bracket after it no code
+		case open == 0:
+			if c == ' ' {
+				b.WriteString(space)
+				continue
+			}
+			if c == '\\' {
+				return all // it may take the meaning from a $
+			}
+			if dollar && c == '(' {
+				open++
+			}
+		case c == '`' || dollar && c == '\'' || dollar && quote == '"' && c == '(':
+			return all // quotes in quotes: not followed here
+		case dollar && c == '{' && quote != '\'' && !reVar.MatchString(s[i:]):
+			return all // its brackets need not match
+		case c == '\\' && quote != '\'' && i+1 < len(s) && s[i+1] < 0x80 && s[i+1] != ' ':
+			b.WriteByte(c)
+			i++
+			c = s[i]
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == ')':
+			open--
+		case c == '(':
+			open++
+		}
+		b.WriteByte(c)
+	}
+	if open > 0 {
+		return all
+	}
+	return b.String()
 }
 
 // lookAlike covers the scripts whose letters pass for Latin ones.

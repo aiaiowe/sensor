@@ -122,8 +122,9 @@ func TestSetupDiffs(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".aiaiowe")
 	cfg, settings := filepath.Join(dir, "sensor.json"), filepath.Join(home, ".claude", "settings.json")
+	counted := ""
 	diffs := func(code, feed string) string {
-		return strings.Join(setupDiffs("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, code, "https://m.example", feed, ""), "\n")
+		return strings.Join(setupDiffs("linux", home, "/usr/local/bin/aiaiowe-sensor", cfg, code, "https://m.example", feed, counted, ""), "\n")
 	}
 	if got := diffs("", "on"); !strings.Contains(got, "settings are missing") {
 		t.Fatal(got)
@@ -171,6 +172,19 @@ func TestSetupDiffs(t *testing.T) {
 	for _, s := range []struct{ code, feed, want string }{{"", "on", ""}, {"", "", ""}, {"", "off", "stop downloading"}, {"X", "on", "usage figures to https://m.example"}} {
 		if got := diffs(s.code, s.feed); s.want == "" && got != "" || !strings.Contains(got, s.want) || strings.Contains(got, "\n") {
 			t.Errorf("%+v: got %q", s, got)
+		}
+	}
+	for _, s := range []struct{ mode, want string }{{"off", ""}, {"on", "count this install once a week"}, {"", ""}} {
+		if counted = s.mode; diffs("", "on") == "" != (s.want == "") || !strings.Contains(diffs("", "on"), s.want) {
+			t.Errorf("count %q: got %q", s.mode, diffs("", "on"))
+		}
+	}
+	if err := setCount(cfg, "on"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []struct{ mode, want string }{{"on", ""}, {"off", "stop counting this install"}, {"", ""}} {
+		if counted = s.mode; diffs("", "on") == "" != (s.want == "") || !strings.Contains(diffs("", "on"), s.want) {
+			t.Errorf("counted, %q: got %q", s.mode, diffs("", "on"))
 		}
 	}
 	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {

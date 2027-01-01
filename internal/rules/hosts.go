@@ -40,9 +40,9 @@ var (
 	reProxyKey = regexp.MustCompile(`(?i)^-{0,2}(?:[\w.-]*[._-])?proxy$`)
 )
 
-// unreadable stands for a host that cannot be worked out. It matches no
+// Unreadable stands for a host that cannot be worked out. It matches no
 // allow-list and cannot be remembered, so a person is asked every time.
-const unreadable = "(unreadable address)"
+const Unreadable = "(unreadable address)"
 
 // urlTextHosts finds the hosts of URLs anywhere in s, which may be code.
 func urlTextHosts(s string) []string {
@@ -111,7 +111,7 @@ func plainURLHosts(s string) []string {
 				continue
 			}
 			if tries++; tries > 16 {
-				out = appendUnique(out, unreadable)
+				out = appendUnique(out, Unreadable)
 				break
 			}
 			before := a[:i]
@@ -129,7 +129,7 @@ func plainURLHosts(s string) []string {
 func textEnd(s string) []string {
 	h := plainEnd(s)
 	if strings.HasPrefix(s[len(h):], `\N{`) { // Python: a character by its name
-		return []string{h, unreadable}
+		return []string{h, Unreadable}
 	}
 	if reNameTail.MatchString(s[len(h):]) {
 		return []string{h, s}

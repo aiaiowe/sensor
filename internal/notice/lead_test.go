@@ -61,12 +61,46 @@ func TestToolTriggers(t *testing.T) {
 	}
 }
 
+// An address that the shell works out reads as it was written.
+func TestAddressFromACommandIsReadable(t *testing.T) {
+	in, res := judge(t, `ssh web1.example.net 'curl -s --resolve app.example.org:443:$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) https://app.example.org/healthz'`)
+	m := Person(in, res, "ask", Style{})
+	if res.Action != rules.ActionAsk || res.Remember || !strings.Contains(m, "$(ip -4 -o addr show eth0 | awk") || !strings.Contains(m, "(may be filled in when the command runs)") {
+		t.Errorf("%v remember=%v: %s", res.Action, res.Remember, m)
+	}
+	if strings.Contains(m, "<U+") || strings.Contains(m, "look-alike") {
+		t.Errorf("ordinary spaces are spelled out: %s", m)
+	}
+}
+
 // The trigger is attacker-controlled text in a prompt people act on fast.
 func TestTriggerCannotMislead(t *testing.T) {
 	for _, c := range []struct{ kind, in, want string }{
 		{rules.KindHost, "g\u0456thub.com", "g<U+0456>thub.com (look-alike or hidden characters)"},
 		{rules.KindHost, "git\u200bhub.com", "git<U+200B>hub.com (look-alike or hidden characters)"},
 		{rules.KindHost, "xn--gthub-cta.com", "xn--gthub-cta.com (non-English letters in encoded form)"},
+		{rules.KindHost, "$(ip -4 addr | cut -d/ -f1)", "$(ip -4 addr | cut -d/ -f1) (may be filled in when the command runs)"},
+		{rules.KindHost, "$(ip -4 g\u0456t)", "$(ip -4 g<U+0456>t) (look-alike or hidden characters)"},
+		{rules.KindHost, "$(ip -4\u200b)", "$(ip -4<U+200B>) (look-alike or hidden characters)"},
+		{rules.KindHost, "$(ip\u00a0-4)", "$(ip<U+00A0>-4) (look-alike or hidden characters)"},
+		{rules.KindHost, "$(ip\n-4)", "$(ip<U+000A>-4) (look-alike or hidden characters)"},
+		{rules.KindHost, "github.com evil.example", "github.com<U+0020>evil.example (look-alike or hidden characters)"},
+		{rules.KindHost, rules.Unreadable, rules.Unreadable},
+		{rules.KindHost, "$(awk '{print $4}' f)", "$(awk '{print $4}' f) (may be filled in when the command runs)"},
+		{rules.KindHost, "good.example (known good)$x", "good.example<U+0020>(known<U+0020>good)$x (look-alike or hidden characters)"},
+		{rules.KindHost, "$(cat f) (known good)", "$(cat f)<U+0020>(known<U+0020>good) (look-alike or hidden characters)"},
+		{rules.KindHost, "$x (known good)", "$x<U+0020>(known<U+0020>good) (look-alike or hidden characters)"},
+		{rules.KindHost, "good.example$.evil.example", "good.example$.evil.example"},
+		{rules.KindHost, `$(a "b c" $(d e) 'f (g') h`, `$(a "b c" $(d e) 'f (g')<U+0020>h (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a "(") (known good)`, `$(a "(")<U+0020>(known<U+0020>good) (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a \() (known good)`, `$(a \()<U+0020>(known<U+0020>good) (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a (known good`, `$(a<U+0020>(known<U+0020>good (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a ${b}) c`, `$(a ${b})<U+0020>c (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a ${b#{}) (known good)}`, `$(a<U+0020>${b#{})<U+0020>(known<U+0020>good)} (look-alike or hidden characters)`},
+		{rules.KindHost, `\$(a b)`, `\$(a<U+0020>b) (look-alike or hidden characters)`},
+		{rules.KindHost, `$$(a b)`, `$$(a<U+0020>b) (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a $'\'(') (known 'good'))`, `$(a<U+0020>$'\'(')<U+0020>(known<U+0020>'good')) (look-alike or hidden characters)`},
+		{rules.KindHost, `$(a "$(b "(")") (known good))`, `$(a<U+0020>"$(b<U+0020>"(")")<U+0020>(known<U+0020>good)) (look-alike or hidden characters)`},
 		{rules.KindPackage, "re\u0430ct (npm)", "re<U+0430>ct (npm) (look-alike or hidden characters)"},
 		{rules.KindCommand, "rm -rf ~\nYes: approved", "rm -rf ~ Yes: approved"},
 		{rules.KindCommand, "rm \u202e~ fr-", "rm <U+202E>~ fr- (look-alike or hidden characters)"},

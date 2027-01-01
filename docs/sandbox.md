@@ -100,7 +100,7 @@ If the sensor sends to a dashboard, each shell command's record carries three mo
 
 A host that a command asks the sandbox to open leaves as every destination does: as a keyed hash.
 
-These fields go with the record of each shell command, also if you turn the questions below off. They cannot be left out on their own: only a sensor that is not connected to a dashboard sends nothing.
+These fields go with the record of each shell command, also if you turn the questions below off. They cannot be left out on their own: only a sensor that is not connected to a dashboard does not send them.
 
 ## Turn it off
 

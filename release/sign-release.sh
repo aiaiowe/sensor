@@ -33,7 +33,9 @@ gh release download "$tag" --repo "$repo" --dir "$work/ci"
 
 echo "2/6 check the tag is root-signed and rebuild it locally"
 git -C "$top" fetch --quiet origin "+refs/tags/$tag:refs/tags/$tag"
-git -C "$top" -c gpg.ssh.allowedSignersFile="$top/trust/allowed_signers" verify-tag "$tag"
+# Only an SSH signature counts, as in cmd/trustcheck.
+git -C "$top" -c gpg.openpgp.program=/dev/null -c gpg.x509.program=/dev/null \
+  -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$top/trust/allowed_signers" verify-tag "$tag"
 git -C "$top" worktree add --quiet --detach "$work/src" "$tag"
 (cd "$work/src" && GOCACHE="$work/gocache" make -s dist VERSION="${tag#v}")
 

@@ -3,8 +3,8 @@
 # until the label comes off. Tag a release only when mac-result is green on
 # the code being released.
 #
-# GitHub cancels a job that finds no free Mac within 15 minutes. That is
-# retried once, and so is a job that runs out of time. A test that fails is not.
+# GitHub cancels or abandons a job that finds no free Mac within 15 minutes.
+# That is retried once, and so is a job that runs out of time. A test that fails is not.
 name: mac
 on:
   pull_request:
@@ -22,7 +22,9 @@ jobs:
     uses: ./.github/workflows/mac-tests.yml
   retry:
     needs: first
-    if: ${{ !cancelled() && needs.first.result == 'cancelled' }}
+    if: >-
+      ${{ !cancelled() &&
+      (needs.first.result == 'cancelled' || needs.first.result == 'abandoned') }}
     uses: ./.github/workflows/mac-tests.yml
   mac-result:
     needs: [first, retry]

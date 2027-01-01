@@ -84,6 +84,7 @@ func cmdHookEval(args []string) error {
 	autoUnattended := fs.Bool("auto-unattended", false, "behave as -unattended automatically when run in a cloud session (CLAUDE_CODE_REMOTE=true), where no person can answer an ask")
 	ignoreEnvAllow := fs.Bool("ignore-env-allow", false, "ignore the AIAIOWE_EGRESS_ALLOW environment variable; take the owner's extra hosts only from -egress-allow-file")
 	egressAllowFile := fs.String("egress-allow-file", "", "read the owner's extra allowed hosts from this file (a full path, where the agent cannot write; comma, space or newline separated; a # begins a comment)")
+	readingSites := fs.Bool("reading-sites", false, "where no person can answer: let WebFetch read pages of a short built-in list of well-known sites, such as Wikipedia; has no effect where a person can be asked")
 	var intelDirs []string
 	fs.Func("intel-dir", "check hosts and packages against the signed threat feed in this folder (a full path; repeat it to use the newest of several)", func(d string) error {
 		intelDirs = append(intelDirs, d)
@@ -152,7 +153,10 @@ func cmdHookEval(args []string) error {
 		return denyUnreadable("AIAIOWE guard found no command to check, so it blocked this call.")
 	}
 
-	e, err := rules.New(rules.Config{EgressAllow: egressAllow(*egressAllowFile, *ignoreEnvAllow)})
+	// Only Claude Code's own WebFetch: Cowork's fetch runs in the session's own
+	// machine, which can reach more than public sites.
+	e, err := rules.New(rules.Config{EgressAllow: egressAllow(*egressAllowFile, *ignoreEnvAllow),
+		ReadingSites: *readingSites && unatt && in.ToolName == "WebFetch"})
 	if err != nil {
 		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
 	}

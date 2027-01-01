@@ -11,7 +11,9 @@ dashboard; **Sensors > Add a sensor** shows a single-use code such as
 `ABCD-EFGH-JKLM`, valid for 7 days. Skip this step to run without an
 account: no usage figures leave your machine. The sensor still downloads its
 [threat feed](intel.md), which sends nothing about you; `-no-feed` turns that
-off. Every 15 minutes it also connects to Anthropic's own addresses to check
+off. If you agree to the installer's list, it also
+[counts your install once a week](count.md), with no name or ID; `-no-count`
+keeps that off. Every 15 minutes it also connects to Anthropic's own addresses to check
 that they are genuine; to turn that off too, set `"disabled": true` in the
 `endpoint` section of `~/.aiaiowe/sensor.json` ([endpoints](endpoints.md)).
 
@@ -197,7 +199,7 @@ the real command but only prints text, so if the sensor is not working you
 lose nothing. Never test a guard with a command you would regret.
 
 Within a minute your dashboard shows the sensor as active and the denied
-call, with no command text: only the derived fields in the
+call, with no command text: of that call, only the derived fields in the
 [egress contract](schema.md) leave your machine.
 
 ## Verify by hand

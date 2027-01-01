@@ -108,6 +108,21 @@ aiaiowe-sensor hook-eval -intel-dir /full/path/feed
 * A listed host draws an answer even if your own list allows it. With `-unattended` that answer is a refusal.
 * Each check reads the whole feed. That took about 0.2 seconds more per call on a cloud machine on 30 December 2026. `Read`, `Grep`, `Glob` and `WebSearch` go without, because they name no host and no package.
 
+### Reading a page where nobody can answer
+
+In a session with nobody to ask, `hook-eval -unattended` refuses every site that is not on the list, also a page that the agent only wants to read. With `-reading-sites` as well, `WebFetch` may read these well-known sites:
+
+* **Reference:** Wikipedia, MDN, W3C, IETF, RFC Editor, arXiv
+* **Security and law:** NIST, CVE, CISA, OWASP, NCSC, gov.uk, legislation.gov.uk, ICO, EUR-Lex
+* **Software:** the documentation of Python, Go, Kubernetes, PostgreSQL, Docker, nginx, OpenBSD, Debian, AWS, Microsoft Learn and Google Cloud
+* **Written by many people:** Stack Overflow, Hugging Face, dev.to
+
+The exact names are in [`readingsites.go`](../internal/rules/readingsites.go). For other sites use `-egress-allow-file`, which also lets commands such as `curl` reach them.
+
+* It is off unless you give the option. It works with `-unattended`, and with `-auto-unattended` in a cloud session. Where a person can be asked, it does nothing. A version that doesn't know the option refuses every call, so update the program before you add it.
+* It only covers reading with `WebFetch`: not `curl`, uploads or the fetch tool of Cowork. The address must use `https` and have no login, port, query (`?`) or `%`. So a CVE record on cve.org is refused, but the same one on nvd.nist.gov is not, and Wikipedia titles with accents are refused, as are EUR-Lex pages with `?uri=` (use the `/eli/` address) and Microsoft Learn pages with `?view=` (leave it out). On Wikipedia it covers articles in the languages listed in the file, not pages with a `:` in their name. The refusal then names the site, although it is the form of the address that was the reason. A site on the threat feed and a known kind of key in the address are still refused.
+* **What it lets through:** an address can carry anything that the agent knows: the name of a file, a server or a person, or a whole key. Only keys of a known form are refused. It then reaches the site, which can log it. We chose sites whose logs a stranger normally can't read, but some publish how often each page was read, with its name. We have not checked for each site if that includes pages that do not exist. And a page there can hold orders for the agent, above all where many people write, as on Wikipedia too. The other rules then have to stop what follows.
+
 ## Publishing (AIAIOWE side)
 
 1. **Delegation (root ceremony).** A founder signs on their own machine with a root hardware key:

@@ -49,16 +49,18 @@ right.
 | :- | :- | :- |
 | `/usr/local/bin/aiaiowe-sensor` | The sensor | root |
 | `/usr/local/bin/aiaiowe-policy-helper` | Only with `-policy-helper` | root |
-| `/usr/local/libexec/aiaiowe/` | The launcher, the uninstaller, and the version before the last upgrade | root |
+| `/usr/local/libexec/aiaiowe/` | The launcher, the uninstaller, and the version before the last upgrade, and an empty file for each `-no-` option that you chose, such as `no-count` | root |
 | Homebrew only: `$(brew --prefix)/etc/aiaiowe-sensor/` | The note for `brew uninstall` | you |
 | macOS: `~/Library/LaunchAgents/uk.aiaiowe.sensor.plist`<br>Linux: `~/.config/systemd/user/aiaiowe-sensor.service` | Starts the sensor when you log in | you |
-| `~/.aiaiowe/` | Settings, keys, evidence log, marks from `review` | you |
+| `~/.aiaiowe/` | Settings, keys, evidence log, marks from `review`, and `count.log` and `count.json` of the [weekly count](count.md) | you |
 | `~/.claude/settings.json` | One added line: the token for the sensor | you |
 | macOS: `'/Library/Application Support/ClaudeCode/managed-settings.json'`<br>Linux: `/etc/claude-code/managed-settings.json` | Sends tool calls, what tools bring back, prompts and [finished replies](replies.md) to the sensor and allows no other hooks | root |
 | `/var/log/aiaiowe-changes.log` | The record of all this | root |
 
 It also turns on one download, the signed [threat feed](intel.md), unless you
-pass `-no-feed`.
+pass `-no-feed`. In a terminal, a yes to the list also turns on the
+[weekly count of installs](count.md), unless you pass `-no-count`. With `-yes`,
+or with nobody there to answer, that is not turned on, unless you pass `-count`.
 
 In a terminal it asks one more question, once: may threads of a Claude project
 send you messages? They do that through a tool server called `hearthbot`, and

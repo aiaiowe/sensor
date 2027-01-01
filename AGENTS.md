@@ -19,6 +19,7 @@ Everything else you can decide yourself. Do it, and say what you did.
 ## Work with care
 
 * The dangerous commands in this repository are data. Hand them to the rules engine or a test. Never run them in a shell.
+* Write dangerous test text to a file with the file tool, from the start, and run a short command that names the file. Text inside a command line looks like the attack itself to the sensor, and stops your work. This is a way to work, not a way past a refusal: if a call was already stopped, the first rule above holds. Text about Claude's own address or TLS settings is stopped in a file too: ask a person.
 * Do not run `release/install.sh` or `release/upgrade_e2e.sh` outside a throwaway machine: they write system-wide Claude Code settings, which then also govern your own session.
 * Test rules outside `/tmp`. The rules go easy on temporary folders, which hides false alarms.
 * Say what you measured, on which commit, and what you did not check.

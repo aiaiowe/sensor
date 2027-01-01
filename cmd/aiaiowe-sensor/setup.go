@@ -28,8 +28,8 @@ import (
 // what is already there.
 //
 //  1. init the state directory, unless sensor.json exists
-//     then turn the community feed and project chat on or off, if install.sh
-//     says so
+//     then turn the community feed, the weekly count and project chat on or
+//     off, if install.sh says so
 //  2. put the hook token in ~/.claude/settings.json (user-settings)
 //  3. enrol with the metrics server, if -code is given
 //  4. install and start a per-user service (launchd agent or systemd --user)
@@ -46,6 +46,8 @@ func cmdSetup(args []string) error {
 	chat := fs.Bool("project-chat-state", false, "change nothing; print app, name or no")
 	checks := fs.Bool("checks-state", false, "change nothing; print what the checks that installs name do with these settings")
 	chatOnly := fs.Bool("project-chat-only", false, "change only what "+chatEnv+" says")
+	countNow := fs.Bool("count-state", false, "change nothing; print on or off: the weekly count")
+	countOnly := fs.Bool("count-only", false, "change only what "+countEnv+" says")
 	fs.Parse(args)
 	if os.Geteuid() == 0 {
 		return errors.New("setup: run as the developer, not root (install.sh does the root steps)")
@@ -63,6 +65,19 @@ func cmdSetup(args []string) error {
 	cfg := filepath.Join(*dir, "sensor.json")
 	if *chatOnly {
 		return setChat(cfg, os.Getenv(chatEnv))
+	}
+	if *countOnly {
+		return setCount(cfg, os.Getenv(countEnv))
+	}
+	if *countNow {
+		state := "off"
+		if c, err := config.Load(cfg); err == nil && c.Count.URL != "" {
+			state = "on"
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		fmt.Println(state)
+		return nil
 	}
 	if *chat {
 		state := "no"
@@ -83,7 +98,7 @@ func cmdSetup(args []string) error {
 		return nil
 	}
 	if *checkOnly {
-		for _, l := range setupDiffs(runtime.GOOS, home, bin, cfg, *code, *url, os.Getenv(feedEnv), os.Getenv(chatEnv)) {
+		for _, l := range setupDiffs(runtime.GOOS, home, bin, cfg, *code, *url, os.Getenv(feedEnv), os.Getenv(countEnv), os.Getenv(chatEnv)) {
 			fmt.Println(l)
 		}
 		return nil
@@ -101,6 +116,9 @@ func cmdSetup(args []string) error {
 	// In the environment, not a flag: -rollback runs an older setup, which
 	// would refuse a flag it does not know.
 	if err := setFeed(cfg, os.Getenv(feedEnv)); err != nil {
+		return err
+	}
+	if err := setCount(cfg, os.Getenv(countEnv)); err != nil {
 		return err
 	}
 	if err := setChat(cfg, os.Getenv(chatEnv)); err != nil {
@@ -172,7 +190,7 @@ func setFeed(cfgPath, mode string) error {
 
 // setupDiffs lists, in words for the person at the keyboard, what setup would
 // change. Nothing listed means that a second setup would change nothing.
-func setupDiffs(goos, home, bin, cfg, code, url, feed, chat string) []string {
+func setupDiffs(goos, home, bin, cfg, code, url, feed, counted, chat string) []string {
 	c, err := config.Load(cfg)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{"the sensor's settings are missing: " + shellPath(cfg)}
@@ -185,6 +203,12 @@ func setupDiffs(goos, home, bin, cfg, code, url, feed, chat string) []string {
 		out = append(out, "download a signed list of known-bad hosts every 15 minutes, from "+communityFeed)
 	case feed == "off" && c.Intel.URL+c.Intel.LiveURL != "":
 		out = append(out, "stop downloading the list of known-bad hosts")
+	}
+	switch {
+	case (counted == "on" || counted == "again") && c.Count.URL == "":
+		out = append(out, "count this install once a week: version, system, processor and rough age, no name or ID")
+	case counted == "off" && c.Count.URL != "":
+		out = append(out, "stop counting this install")
 	}
 	switch was := chatState(c); {
 	case chat == "on" && was == "":

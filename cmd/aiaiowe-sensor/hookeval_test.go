@@ -453,6 +453,32 @@ func TestHookEvalIgnoreEnvAllow(t *testing.T) {
 	}
 }
 
+// TestHookEvalReadingSites: -reading-sites counts only where nobody can be asked,
+// and only for WebFetch itself.
+func TestHookEvalReadingSites(t *testing.T) {
+	bin := buildHookEval(t)
+	page := pre("WebFetch", `{"url":"https://en.wikipedia.org/wiki/A_page","prompt":"x"}`)
+	query := pre("WebFetch", `{"url":"https://en.wikipedia.org/wiki/A_page?d=1","prompt":"x"}`)
+	cowork := pre("mcp__workspace__web_fetch", `{"url":"https://en.wikipedia.org/wiki/A_page"}`)
+	curl := pre("Bash", `{"command":"curl https://en.wikipedia.org/wiki/A_page"}`)
+	for _, c := range []struct {
+		event string
+		want  string
+		args  []string
+	}{
+		{page, "allow", []string{"-reading-sites", "-unattended"}},
+		{page, "deny", []string{"-unattended"}},
+		{page, "ask", []string{"-reading-sites"}},
+		{query, "deny", []string{"-reading-sites", "-unattended"}},
+		{cowork, "deny", []string{"-reading-sites", "-unattended"}},
+		{curl, "deny", []string{"-reading-sites", "-unattended"}},
+	} {
+		if dec, _ := decision(t, runWithEnv(t, bin, c.event, nil, c.args...)); dec != c.want {
+			t.Errorf("%v %s: %q, want %q", c.args, c.event, dec, c.want)
+		}
+	}
+}
+
 // TestHookEvalFeedNeverWeakens: without a usable feed every other rule still
 // answers, and an allowed call still passes. What a good feed adds is tested in
 // internal/intel (Newest) and internal/rules (TestIntelMatches).

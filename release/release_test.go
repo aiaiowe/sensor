@@ -88,3 +88,23 @@ func TestScriptsReadable(t *testing.T) {
 		}
 	}
 }
+
+// Everything that install.sh and uninstall.sh do is inside { }, so that sh
+// finds a line that it can't read before it has changed anything.
+func TestInstallerReadFirst(t *testing.T) {
+	for _, s := range []string{"install.sh", "uninstall.sh"} {
+		b, err := os.ReadFile(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var code []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if l != "" && !strings.HasPrefix(l, "#") {
+				code = append(code, l)
+			}
+		}
+		if code[0] != "set -eu" || !strings.HasPrefix(code[1], "{ ") || code[len(code)-1] != "}" {
+			t.Errorf("%s: starts with %q, %q and ends with %q", s, code[0], code[1], code[len(code)-1])
+		}
+	}
+}

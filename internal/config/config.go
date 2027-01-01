@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/aiaiowe/sensor/internal/count"
 	"github.com/aiaiowe/sensor/internal/endpoint"
 	"github.com/aiaiowe/sensor/internal/intel"
 	"github.com/aiaiowe/sensor/internal/knownhosts"
@@ -63,6 +64,9 @@ type Config struct {
 	Rules rules.Config `json:"rules"`
 	SIEM  siem.Config  `json:"siem"`
 	Intel Intel        `json:"intel"`
+	// Count is the weekly count of installs (docs/count.md). Off unless the
+	// installer, or you, put an address in.
+	Count count.Config `json:"count,omitzero"`
 	// Endpoint checks that Anthropic's endpoints are not spoofed
 	// (docs/endpoints.md). On by default, alert only.
 	Endpoint endpoint.Config `json:"endpoint"`
@@ -244,6 +248,9 @@ func (c *Config) Validate() error {
 		if err := intel.CheckURL(c.Intel.LiveURL); err != nil {
 			return fmt.Errorf("config: intel.live_url: %w", err)
 		}
+	}
+	if err := c.Count.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 	if err := c.Endpoint.Validate(); err != nil {
 		return fmt.Errorf("config: %w", err)

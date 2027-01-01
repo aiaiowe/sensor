@@ -124,6 +124,7 @@ cat "$w/old.json" > "$HOME/.aiaiowe/sensor.json"
 "$bin" endpoints -config "$HOME/.aiaiowe/sensor.json" >"$w/out" 2>&1 || fail "the test config does not load"
 if typed wn -from "$w/9.0.1"; then fail "went ahead after no"; fi
 printed "from 0.2.0 to 9.0.1:" "the program is replaced; 0.2.0 is kept" "NEW: it downloads" "the sensor restarts: for a second or two, Claude Code refuses commands" "Go ahead, and restart the sensor now?" "1. The sensor program" "Nothing was changed."
+printed "NEW: count this install once a week" "6. Weekly count of installs" "-no-count"
 if grep -qF "Do you use Claude projects here?" "$w/out"; then fail "asked about project chat after a no"; fi
 answers 0.2.0; cmp -s "$record" "$w/record" || fail "a no wrote to the record"
 ok "in a terminal: a short list, every file after w, and no means no"
@@ -142,7 +143,11 @@ grep -qF "\"dir\": \"$HOME/.aiaiowe/intel\"" "$HOME/.aiaiowe/sensor.json" || fai
 grep -qF "NEW: every 15 minutes from https://feed.aiaiowe.uk/community/" "$w/out" || fail "the installer did not announce the download"
 grep -qx "5. Connection: a check of Anthropic.s own addresses" "$w/out" || fail "the endpoint check has no section of its own"
 recorded "now downloads the threat feed from https://feed.aiaiowe.uk/community/"
+printed "git clean of your home folder or of a folder of the system"
+recorded "new: git clean of the home folder"
 case "$(ls -ln "$record")" in -rw-r--r--*" 0 "*) ;; *) fail "the record is not root's alone to write" ;; esac
+counted() { [ "$("$bin" setup -count-state)" = on ]; }
+if counted; then fail "the weekly count was turned on with nobody there"; fi
 cp "$record" "$w/record"
 inst -from "$w/9.0.1" || fail "the same version again"
 printed "9.0.1 is already running and every file is as it should be. Nothing was changed." "CANARY TEST PASSED" "-repair"
@@ -150,6 +155,7 @@ cmp -s "$record" "$w/record" || fail "nothing to do, but the record changed"
 rm "$HOME/.claude/settings.json"
 typed y -from "$w/9.0.1" || fail "put right"
 printed "This will put these right:" "token is missing or different"
+if counted || grep -q "count this install" "$w/out"; then fail "the count is taken for something to put right"; fi
 if grep -q "the program is not" "$w/out"; then fail "a false alarm"; fi
 printed "The sensor restarts:" "Restart any open Claude Code sessions. Then you are covered."
 inst -repair -from "$w/9.0.1" || fail "-repair"
@@ -159,7 +165,14 @@ recorded "every file was already as it should be"
 ok "the same version again: nothing to do, or only what is wrong; -repair puts every file back"
 ok "upgrade 0.2.0 to 9.0.1; the installer shows a block and writes down what it changed"
 
-inst -from "$w/9.0.2" -policy-helper || fail "upgrade with helper"
+inst -dry-run -from "$w/9.0.2" || fail "dry run of 9.0.2"
+printed "In a terminal, a yes to this list turns it on"
+typed y -from "$w/9.0.2" -policy-helper || fail "upgrade with helper"
+printed "NEW: count this install once a week" "To go on without it: answer n" "To turn it off later: "
+counted || fail "a yes to the list did not turn the count on"
+recorded "now counted once a week"
+"$bin" count | grep -qF "POST https://metrics.aiaiowe.uk/v1/count?v=9.0.2&os=$goos&arch=$goarch&age=0-1w" || fail "count does not show the request"
+[ ! -e "$HOME/.aiaiowe/count.log" ] || fail "a request on the first day"
 answers 9.0.2; grep -q policyHelper "$managed" || fail "no policyHelper"
 if grep -qF "NEW: every" "$w/out"; then fail "an old download called new"; fi
 inst -from "$w/9.0.2" -no-feed || fail "-no-feed"
@@ -170,13 +183,33 @@ inst -from "$w/9.0.2" -feed || fail "-feed"
 grep -qF "$feed" "$HOME/.aiaiowe/sensor.json" || fail "-feed did not turn it on"
 "$bin" check -recent 0 | grep -q "^WIRED " || fail "check does not see the hook behind the policy helper"
 /usr/local/bin/aiaiowe-policy-helper | grep -q managedSettings || fail "helper"
+counted || fail "an upgrade lost the count"
+no_count=/usr/local/libexec/aiaiowe/no-count
+sudo touch "$no_count"
+"$bin" count | grep -qF "off on this machine" || fail "the file does not stop the count"
+inst -from "$w/9.0.2" || fail "the same version with the file"
+printed "Nothing was changed."
+inst -from "$w/9.0.2" -count || fail "-count over the file"
+if ! counted || [ -e "$no_count" ]; then fail "-count left the file"; fi
+printed "That file is there now. -count removes it."
+inst -from "$w/9.0.2" -no-count || fail "-no-count"
+if counted || [ ! -e "$no_count" ]; then fail "-no-count did not turn it off"; fi
+recorded "keeps the weekly count off for everybody on this machine"
+recorded "no longer counted once a week"
+typed y -repair -from "$w/9.0.2" || fail "repair after -no-count"
+if counted; then fail "-no-count did not last"; fi
+inst -from "$w/9.0.2" -yes || fail "-yes after -no-count"
+if counted; then fail "-yes turned the count on"; fi
+inst -from "$w/9.0.2" -count || fail "-count"
+if ! counted || [ -e "$no_count" ]; then fail "-count did not turn it on"; fi
+ok "the weekly count: only after a yes, off with a flag or a file, and it stays off"
 conf=$HOME/.aiaiowe/sensor.json gone=/usr/local/libexec/aiaiowe/no-project-chat
 allowed() { grep -qF "\"$1\"" "$conf"; }
 [ -e "$gone" ] || fail "the no from the first terminal run was not kept"
 sudo rm -f "$gone"
 # Nobody there to ask: not allowed, and the way to allow it is shown.
 inst -repair -from "$w/9.0.2" || fail "repair"
-printed "8. Project chat:" "not allowed. To allow it:" "project threads cannot send you messages; to allow it:"
+printed "9. Project chat:" "not allowed. To allow it:" "project threads cannot send you messages; to allow it:"
 if allowed dynamic:hearthbot || [ -e "$gone" ]; then fail "project chat was decided with nobody there"; fi
 typed yown -repair -from "$w/9.0.2" || fail "no to project chat"
 [ "$(grep -oF "Do you use Claude projects here?" "$w/out" | wc -l)" -eq 3 ] || fail "an unclear answer or a why was taken for a no"
@@ -277,16 +310,33 @@ inst -from "$w/9.0.2" -policy-helper -replace-managed || fail "replace edited se
 grep -q policyHelper "$managed" || fail "-policy-helper -replace-managed dropped the helper"
 if grep -q cleanupPeriodDays "$managed"; then fail "edited settings not replaced"; fi
 answers 9.0.2
+# The record after the last removal. macOS has no tac.
+since_removed() { awk '/removed the sensor/ { t = ""; next } { t = t $0 "\n" } END { printf "%s", t }' "$record"; }
 ok "-policy-helper -replace-managed wires the helper in, even if it was already installed"
 
 sh /usr/local/libexec/aiaiowe/uninstall.sh >"$w/out" 2>&1 || fail uninstall
 recorded "removed the sensor"
 [ -e "$HOME/.aiaiowe/evidence.jsonl" ] || fail "uninstall without -purge deleted the evidence log"
+# A first install that finds Claude Code settings of somebody else ends early.
+# The answers must be kept and written down all the same.
+[ ! -e "$managed" ] || fail "uninstall left $managed"
+echo '{"cleanupPeriodDays": 30}' | sudo tee "$managed" >/dev/null
+if inst -from "$w/9.0.2" -no-count -no-feed; then fail "went on over settings of somebody else"; fi
+if [ ! -e "$no_count" ] || [ ! -e /usr/local/libexec/aiaiowe/no-feed ]; then fail "a no was not kept"; fi
+recorded "but Claude Code is NOT connected yet"
+sh /usr/local/libexec/aiaiowe/uninstall.sh >"$w/out" 2>&1 || fail "uninstall over settings of somebody else"
+if inst -from "$w/9.0.2" -count; then fail "went on over settings of somebody else"; fi
+counted || fail "-count did not turn it on"
+since_removed | grep -qF "now counted once a week at metrics.aiaiowe.uk" || fail "the count is not in the record"
+sh /usr/local/libexec/aiaiowe/uninstall.sh >"$w/out" 2>&1 || fail "second uninstall over settings of somebody else"
+grep -qF '"cleanupPeriodDays": 30' "$managed" || fail "settings of somebody else were changed"
+sudo rm -f "${managed:?}"
+ok "a first install over settings of somebody else keeps the answers and writes them down"
 typed y -from "$w/9.0.2" || fail "first install"
 printed "AIAIOWE sensor 9.0.2. Signature good" "This will:" "use the settings, keys and log you already have" "What you will notice in Claude Code:" "/goal" "each check starts the sensor's program" "can no longer set GOMAXPROCS" "To undo it:     sh /usr/local/libexec/aiaiowe/uninstall.sh" "Then you are covered."
 recorded "Claude Code starts $bin hook-send for each check"
-# The record after the last removal. macOS has no tac.
-since_removed() { awk '/removed the sensor/ { t = ""; next } { t = t $0 "\n" } END { printf "%s", t }' "$record"; }
+printed "count this install once a week"
+since_removed | grep -qF "now counted once a week" || fail "a first install over kept settings does not record the count"
 since_removed | grep -qF "new check: known-bad packages" || fail "a first install does not record the check of package files"
 since_removed | grep -qF "new: the sensor asks before a command stops or removes a program" || fail "a first install does not record the questions about protection"
 answers 9.0.2
@@ -352,6 +402,8 @@ recorded "new check: known-bad packages that the agent adds to files"
 printed "NEW: the sensor asks you about a command that uses a package or" "FOR THIS THE SENSOR READS what web pages, web searches, MCP servers and"
 recorded "new check: a command that uses a package or a repository whose name the agent has only met in text from outside"
 printed "NEW: a project's own settings can no longer choose the shell" "Restart any open Claude Code sessions."
+printed "NEW: git clean of your home folder" "NEW: a question shows an address that a command works out" "(hostname -I), as it is written"
+recorded "draw no question in front of an everyday git command"
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the person's own BASH_ENV was lost"
 grep -qF '"CLAUDE_CODE_SHELL_PREFIX": ""' "$managed" || fail "no pins"
 grep -qF /v0/hook/stop "$managed" || fail "replies are not read"
@@ -365,7 +417,8 @@ printed "Nothing was changed."
 allowed dynamic:hearthbot || fail "a yes on the first upgrade was not kept"
 inst -rollback || fail "rollback to 0.8.1"
 printed "that version's checks do not work with Claude Code's own sandbox on"
-printed "0.8.1 cannot tell the server added when Claude"
+printed "0.8.1 cannot tell the server added when Claude" "stops, because 0.8.1 has no such count"
+recorded "no longer counted once a week: 0.8.1 has no such count"
 recorded "0.8.1 does not work with Claude Code's own sandbox on"
 recorded "can no longer send you messages: 0.8.1"
 printed "Claude Code no longer sends finished replies to the sensor."
@@ -374,6 +427,7 @@ recorded "sends Claude Code's tool calls and prompts to the sensor"
 answers 0.8.1; cmp -s "$managed" "$w/managed.081" || fail "0.8.1's Claude Code settings did not come back"
 inst -rollback || fail "forward to 9.0.1"
 printed "allowed again, as your settings say" "may send you messages again"
+if counted; then fail "the count came back without a yes"; fi
 recorded "may send you messages again (dynamic:hearthbot)"
 recorded "sends Claude Code's tool calls, prompts and finished replies, and what tools bring back, to the sensor"
 answers 9.0.1; grep -qF "\"BASH_ENV\": \"$w/mine.sh\"" "$managed" || fail "the pins did not come back"
@@ -455,6 +509,8 @@ recorded "0.13.0 does not check for commands that leave Claude Code's own sandbo
 printed "0.13.0 does not read Dockerfiles" "0.13.0 does not ask about scrambled JavaScript"
 recorded "0.13.0 does not check for JavaScript that an obfuscator has scrambled"
 recorded "0.13.0 does not check for base images without security fixes"
+printed "0.13.0 refuses git clean of your home folder in fewer forms"
+recorded "0.13.0 refuses git clean of the home folder in fewer forms"
 answers 0.13.0; cmp -s "$managed" "$w/managed.0130" || fail "0.13.0's Claude Code settings did not come back"
 sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
 ok "from 0.13.0, back to it with its own settings"

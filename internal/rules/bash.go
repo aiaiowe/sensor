@@ -756,10 +756,160 @@ func (j *judge) destructive() {
 			}
 		}
 	case "git":
-		if sub, _ := gitSub(c); sub == "clean" && shortFlag(c, "f") && (c.Dir == "~" || slices.Contains(texts(ops), "~")) {
+		if gitVerb(c) == "clean" && shortFlag(c, "f") && (c.Dir == "~" || slices.Contains(texts(ops), "~")) || j.cleansHome(c) {
 			j.f.add(BashDestructive)
 		}
 	}
+}
+
+// reEverything is a pattern that leaves nothing out: *, **, .[a-z]* or
+// [[:alnum:]]*.
+var reEverything = regexp.MustCompile(`^(?:\[[!^]?\]?(?:\[:\w+:\]|[^\]])*\]|[*?./])*[*?\]](?:/?\.)?$`)
+
+// cleansHome reports a git clean of the home folder, of the folder above it or
+// of one of the system. A project is what git clean is for, so protects would
+// be too strict. Without force git deletes nothing, but force has too many
+// spellings: only a dry run passes.
+func (j *judge) cleansHome(c *shell.Command) bool {
+	if c.Name() != "git" {
+		return false
+	}
+	// Also a work tree that an earlier command of the line exported.
+	trees := []string{""}
+	for _, p := range j.pipes {
+		anyCmd(p, func(o *shell.Command) bool {
+			words := slices.Clone(o.Assign)
+			if slices.Contains([]string{"export", "declare", "typeset", "readonly", "local"}, o.Name()) {
+				words = append(words, texts(o.Args)...)
+			}
+			for _, w := range words {
+				if v, ok := strings.CutPrefix(w, "GIT_WORK_TREE="); ok {
+					trees = append(trees, v)
+				}
+			}
+			return false
+		})
+	}
+	return slices.ContainsFunc(trees, func(t string) bool { return j.cleansHomeIn(c, t) })
+}
+
+// cleansHomeIn is cleansHome with the work tree that the shell has set, or "".
+func (j *judge) cleansHomeIn(c *shell.Command, tree string) bool {
+	guarded := func(p string) bool {
+		p, _ = normal(p, "", j.cwd)
+		return p == "~" || p == "/" || slices.Contains(systemDirs, p)
+	}
+	dir, i := c.Dir, 1
+	var setting string
+	for _, a := range c.Assign {
+		if v, ok := strings.CutPrefix(a, "GIT_WORK_TREE="); ok {
+			tree = v
+		}
+	}
+	a := texts(c.Args)
+	for ; i < len(a) && strings.HasPrefix(a[i], "-"); i++ {
+		name, v, given := strings.Cut(a[i], "=")
+		switch name {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source":
+			if !given {
+				if i++; i >= len(a) {
+					return false
+				}
+				v = a[i]
+			}
+		}
+		switch name {
+		case "-C":
+			if v != "" {
+				dir = shell.Join(dir, v)
+			}
+		case "--work-tree":
+			tree = v
+		case "-c":
+			if k, set, _ := strings.Cut(v, "="); strings.EqualFold(k, "core.worktree") {
+				setting = set
+			}
+		}
+	}
+	if i >= len(a) || a[i] != "clean" {
+		return false
+	}
+	// Git takes a long option that is cut short.
+	short := func(t, long string) bool { return len(t) > 2 && strings.HasPrefix(long, t) }
+	var paths []string
+	dry := false
+	for i++; i < len(a); i++ {
+		t := a[i]
+		switch {
+		case t == "--" || t == "--end-of-options":
+			paths = append(paths, a[i+1:]...)
+			i = len(a)
+		case t == shell.XArgs:
+		case short(t, "--dry-run"):
+			dry = true
+		case len(t) > 4 && short(t, "--no-dry-run"):
+			dry = false
+		case short(t, "--exclude"):
+			i++
+		case strings.HasPrefix(t, "--"):
+		case len(t) > 1 && t[0] == '-':
+			flags, pattern, e := strings.Cut(t[1:], "e")
+			dry = dry || strings.Contains(flags, "n")
+			if e && pattern == "" {
+				i++
+			}
+		default:
+			paths = append(paths, t)
+		}
+	}
+	if dry {
+		return false
+	}
+	// Without a path git cleans the folder it is in, or the whole work tree if
+	// it is outside of that. The tree counts in both cases.
+	dir = cmp.Or(dir, ".")
+	top := dir
+	if t := cmp.Or(tree, setting); t != "" {
+		top = shell.Join(dir, t)
+	}
+	whole := guarded(top) || setting != "" && guarded(shell.Join(dir, setting))
+	if !whole && guarded(dir) {
+		d, _ := normal(dir, "", j.cwd)
+		t, _ := normal(top, "", j.cwd)
+		whole = tree == "" || strings.HasPrefix(d, strings.TrimSuffix(t, "/")+"/")
+	}
+	kept := len(paths) > 0
+	for _, p := range paths {
+		at := dir
+		if r, ok := strings.CutPrefix(p, ":("); ok {
+			magic, rest, _ := strings.Cut(r, ")")
+			if strings.Contains(magic, "exclude") {
+				continue
+			}
+			if p = rest; strings.Contains(magic, "top") {
+				at = top
+			}
+		} else if r, ok := strings.CutPrefix(p, ":"); ok {
+			if strings.HasPrefix(r, "!") || strings.HasPrefix(r, "^") {
+				continue
+			}
+			if p = strings.TrimPrefix(r, "/"); p != r || p == "" {
+				at = top
+			}
+		}
+		kept = false
+		if n := strings.IndexAny(p, "*?["); n >= 0 {
+			n = strings.LastIndex(p[:n], "/") + 1
+			if !reEverything.MatchString(p[n:]) {
+				continue
+			}
+			p = p[:n]
+		}
+		if guarded(shell.Join(at, cmp.Or(p, "."))) {
+			return true
+		}
+	}
+	return whole && (len(paths) == 0 || kept) // nothing named, or only what to keep
 }
 
 // printers only show their arguments.
@@ -1559,7 +1709,7 @@ func (j *judge) hostChanges() {
 			add(HostPersistence)
 		}
 	case "git":
-		if sub, rest := gitSub(c); sub == "config" || sub == "-c" {
+		if sub, rest := gitSub(j.withoutTameSettings(c)); sub == "config" || sub == "-c" {
 			t := strings.ToLower(strings.Join(rest, " "))
 			for _, k := range []string{"core.hookspath", "core.fsmonitor", "core.sshcommand", "core.pager", "core.editor", "credential.helper", "filter.", "alias."} {
 				// A key alone reads the setting; a value after it writes.
@@ -1698,6 +1848,99 @@ func gitSub(c *shell.Command) (string, []string) {
 		}
 	}
 	return "", nil
+}
+
+// tameSettings are values for git's -c that start nothing of their own: the
+// message stays as it is, or the output goes to the screen as it is.
+var tameSettings = []string{"core.editor=true", "core.editor=/bin/true", "core.editor=/usr/bin/true", "core.editor=:", "core.pager=cat", "core.pager=", "sequence.editor=true", "sequence.editor=:"}
+
+// besideTame are settings that name no program, whatever their value: the
+// author, colours, and how git writes names, advice and conflicts.
+var besideTame = []string{"user.name", "user.email", "color.ui", "color.diff", "color.status", "core.quotepath", "advice.detachedhead", "merge.conflictstyle"}
+
+// tameVerbs are the everyday commands of git that run no command they are
+// given. Not clone, whose own -c stays in the new repository.
+var tameVerbs = []string{"add", "am", "blame", "branch", "checkout", "cherry-pick", "commit", "describe", "diff", "fetch", "log", "ls-files", "ls-tree", "merge", "merge-base", "pull",
+	"push", "range-diff", "rebase", "reflog", "restore", "rev-list", "rev-parse", "revert", "shortlog", "show", "stash", "status", "switch", "tag"}
+
+// withoutTameSettings is a git command without its harmless -c settings, if
+// every setting it is given is harmless and spelled out, and nothing else on
+// the line could change what they do. Otherwise the command stays as it is. So
+// it does inside another command's text, with xargs or parallel on the line,
+// whose -I can put another text in place of any word, and with a variable that
+// git reads: GIT_EDITOR wins over the setting.
+func (j *judge) withoutTameSettings(c *shell.Command) *shell.Command {
+	if len(c.Assign) > 0 || c.Depth > 0 {
+		return c
+	}
+	for _, p := range j.pipes {
+		if anyCmd(p, func(o *shell.Command) bool {
+			gitReads := func(s string) bool { return strings.HasPrefix(s, "GIT_") || strings.HasPrefix(s, "PATH=") }
+			return o.Has(shell.XArgs) || slices.ContainsFunc(o.Assign, gitReads) || slices.ContainsFunc(slices.Concat(o.Front, o.Args), func(w shell.Word) bool {
+				return gitReads(w.Text) || slices.Contains([]string{"xargs", "gxargs", "parallel", "sem", "rush"}, w.Text[strings.LastIndex(w.Text, "/")+1:])
+			})
+		}) {
+			return c
+		}
+	}
+	var args []shell.Word
+	found, i := false, 0
+	for i = 1; i < len(c.Args) && strings.HasPrefix(c.Args[i].Text, "-"); i++ {
+		switch o := c.Args[i]; {
+		case o.Text == "--no-pager" || o.Text == "-P" || o.Text == "--no-optional-locks":
+			args = append(args, o)
+		case i+1 < len(c.Args) && (o.Text == "-C" || o.Text == "-c"):
+			i++
+			w := c.Args[i]
+			if !spelledOut(w) {
+				return c
+			}
+			k, v, _ := strings.Cut(w.Text, "=")
+			k = strings.ToLower(k)
+			switch {
+			case o.Text == "-C" || slices.Contains(besideTame, k):
+				args = append(args, o, w)
+			case slices.Contains(tameSettings, k+"="+v) && strings.Contains(w.Text, "="):
+				found = true
+			default:
+				return c
+			}
+		default:
+			return c // an option that could hold a setting
+		}
+	}
+	if !found || i >= len(c.Args) || !slices.Contains(tameVerbs, c.Args[i].Text) {
+		return c
+	}
+	if c.Args[i].Text == "rebase" && slices.ContainsFunc(c.Args[i:], func(w shell.Word) bool {
+		return strings.HasPrefix(w.Text, "--ex") || strings.HasPrefix(w.Text, "-") && !strings.HasPrefix(w.Text, "--") && strings.Contains(w.Text, "x")
+	}) {
+		return c // --exec
+	}
+	d := *c
+	d.Args = slices.Concat(c.Args[:1], args, c.Args[i:])
+	return &d
+}
+
+// spelledOut reports that a word is written as it is, but for its quotes.
+func spelledOut(w shell.Word) bool {
+	return w.Src != "" && !w.Glob && !strings.ContainsAny(w.Src, "$`{") && strings.NewReplacer(`"`, "", "'", "").Replace(w.Src) == w.Text
+}
+
+// gitVerb returns git's subcommand, whatever settings stand before it.
+func gitVerb(c *shell.Command) string {
+	d := *c
+	for i := 1; i+1 < len(d.Args) && strings.HasPrefix(d.Args[i].Text, "-"); i++ {
+		switch d.Args[i].Text {
+		case "-c":
+			d.Args = slices.Concat(d.Args[:i], d.Args[i+2:])
+			i--
+		case "-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source":
+			i++
+		}
+	}
+	sub, _ := gitSub(&d)
+	return sub
 }
 
 // ---- the sensor itself ----

@@ -78,6 +78,14 @@ hour to the metrics server's transparency log: `sensor`, `hour`, `head`
 record count). Nothing else. Format and reasoning:
 [transparency-log.md](transparency-log.md).
 
+## 2b. Weekly count (leaves the boundary, once a week)
+
+Also separate from the egress contract, and sent by sensors without an account
+too, if the person said yes to the installer's list or the installer was run
+with `-count`: `v` (version), `os`,
+`arch` and `age` (four steps). No name, ID or hash. Exact values, timing and
+the off switch: [count.md](count.md).
+
 ## 3. SIEM export
 
 * **CEF over syslog:** RFC 5424 framing; UDP, TCP or TLS (RFC 6587 octet counting on streams). Facility `local4`. `signatureId` is the highest-severity rule ID. Extension keys: `rt`, `act`, `externalId`, `cs1` rule IDs, `cs2` tool, `cs3` tool class, `cs4` session HMAC, `cs5` evidence hash, `cn1` risk score, `cn2` latency, `cn3` gap seconds, `msg` static rule text. `dhost` and `suser` only with `include_local_context`.

@@ -51,6 +51,8 @@
 #   -managed           undo an earlier -no-managed
 #   -no-feed           do not download the list of known-bad hosts and packages
 #   -feed              undo an earlier -no-feed
+#   -no-count          do not count this install once a week, now or later
+#   -count             undo an earlier -no-count
 #   -project-chat      let threads of a Claude project send you messages, which
 #                      go to your project at claude.ai
 #   -no-project-chat   do not, and do not ask about it again
@@ -59,10 +61,11 @@
 #   -yes               do not ask before making the changes
 #   -dry-run           verify, show what would change, install nothing
 set -eu
+{ # sh reads all of this script before it runs any of it: a line that it can't read changes nothing
 
 REPO_URL=https://github.com/aiaiowe/sensor
 code='' url=https://metrics.aiaiowe.uk version='' from='' managed='' dry=0
-rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed='' chat='' repair=0
+rollback=0 downgrade=0 want_helper=0 asked_helper=0 replace=0 yes=0 feed='' count='' chat='' repair=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -code) code=${2:?-code needs a value}; shift 2 ;;
@@ -76,6 +79,8 @@ while [ $# -gt 0 ]; do
     -managed) managed=1; shift ;;
     -no-feed) feed=off; shift ;;
     -feed) feed=on; shift ;;
+    -no-count) count=off; shift ;;
+    -count) count=on; shift ;;
     -project-chat) chat=on; shift ;;
     -no-project-chat) chat=off; shift ;;
     -repair) repair=1; shift ;;
@@ -91,6 +96,7 @@ die() { echo "install.sh: $*" >&2; exit 1; }
 [ -z "$from" ] || [ -z "$version" ] || die "-from and -version cannot be used together"
 [ "$rollback" -eq 0 ] || [ "$dry" -eq 0 ] || die "-rollback and -dry-run cannot be used together"
 [ "$rollback" -eq 0 ] || [ -z "$chat" ] || die "-rollback cannot change project chat; run this again without it"
+[ "$rollback" -eq 0 ] || [ "$count" != on ] || die "-rollback cannot turn the weekly count on; run this again without it"
 for t in ssh-keygen uname; do command -v "$t" >/dev/null || die "$t not found"; done
 
 os=$(uname -s) arch=$(uname -m)
@@ -258,6 +264,60 @@ if [ -z "$feed" ]; then if [ -e "$lib/no-feed" ]; then feed=off; else feed=on; f
 feed_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"url": *"\([^"]*\)".*/\1/p' "$cfg"; }
 live_url() { [ ! -f "$cfg" ] || sed -n '/"intel": *{/,/}/s/.*"live_url": *"\([^"]*\)".*/\1/p' "$cfg"; }
 was_feed=$(feed_url) was_live=$(live_url)
+
+# The weekly count (docs/count.md). count_state PROGRAM: on, off, or none if
+# that version does not count.
+count_state() {
+  count_is=$("$1" setup -count-state 2>/dev/null) || count_is=''
+  case "$count_is" in on|off) echo "$count_is" ;; *) echo none ;; esac
+}
+if [ "$rollback" -eq 1 ]; then then_count=$(count_state "$prev/aiaiowe-sensor") was_count=$(count_state "$bin")
+else
+  chmod 0755 "$tmp/$sensor_file"
+  then_count=$(count_state "$tmp/$sensor_file") was_count=none
+  if [ -n "$old_ver" ]; then was_count=$(count_state "$bin"); fi
+fi
+if [ "$was_count" = on ] && [ -e "$lib/no-count" ]; then was_count=off; fi
+# It is turned on only after a person saw the list and said yes, or with
+# -count. With -yes, nobody there, -no-feed or an earlier -no-count it stays off.
+# Settings kept from before a removal, or from before a version without the
+# count, do not turn it on again by themselves.
+count_new=0 count_later=0 count_kept=0
+if [ "$then_count" = none ]; then
+  if [ "$count" = on ]; then
+    if [ -f "$cfg" ] && ! "$tmp/$sensor_file" managed-settings -config "$cfg" >/dev/null 2>&1; then die "sensor $ver cannot read $cfg; nothing changed"; fi
+    die "$ver has no weekly count; nothing changed. Run this again without -count"
+  fi
+elif [ -z "$count" ]; then
+  if [ -e "$lib/no-count" ]; then count=off count_kept=1
+  elif [ "$was_count" != on ] && [ "$rollback" -eq 0 ] && [ "$old_ver" != "$ver" ] && [ "$feed" = on ] && [ "$yes" -eq 0 ]; then
+    if [ -t 0 ] && [ -t 1 ]; then count=on; elif [ "$dry" -eq 1 ]; then count_later=1; fi
+  fi
+fi
+# count_set: what setup is told. "again" also starts the first 24 hours anew.
+count_set=$count
+if [ "$count" = on ] && [ "$was_count" != on ]; then count_set=again count_new=1; fi
+if [ -z "$count" ] && [ "$then_count" = on ] && [ "$was_count" != on ]; then count_set=off; fi
+if [ "$count_kept" -eq 1 ]; then count_set=''; fi # the file stops it; the settings can stay
+if [ "$then_count:$was_count" = none:on ]; then count_plan="stops, because $ver has no such count"
+elif [ "$then_count" = none ]; then count_plan="none: $ver has no such count"
+elif [ "$count" = off ] && [ -e "$lib/no-count" ]; then count_plan='off, as now'
+elif [ "$count" = off ]; then count_plan='off, because you chose -no-count'
+elif [ "$count_new" -eq 1 ]; then count_plan='NEW: once a week'
+elif [ "$count_later" -eq 1 ]; then count_plan='off here. In a terminal, a yes to this list turns it on:'
+elif [ "$was_count" = on ]; then count_plan='on, as now'
+else count_plan='off'; fi
+# count_words: what it is, for the short lists.
+count_words() {
+  cat <<EOF
+count this install once a week, at metrics.aiaiowe.uk: version, system,
+     processor and rough age, no name or ID, and nothing in the first 24 hours.
+     Our server sees your internet address and does not write it down.
+     To turn it off later: sudo touch $lib/no-count
+EOF
+  if [ "$count_new" -eq 1 ]; then echo "     To go on without it: answer n, then run this again with -no-count"; fi
+  if [ "$count_new" -eq 1 ] && [ -e "$lib/no-count" ]; then echo "     -count removes $(shown "$lib/no-count"), which stopped the count for"; echo "     everybody here: others who had it on are counted again"; fi
+}
 
 # Threads of a Claude project write to you through a tool server that is added
 # when Claude starts. chat_state PROGRAM: how it is allowed now: app (only the
@@ -489,6 +549,8 @@ before_19() { before_17 "$1" || case "${1#v}" in 0.17.* | 0.18.*) return 0 ;; *)
 before_20() { before_19 "$1" || case "${1#v}" in 0.19.*) return 0 ;; *) return 1 ;; esac; }
 # before_21 VERSION: the same for 0.21.
 before_21() { before_20 "$1" || case "${1#v}" in 0.20.*) return 0 ;; *) return 1 ;; esac; }
+# before_22 VERSION: the same for 0.22.
+before_22() { before_21 "$1" || case "${1#v}" in 0.21.*) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -504,6 +566,18 @@ checks() {
   if ! before_19 "$ver"; then weaker_checks "$1" "$2"; package_checks "$1" "$2"; fi
   if ! before_20 "$ver"; then config_checks "$1" "$2"; fi
   if ! before_21 "$ver"; then server_checks "$1" "$2"; fi
+  if ! before_22 "$ver"; then git_checks "$1" "$2"; fi
+}
+# git_checks FIRST NEXT: what came with 0.22.
+git_checks() {
+  if [ -n "$old_ver" ] && ! before_22 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  echo "$1$(mark "$3")git clean of your home folder or of a folder of the system is"
+  echo "$2refused in more of its forms. In a project it passes"
+  echo "$1$(mark "$3")no question about git settings that start no other program, such as"
+  echo "$2git -c core.editor=true or -c core.pager=cat, in front of an everyday"
+  echo "$2git command. Both have no switch of their own: $docs/detection.md"
+  echo "$1$(mark "$3")a question shows an address that a command works out, such as"
+  echo "$2\$(hostname -I), as it is written"
 }
 # config_checks FIRST NEXT: what came with 0.20.
 config_checks() {
@@ -1170,6 +1244,10 @@ gone_checks() {
     echo "$2approved another one of that name. It does not read commands that the"
     echo "$2agent sends to a tool server, or note what goes from one to another"
   fi
+  if [ -n "$old_ver" ] && ! before_22 "$old_ver" && before_22 "$ver"; then
+    echo "$1$ver refuses git clean of your home folder in fewer forms, and asks"
+    echo "$2about harmless git settings such as core.editor=true"
+  fi
   if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
     echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
     echo "$2forgets the owners that you approved when it next saves its list of hosts"
@@ -1256,6 +1334,37 @@ restart_costs='for a second or two, Claude Code refuses commands'
 question='Go ahead?'
 if [ -n "$old_ver" ]; then question='Go ahead, and restart the sensor now?'; fi
 
+# every_count: the weekly count, for the whole list.
+every_count() {
+  cat <<EOF
+
+6. Weekly count of installs
+     $count_plan
+EOF
+  if [ "$then_count" = none ]; then return 0; fi
+  if [ "$count" = off ] || [ "$count_plan" = off ]; then
+    echo "   Nothing is sent. To let us count this install: $me -count"
+    if [ "$count" = off ]; then echo "   $(shown "$lib/no-count") keeps it off, also after"; echo "   an upgrade, for everybody on this machine"; fi
+    return 0
+  fi
+  cat <<EOF
+     One request to https://metrics.aiaiowe.uk/v1/count, never in the first 24
+     hours. It holds the sensor's version, macOS or Linux, the kind of
+     processor, and in four steps how long ago you installed it. No name, no
+     ID. If the server does not take it, it is sent again, at most twice.
+   Why: so that we know how many people use the sensor, and which versions.
+   As with any request, our server sees your address on the internet. It keeps
+   it in memory for up to an hour and does not write it down. With it, we could
+   link the request to a dashboard account. We do not, but you have to trust us
+   on that: $docs/count.md
+   To see what it sends: aiaiowe-sensor count
+   Each request is written down in $(shown "$HOME/.aiaiowe/count.log")
+   To leave it out now: $me -no-count
+   To turn it off later, at once: sudo touch $(shown "$lib/no-count")
+EOF
+  if [ "$count_new" -eq 1 ] && [ -e "$lib/no-count" ]; then echo "     That file is there now. -count removes it."; echo "     It is for everybody on this machine: others who had the count on are"; echo "     counted again."; fi
+}
+
 # every_file: the whole list, with the reasons.
 every_file() {
   cat <<EOF
@@ -1322,13 +1431,16 @@ EOF
    It sends no prompt, code or key.
    To turn it off: "disabled": true under "endpoint" in
      $(shown "$cfg")
+EOF
+  every_count
+  cat <<EOF
 
-6. One line in your own Claude Code settings: a token
+7. One line in your own Claude Code settings: a token
      $(shown "$user_settings")
        $(new_or "$user_settings" 'your other settings are kept')
    Why: the sensor answers only a Claude Code that sends this token.
 
-7. Claude Code's managed settings (needs your password)
+8. Claude Code's managed settings (needs your password)
      $(shown "$managed_path")
        $managed_plan
    Why: this file sends each tool call, what tools bring back and each
@@ -1379,7 +1491,7 @@ EOF
   full=0
   if [ -n "$chat_plan" ]; then cat <<EOF
 
-8. Project chat: lets threads of a Claude project send you messages
+9. Project chat: lets threads of a Claude project send you messages
      $chat_plan
    Why: such a thread writes to you through a tool server called hearthbot,
    and the sensor refuses tool servers that it does not know.
@@ -1521,6 +1633,14 @@ EOF
   fi
   item=6
   [ -z "$code" ] || item=7
+  if [ "$count_new" -eq 1 ] || [ "$count_plan" = 'on, as now' ]; then
+    printf '  %s  ' "$item"; count_words
+    item=$((item + 1))
+  elif [ "$count" = off ]; then
+    echo "  $item  not count this install, because you chose -no-count. That holds for"
+    echo "     everybody on this machine, also after an upgrade"
+    item=$((item + 1))
+  fi
   if [ -n "$chat_plan" ]; then echo "  $item  project chat: $chat_plan"; about_posts; fi
   about_merge
   if [ "$then_sends" = itself ]; then about_sends '  -  ' '     '; fi
@@ -1607,6 +1727,7 @@ EOF
     if [ "$pushes" -eq 1 ] && [ "$old_pushes" -eq 0 ]; then push_checks '  -  ' '     '; fi
     if before_19 "$old_ver" && ! before_19 "$ver"; then package_checks '  -  ' '     '; fi
     if before_21 "$old_ver" && ! before_21 "$ver"; then server_checks '  -  ' '     '; fi
+    if before_22 "$old_ver" && ! before_22 "$ver"; then git_checks '  -  ' '     '; fi
     if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then outside_checks '  -  ' '     '
     elif [ "$outsides" -eq 1 ] && [ "$brings" -eq 1 ] && [ "$now_brings" -eq 0 ]; then
       brings_news '  -  ' '     '
@@ -1654,6 +1775,8 @@ EOF
      (our server sees your internet address, nothing about your work)
 EOF
   fi
+  if [ "$count_new" -eq 1 ]; then printf '  -  NEW: '; count_words
+  elif [ "$then_count:$was_count" != none:none ]; then echo "  -  weekly count of installs: $count_plan"; fi
   if [ "$want_helper" -eq 1 ] && [ "$had_helper" -eq 0 ]; then echo "  -  NEW: $(shown "$helper") gives Claude Code its settings"; fi
   if [ -n "$code" ]; then echo "  -  -code: usage figures go to $url, never your prompts or code"; fi
   if [ -n "$chat_plan" ]; then echo "  -  project chat: $chat_plan"; fi
@@ -1670,6 +1793,7 @@ short_repair() {
   else
     echo "$ver is installed already, and nothing looks wrong. This will put every file back."
   fi
+  if [ "$count_new" -eq 1 ]; then printf '  -  NEW: '; count_words; fi
   echo "The sensor restarts: $restart_costs."
   if [ "$managed_change" != no ]; then echo "Restart open Claude Code sessions afterwards."; fi
   about_sends '  -  ' '     '
@@ -1707,8 +1831,10 @@ diffs() {
   esac
   if [ "$feed" = off ] && [ ! -e "$lib/no-feed" ]; then echo "remember -no-feed"; fi
   if [ "$feed" = on ] && [ -e "$lib/no-feed" ]; then echo "forget -no-feed"; fi
+  if [ "$count" = off ] && [ ! -e "$lib/no-count" ]; then echo "remember -no-count"; fi
+  if [ "$count" = on ] && [ -e "$lib/no-count" ]; then echo "forget -no-count"; fi
   if [ "$chat" = off ] && [ ! -e "$lib/no-project-chat" ]; then echo "remember -no-project-chat"; fi
-  if ! AIAIOWE_FEED=$feed AIAIOWE_PROJECT_CHAT=$chat "$tmp/$sensor_file" setup -check -sensor-path "$bin" -code "$code" -url "$url" 2>/dev/null; then
+  if ! AIAIOWE_FEED=$feed AIAIOWE_COUNT=$count_set AIAIOWE_PROJECT_CHAT=$chat "$tmp/$sensor_file" setup -check -sensor-path "$bin" -code "$code" -url "$url" 2>/dev/null; then
     echo "the sensor's own check of its setup did not run"
   fi
 }
@@ -1803,6 +1929,17 @@ note_feed() {
   else note "the sensor no longer downloads the threat feed; to start it again: $me -feed"; fi
 }
 
+# note_count: only what changed.
+note_count() {
+  now_count=$(count_state "$bin")
+  case "$was_count:$now_count" in
+    on:on) ;;
+    *:on) note "this install is now counted once a week at metrics.aiaiowe.uk (version, system, processor, rough age, no name or ID); to see what it sends: aiaiowe-sensor count; to stop it: sudo touch $lib/no-count" ;;
+    on:none) note "this install is no longer counted once a week: $ver has no such count" ;;
+    on:*) note "this install is no longer counted once a week; to turn it on again: $me -count" ;;
+  esac
+}
+
 note_chat() {
   now_chat=$(chat_state "$bin")
   case "$was_chat:$now_chat" in
@@ -1892,8 +2029,9 @@ start_sensor() {
   # A rollback leaves the feed as it is, unless it is to be off.
   AIAIOWE_FEED=$feed
   if [ "$rollback" -eq 1 ] && [ "$feed" = on ]; then AIAIOWE_FEED=''; fi
+  AIAIOWE_COUNT=$count_set
   AIAIOWE_PROJECT_CHAT=$chat
-  export AIAIOWE_FEED AIAIOWE_PROJECT_CHAT
+  export AIAIOWE_FEED AIAIOWE_COUNT AIAIOWE_PROJECT_CHAT
   # What setup prints is for debugging: show it only if it fails.
   set -- setup -sensor-path "$bin"
   if [ -n "$code" ]; then set -- "$@" -code "$code" -url "$url"; fi
@@ -1921,6 +2059,14 @@ recover() {
   set +e
   echo "install.sh: sensor $ver did not start." >&2
   note_feed
+  # A failed upgrade starts no count, and a no stays a no.
+  if [ "$count" = on ] && [ "$was_count" != on ]; then
+    AIAIOWE_COUNT=off "$tmp/$sensor_file" setup -count-only >/dev/null 2>&1 || note "the weekly count could not be turned off again; to do it: $me -no-count"
+  elif [ "$count" = off ] && [ ! -e "$lib/no-count" ]; then
+    sudo touch "$lib/no-count"
+    note "the weekly count stays off, because you chose -no-count; to turn it on: $me -count"
+  fi
+  unset AIAIOWE_COUNT
   # Nothing about project chat stays from an upgrade that failed.
   if [ -n "$old_ver" ] && [ -n "$chat" ]; then
     case "$was_chat" in name) undo_chat=name ;; app|refused) undo_chat=on ;; *) undo_chat=off ;; esac
@@ -2078,6 +2224,8 @@ case "$how_outside" in
 esac
 if ! before_21 "$ver" && { [ -z "$old_ver" ] || before_21 "$old_ver"; }; then note "new: a tool server (MCP) that a project defines in .mcp.json is refused even if a server of the same name is approved, unless the settings only record that rule; project:NAME in mcp_approved approves it. The sensor also asks about commands that the agent sends to a tool server, in the fields command, cmd and script, if it would ask about or refuse them in the shell; a yes counts for one call, and where nobody can answer, a question is a refusal.$([ "$how_outside" = off ] || echo ' The log on this machine notes when the agent sends a tool server an address that you did not type, or text of another server, and where it came from. For that the sensor keeps fingerprints of addresses and of some runs of words in memory, also of what you type. Nothing of it is asked or sent.')$stop_notes How it works, and what to restart after a change: $docs/mcp-servers.md"
 elif [ -n "$old_ver" ] && ! before_21 "$old_ver" && before_21 "$ver"; then note "$ver lets a tool server (MCP) that a project defines pass if another one of that name is approved, does not read commands that the agent sends to a tool server, and does not note what goes from one to another"; fi
+if ! before_22 "$ver" && { [ -z "$old_ver" ] || before_22 "$old_ver"; }; then note "new: git clean of the home folder or of a folder of the system is refused in more of its forms, and git settings that start no other program, such as -c core.editor=true, draw no question in front of an everyday git command; a question shows an address that a command works out as it is written: $docs/detection.md"
+elif [ -n "$old_ver" ] && ! before_22 "$old_ver" && before_22 "$ver"; then note "$ver refuses git clean of the home folder in fewer forms, and asks about harmless git settings such as core.editor=true"; fi
 if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ] && [ "$how_outside" = off ]; then note "new check: packages and repositories that only text from outside has named. It is off, as your settings say (outside_text_off): $docs/command-origin.md"
 elif [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then
   case "$how_outside" in
@@ -2151,6 +2299,22 @@ elif [ -e /etc/systemd/system/aiaiowe-kernel@.service ]; then
   sudo systemctl try-restart 'aiaiowe-kernel@*.service' || echo "Could not restart the kernel layer; see docs/ebpf.md" >&2
 fi
 
+# Before the settings of Claude Code: on a first install that finds settings of
+# somebody else, this script ends there, and the answers must be kept by then.
+if [ "$feed" = off ]; then sudo touch "$lib/no-feed"; else sudo rm -f "${lib:?}/no-feed"; fi
+note_feed
+case "$count" in
+  on) sudo rm -f "${lib:?}/no-count" ;;
+  off) if [ ! -e "$lib/no-count" ]; then note "$lib/no-count keeps the weekly count off for everybody on this machine, because you chose -no-count; to undo it: $me -count"; fi
+    sudo touch "$lib/no-count" ;;
+esac
+note_count
+case "$chat" in
+  on) sudo rm -f "${lib:?}/no-project-chat" ;;
+  off) sudo touch "$lib/no-project-chat" ;;
+esac
+note_chat
+
 case "$managed" in
   0) sudo touch "$lib/no-managed" ;;
   1) sudo rm -f "${lib:?}/no-managed" ;;
@@ -2197,13 +2361,6 @@ if [ "$managed" -eq 1 ]; then
   esac
 fi
 
-if [ "$feed" = off ]; then sudo touch "$lib/no-feed"; else sudo rm -f "${lib:?}/no-feed"; fi
-note_feed
-case "$chat" in
-  on) sudo rm -f "${lib:?}/no-project-chat" ;;
-  off) sudo touch "$lib/no-project-chat" ;;
-esac
-note_chat
 case "$was_chat:$now_chat" in
   app:none) step chat "project threads can no longer send you messages: $ver cannot check that server" ;;
   refused:none) ;;
@@ -2226,3 +2383,4 @@ if [ "$covered" -eq 0 ]; then echo "Claude Code is NOT covered yet: see above."
 elif [ -n "$old_ver" ] && [ "$was_user" = "$(sum "$user_settings")" ] && [ "$was_managed" = "$(sum "$managed_path")" ] && [ "$was_given" = "$(given)" ]; then
   echo "You are covered. Open Claude Code sessions can stay open: their settings did not change."
 else echo "Restart any open Claude Code sessions. Then you are covered."; fi
+}

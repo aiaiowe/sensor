@@ -17,6 +17,7 @@
 //	                                      test accounts and clusters that you named
 //	aiaiowe-sensor project [list | check [DIR] | trust [DIR] | forget [DIR]]
 //	                                      project settings you have accepted
+//	aiaiowe-sensor count                  show what the weekly count sends; sends nothing
 //	aiaiowe-sensor init -dir DIR          create config, keys and token
 //	aiaiowe-sensor serve -config FILE     run the hook endpoint
 //	aiaiowe-sensor managed-settings -config FILE
@@ -113,6 +114,8 @@ func main() {
 		err = cmdProject(os.Args[2:])
 	case "hosts":
 		err = cmdHosts(os.Args[2:])
+	case "count":
+		err = cmdCount(os.Args[2:])
 	case "targets":
 		err = cmdTargets(os.Args[2:])
 	case "contact":
@@ -155,7 +158,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|watch|review|replay|servers|hook-eval|hook-send|hosts|targets|project|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|intel-fetch|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
+	fmt.Fprintln(os.Stderr, "usage: aiaiowe-sensor setup|check|watch|review|replay|servers|hook-eval|hook-send|hosts|targets|project|count|contact|ask|answer|init|serve|kernel|managed-settings|enroll|otel-headers|endpoints|policy-helper|intel-fetch|verify-evidence|verify-intel|verify-policy|verify-receipts|version")
 	os.Exit(2)
 }
 
@@ -417,6 +420,9 @@ func cmdServe(args []string) error {
 	}
 	if err := startPolicy(ctx, c, eng, s, log); err != nil {
 		return err
+	}
+	if err := startCount(ctx, *cfgPath, c, log); err != nil {
+		log.Warn("weekly count not started", "err", err)
 	}
 	usageDone := make(chan struct{})
 	go func() {

@@ -231,6 +231,10 @@ type Config struct {
 	// OwnServers are MCP servers whose answers only the person writes. An
 	// organisation policy ignores them.
 	OwnServers []string `json:"own_mcp_servers,omitempty"`
+	// ReadingSites lets WebFetch read the readingSites. Only hook-eval sets
+	// it, for a session where nobody can answer a question; it can't be set
+	// in a config file.
+	ReadingSites bool `json:"-"`
 }
 
 // Hit is one rule match.
@@ -713,7 +717,13 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		e.checkScripts(st, in.Env, r, facts.cmds, in.CWD, cmd, look)
 		e.checkPushes(st, r, look)
 	case in.ToolName == "WebFetch":
-		e.checkHosts(st, r, urlHosts(str("url")))
+		hosts := urlHosts(str("url"))
+		if st.cfg.ReadingSites && readingAddress(str("url")) {
+			// Still a destination: the threat feed reads this list.
+			r.DestHosts = append(r.DestHosts, hosts...)
+			break
+		}
+		e.checkHosts(st, r, hosts)
 	case in.ToolName == "WebSearch":
 		// No destination host; recorded for volume and cost only.
 	case strings.HasPrefix(in.ToolName, "mcp__"):
