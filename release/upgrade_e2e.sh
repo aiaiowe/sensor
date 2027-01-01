@@ -145,6 +145,7 @@ grep -qx "5. Connection: a check of Anthropic.s own addresses" "$w/out" || fail 
 recorded "now downloads the threat feed from https://feed.aiaiowe.uk/community/"
 printed "git clean of your home folder or of a folder of the system"
 recorded "new: git clean of the home folder"
+recorded "new: a command that env -C, sudo -D or systemd-run starts"
 case "$(ls -ln "$record")" in -rw-r--r--*" 0 "*) ;; *) fail "the record is not root's alone to write" ;; esac
 counted() { [ "$("$bin" setup -count-state)" = on ]; }
 if counted; then fail "the weekly count was turned on with nobody there"; fi
@@ -511,6 +512,7 @@ recorded "0.13.0 does not check for JavaScript that an obfuscator has scrambled"
 recorded "0.13.0 does not check for base images without security fixes"
 printed "0.13.0 refuses git clean of your home folder in fewer forms"
 recorded "0.13.0 refuses git clean of the home folder in fewer forms"
+recorded "0.13.0 does not look at the folder that env -C"
 answers 0.13.0; cmp -s "$managed" "$w/managed.0130" || fail "0.13.0's Claude Code settings did not come back"
 sh "$top/release/uninstall.sh" -purge >"$w/out" 2>&1 || fail "uninstall -purge"
 ok "from 0.13.0, back to it with its own settings"

@@ -268,6 +268,14 @@ func TestPushedNotRead(t *testing.T) {
 	if a, _ := pushAnswer(inFolder(e, dir, "git push")); a != "" {
 		t.Error("asks without a reason")
 	}
+	// Reading where a name leads moves nothing. Two names, or what may become
+	// two, do.
+	if a, found := pushAnswer(inFolder(e, dir, "for r in a b; do git symbolic-ref -q \"refs/remotes/$r/HEAD\"; done; git push")); a != "" {
+		t.Errorf("a read of a name: %q %q", a, found)
+	}
+	for _, c := range []string{"git symbolic-ref -q $X; git push", "git symbolic-ref \"$X\"; git push", "git symbolic-ref refs/x/$X; git push", "git symbolic-ref \"refs/x/$X\" \"refs/heads/$Y\"; git push", "git symbolic-ref \"refs/x/${X[@]}\"; git push", "git symbolic-ref -d \"refs/x/$X\"; git push"} {
+		wantPush(t, e, dir, c, "ask", "NOT READ")
+	}
 	// Half an object.
 	h := runGit(t, dir, "rev-parse", "HEAD:a")
 	p := filepath.Join(dir, ".git", "objects", h[:2], h[2:])

@@ -551,6 +551,8 @@ before_20() { before_19 "$1" || case "${1#v}" in 0.19.*) return 0 ;; *) return 1
 before_21() { before_20 "$1" || case "${1#v}" in 0.20.*) return 0 ;; *) return 1 ;; esac; }
 # before_22 VERSION: the same for 0.22.
 before_22() { before_21 "$1" || case "${1#v}" in 0.21.*) return 0 ;; *) return 1 ;; esac; }
+# before_23 VERSION: the same for 0.23.
+before_23() { before_22 "$1" || case "${1#v}" in 0.22.*) return 0 ;; *) return 1 ;; esac; }
 # checks FIRST NEXT: the checks that need no file or setting of their own, as a
 # list. FIRST starts an item, NEXT its other lines.
 checks() {
@@ -567,6 +569,22 @@ checks() {
   if ! before_20 "$ver"; then config_checks "$1" "$2"; fi
   if ! before_21 "$ver"; then server_checks "$1" "$2"; fi
   if ! before_22 "$ver"; then git_checks "$1" "$2"; fi
+  if ! before_23 "$ver"; then start_checks "$1" "$2"; fi
+}
+# start_checks FIRST NEXT: what came with 0.23.
+start_checks() {
+  if [ -n "$old_ver" ] && ! before_23 "$old_ver"; then set -- "$1" "$2" 1; else set -- "$1" "$2" 0; fi
+  echo "$1$(mark "$3")a command that env -C, sudo -D or systemd-run starts in another folder"
+  echo "$2is judged in that folder too, for deletes, git clean and protected"
+  echo "$2files. So env -C ~ git clean -fdx is refused, as it is after cd ~"
+  echo "$1$(mark "$3")a command behind short options in one word, such as sudo -nu NAME or"
+  echo "$2timeout -vk 5, is checked like the command alone. So"
+  echo "$2sudo -nu app kubectl apply now asks. Where nobody can answer, as with"
+  echo "$2claude -p, it is refused. Both have no switch of their own:"
+  echo "$2$docs/detection.md"
+  echo "$1$(mark "$3")no question about a push because of the git plugin of Oh My Zsh"
+  echo "$1$(mark "$3")if you send findings to a SIEM with include_local_context, a host is"
+  echo "$2named only if it has the form of a name or an IP address"
 }
 # git_checks FIRST NEXT: what came with 0.22.
 git_checks() {
@@ -1248,6 +1266,12 @@ gone_checks() {
     echo "$1$ver refuses git clean of your home folder in fewer forms, and asks"
     echo "$2about harmless git settings such as core.editor=true"
   fi
+  if [ -n "$old_ver" ] && ! before_23 "$old_ver" && before_23 "$ver"; then
+    echo "$1$ver does not look at the folder that env -C, sudo -D or systemd-run"
+    echo "$2names for a command, does not check a command behind short options in"
+    echo "$2one word, such as sudo -nu NAME, and can ask about a push because of"
+    echo "$2the git plugin of Oh My Zsh"
+  fi
   if [ "$owners" -eq 0 ] && [ "$old_owners" -eq 1 ]; then
     echo "$1$ver does not ask before code goes to a new owner, as with git push. It"
     echo "$2forgets the owners that you approved when it next saves its list of hosts"
@@ -1728,6 +1752,7 @@ EOF
     if before_19 "$old_ver" && ! before_19 "$ver"; then package_checks '  -  ' '     '; fi
     if before_21 "$old_ver" && ! before_21 "$ver"; then server_checks '  -  ' '     '; fi
     if before_22 "$old_ver" && ! before_22 "$ver"; then git_checks '  -  ' '     '; fi
+    if before_23 "$old_ver" && ! before_23 "$ver"; then start_checks '  -  ' '     '; fi
     if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then outside_checks '  -  ' '     '
     elif [ "$outsides" -eq 1 ] && [ "$brings" -eq 1 ] && [ "$now_brings" -eq 0 ]; then
       brings_news '  -  ' '     '
@@ -2226,6 +2251,8 @@ if ! before_21 "$ver" && { [ -z "$old_ver" ] || before_21 "$old_ver"; }; then no
 elif [ -n "$old_ver" ] && ! before_21 "$old_ver" && before_21 "$ver"; then note "$ver lets a tool server (MCP) that a project defines pass if another one of that name is approved, does not read commands that the agent sends to a tool server, and does not note what goes from one to another"; fi
 if ! before_22 "$ver" && { [ -z "$old_ver" ] || before_22 "$old_ver"; }; then note "new: git clean of the home folder or of a folder of the system is refused in more of its forms, and git settings that start no other program, such as -c core.editor=true, draw no question in front of an everyday git command; a question shows an address that a command works out as it is written: $docs/detection.md"
 elif [ -n "$old_ver" ] && ! before_22 "$old_ver" && before_22 "$ver"; then note "$ver refuses git clean of the home folder in fewer forms, and asks about harmless git settings such as core.editor=true"; fi
+if ! before_23 "$ver" && { [ -z "$old_ver" ] || before_23 "$old_ver"; }; then note "new: a command that env -C, sudo -D or systemd-run starts in another folder is judged in that folder too, for deletes, git clean and protected files; a command behind short options in one word, such as sudo -nu NAME or timeout -vk 5, is checked like the command alone, and where nobody can answer, a question is a refusal; no question about a push because of the git plugin of Oh My Zsh; the SIEM export names a host only if it has the form of a name or an IP address: $docs/detection.md"
+elif [ -n "$old_ver" ] && ! before_23 "$old_ver" && before_23 "$ver"; then note "$ver does not look at the folder that env -C, sudo -D or systemd-run names for a command, does not check a command behind short options in one word, such as sudo -nu NAME, and can ask about a push because of the git plugin of Oh My Zsh"; fi
 if [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ] && [ "$how_outside" = off ]; then note "new check: packages and repositories that only text from outside has named. It is off, as your settings say (outside_text_off): $docs/command-origin.md"
 elif [ "$outsides" -eq 1 ] && [ "$old_outsides" -eq 0 ]; then
   case "$how_outside" in

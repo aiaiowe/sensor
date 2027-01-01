@@ -485,7 +485,7 @@ func (l *gitLine) prepares(g *gitCall, verb string, c *shell.Command) {
 		m.odd = m.odd || slices.ContainsFunc(g.args, func(w shell.Word) bool { return !isLiteral(w) || w.Text == "-w" })
 	case "symbolic-ref":
 		ops, flags := splitArgs(g.args, []string{"-m"})
-		m.odd = m.odd || len(ops) != 1 || !isLiteral(ops[0]) || says(flags, "-d", "--delete")
+		m.odd = m.odd || len(ops) != 1 || !isLiteral(ops[0]) && !oneRef(ops[0]) || says(flags, "-d", "--delete")
 	case "replace", "bundle":
 		ops, flags := splitArgs(g.args, []string{"--format"})
 		quiet := verb == "replace" && (len(ops) == 0 || says(flags, "-l", "--list")) || verb == "bundle" && len(ops) > 0 && slices.Contains([]string{"create", "verify", "list-heads"}, ops[0].Text)
@@ -1879,4 +1879,10 @@ func (s *pushScan) uncommitted(common string, repo *gitread.Repo) error {
 		}
 	}
 	return nil
+}
+
+// oneRef reports "refs/remotes/$remote/HEAD": with the quotes it stays one
+// word, and no variable can make an option of it.
+func oneRef(w shell.Word) bool {
+	return inQuotes(w, '"') && strings.HasPrefix(w.Src, `"refs/`) && !reWordList.MatchString(w.Src)
 }

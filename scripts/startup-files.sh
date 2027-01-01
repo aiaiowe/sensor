@@ -22,7 +22,7 @@ get() {
 }
 pids=
 get .nvm nvm-sh/nvm 2c3c81460220c3164d991cfcd68f130dc85e25e2 & pids="$pids $!"
-get .oh-my-zsh ohmyzsh/ohmyzsh 85eb471f60886ff4344dc7ede65b247640ccb287 & pids="$pids $!"
+get .oh-my-zsh ohmyzsh/ohmyzsh 632ed7fc4db05c69070e0aae261a16c0401ce89a & pids="$pids $!"
 get .pyenv pyenv/pyenv d6a923f58d9485b3302df1a9dafa1364cca30d41 & pids="$pids $!"
 get .rbenv rbenv/rbenv 305403b95d9676f60218904ea7bdd33694ba366e & pids="$pids $!"
 get .asdf asdf-vm/asdf f00f759f3d8d405468d0071310a91b8f5a9c3798 & pids="$pids $!"

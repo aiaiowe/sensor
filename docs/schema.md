@@ -88,7 +88,7 @@ the off switch: [count.md](count.md).
 
 ## 3. SIEM export
 
-* **CEF over syslog:** RFC 5424 framing; UDP, TCP or TLS (RFC 6587 octet counting on streams). Facility `local4`. `signatureId` is the highest-severity rule ID. Extension keys: `rt`, `act`, `externalId`, `cs1` rule IDs, `cs2` tool, `cs3` tool class, `cs4` session HMAC, `cs5` evidence hash, `cn1` risk score, `cn2` latency, `cn3` gap seconds, `msg` static rule text. `dhost` and `suser` only with `include_local_context`.
+* **CEF over syslog:** RFC 5424 framing; UDP, TCP or TLS (RFC 6587 octet counting on streams). Facility `local4`. `signatureId` is the highest-severity rule ID. Extension keys: `rt`, `act`, `externalId`, `cs1` rule IDs, `cs2` tool, `cs3` tool class, `cs4` session HMAC, `cs5` evidence hash, `cn1` risk score, `cn2` latency, `cn3` gap seconds, `msg` static rule text. `dhost` (the first host that has the form of a name or an IP address; where a command could not be read to its end, this can be a word from it, such as a file name) and `suser` only with `include_local_context`.
 * **OCSF JSON:** Detection Finding, `class_uid` 2004, `type_uid` 200401, OCSF 1.3. `severity_id` from risk score (≥80 critical, ≥60 high, ≥40 medium, ≥20 low). `action_id` 1 allowed, 2 denied, 99 escalated. The full egress record sits in `unmapped`.
 * **Webhook:** OCSF JSON over HTTPS. Header `X-AIAIOWE-Signature: sha256=HEX(HMAC-SHA256(secret, timestamp + "." + body))`, `X-AIAIOWE-Timestamp` in Unix seconds. Receivers should reject timestamps older than 5 minutes.
 

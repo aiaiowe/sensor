@@ -613,6 +613,13 @@ func Unwrap(args []Word) []Word {
 // is kept as a trailing marker because its input matters: see XArgs.
 // assign holds the NAME=value words given to env or sudo.
 func unwrap(args []Word) (rest []Word, assign []string) {
+	rest, assign, _ = unwrapIn(args)
+	return rest, assign
+}
+
+// unwrapIn is unwrap, and returns the folders that the wrappers change to, each
+// seen from the one before.
+func unwrapIn(args []Word) (rest []Word, assign, folders []string) {
 	viaXargs, brace := false, false
 	for len(args) > 0 {
 		if !args[0].Quoted {
@@ -662,6 +669,7 @@ func unwrap(args []Word) (rest []Word, assign []string) {
 			break
 		}
 		rest := args[1:]
+		folder := "" // the last one counts
 		for len(rest) > 0 {
 			t := rest[0].Text
 			if n, _, ok := strings.Cut(t, "="); ok && isName(n) && (name == "env" || name == "sudo") {
@@ -676,9 +684,19 @@ func unwrap(args []Word) (rest []Word, assign []string) {
 			if t == "--" {
 				break
 			}
-			if len(rest) > 0 && (len(t) == 2 && strings.Contains(flags, t[1:]) || name == "xargs" && lastTakes(t, flags) || name == "screen" && strings.HasSuffix(t, "S") || name == "xargs" && t == "-i" && rest[0].Text == "{}" || longValue[t] && name != "systemd-run") {
+			next := ""
+			if len(rest) > 0 {
+				next = rest[0].Text
+			}
+			if f := startFolder(name, flags, t, next); f != "" {
+				folder = f
+			}
+			if len(rest) > 0 && (len(t) == 2 && strings.Contains(flags, t[1:]) || slices.Contains(together, name) && lastTakes(t, flags) || name == "env" && len(t) > 2 && strings.HasPrefix("--chdir", t) || name == "sudo" && len(t) > 4 && strings.HasPrefix("--chdir", t) || name == "screen" && strings.HasSuffix(t, "S") || name == "xargs" && t == "-i" && rest[0].Text == "{}" || longValue[t] && name != "systemd-run" || name == "systemd-run" && t == "--working-directory") {
 				rest = rest[1:]
 			}
+		}
+		if folder != "" {
+			folders = append(folders, folder)
 		}
 		if operand[name] && len(rest) > 0 {
 			rest = rest[1:]
@@ -700,7 +718,7 @@ func unwrap(args []Word) (rest []Word, assign []string) {
 	if viaXargs {
 		args = append(append([]Word{}, args...), Word{Text: XArgs})
 	}
-	return args, assign
+	return args, assign, folders
 }
 
 // front is what unwrap dropped of args in front of kept.
@@ -720,6 +738,54 @@ func later(args, kept []Word) bool {
 	return i >= 0 && slices.ContainsFunc(args[i:], func(w Word) bool {
 		return strings.HasPrefix(w.Text, "--on-") || strings.HasPrefix(w.Text, "--timer-property")
 	})
+}
+
+// together are wrappers whose short options are often written as one word.
+var together = []string{"xargs", "env", "sudo", "doas", "timeout", "nice", "ionice"}
+
+// runsIn is the folder that a command starts in when the shell is in dir: env
+// -C, sudo -D and systemd-run --working-directory name another one. dropped are
+// the words in front of the command, which unwrap reads once more, so that the
+// value of another option is not taken for a folder.
+func runsIn(dir string, dropped []Word) string {
+	if !slices.ContainsFunc(dropped, func(w Word) bool { return strings.HasPrefix(w.Text, "-") }) {
+		return dir
+	}
+	_, _, folders := unwrapIn(append(slices.Clone(dropped), Word{Text: "x"}))
+	for _, f := range folders {
+		dir = Join(dir, f)
+	}
+	return dir
+}
+
+// startFolder is the folder that the option t of a wrapper names, if it does.
+// next is the word after it.
+func startFolder(wrapper, flags, t, next string) string {
+	long, v, eq := strings.Cut(t, "=")
+	switch wrapper {
+	case "systemd-run":
+		if long != "--working-directory" {
+			return ""
+		}
+	case "env", "sudo":
+		if strings.HasPrefix(t, "--") {
+			if len(long) < 3 || wrapper == "sudo" && len(long) < 5 || !strings.HasPrefix("--chdir", long) {
+				return ""
+			}
+			break
+		}
+		k := strings.IndexAny(t, flags)
+		if k < 0 || t[k] != map[string]byte{"env": 'C', "sudo": 'D'}[wrapper] {
+			return ""
+		}
+		v, eq = t[k+1:], k+1 < len(t)
+	default:
+		return ""
+	}
+	if !eq {
+		return next
+	}
+	return v
 }
 
 // lastTakes says that the last of several short options written together takes

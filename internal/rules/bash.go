@@ -38,6 +38,10 @@ type bashFacts struct {
 	// visible is the command without message text (commit messages, search
 	// patterns, documents written by here-doc), for the text rules.
 	visible string
+	// contacts are the hosts that something other than a plain download names.
+	contacts []string
+	// beside: there is a plain download, but not with what else is on the line.
+	beside bool
 	// bomb is set when a fork bomb is the only reason for BashDestructive.
 	bomb bool
 	// apps is set when a link for another app, or a message to somebody,
@@ -114,6 +118,8 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp, parse func(string) (
 	runs := slices.ContainsFunc(cmds, func(c shell.Command) bool { return runsShellText(&c) })
 	line := newKeyLine(cmd, cmds)
 	boxed := inContainers(cmds)
+	bare := bareLine(cmd)
+	var got []string // by plain downloads
 	for i := range cmds {
 		c := &cmds[i]
 		in := judge{f: &f, c: c, line: line, cwd: cwd, pipes: byPipe, runsShell: runs, boxed: boxed[i]}
@@ -158,10 +164,24 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp, parse func(string) (
 		}
 		imports.add(c)
 		vis.WriteString(" ;")
-		for _, h := range commandHosts(c, words) {
+		hosts := commandHosts(c, words)
+		var plain []string
+		if len(hosts) > 0 {
+			plain = plainDownload(c)
+			got = append(got, plain...)
+			plain = append(append(plain, fetchedHosts(c)...), saidHosts(c, cmds, bare)...)
+		}
+		for _, h := range hosts {
 			f.hosts = appendUnique(f.hosts, h)
+			if !slices.Contains(plain, h) {
+				f.contacts = appendUnique(f.contacts, h)
+			}
 		}
 	}
+	if len(f.contacts) < len(f.hosts) && !downloadsOpen(cmd, cwd, cmds) {
+		f.contacts = f.hosts
+	}
+	f.beside = slices.ContainsFunc(got, func(h string) bool { return slices.Contains(f.contacts, h) })
 	downloadThenRun(&f, cmds)
 	decodeThenRun(&f, cmds, byPipe, cwd)
 	f.visible = vis.String() + imports.text.String()
@@ -175,6 +195,7 @@ func inspectBash(cmd, cwd string, protected *regexp.Regexp, parse func(string) (
 		for _, h := range textHosts(cmd) {
 			f.hosts = appendUnique(f.hosts, h)
 		}
+		f.contacts = f.hosts
 	} else if imports.near != "" {
 		f.unread = &shell.UnreadError{Near: imports.near}
 		f.unverified = true

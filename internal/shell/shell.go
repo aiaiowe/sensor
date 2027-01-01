@@ -110,8 +110,8 @@ type Command struct {
 	body, prints string
 	// ignores says that it does not read its input.
 	ignores bool
-	// Again says that the next command is this one without the A=b in front:
-	// see behindAssign.
+	// Again says that the next command is this one without the A=b in front (see
+	// behindAssign), or in the folder that env -C names.
 	Again bool
 	// Second says that it is from a second reading, which follows what a block
 	// sets, and Redone that such a reading of it is there too: see withBlocks.
@@ -2083,6 +2083,12 @@ func (l *lexer) end(piped bool) error {
 	}
 	l.p.blockSets(all, c.Args, !piped && l.stage == 0 && !(l.i > 1 && l.s[l.i-1] == '&' && l.s[l.i-2] != '&'))
 	again, both := behindAssign(&c)
+	if d := runsIn(l.dir, c.Front); d != l.dir && !both {
+		// We can read the folder wrong, or not at all (env -C "$d"). So the
+		// command is judged in both, and the second can only add answers.
+		again, both = c, true
+		again.Args, again.Assign, again.Subs, again.Dir = slices.Clone(c.Args), slices.Clone(c.Assign), slices.Clone(c.Subs), d
+	}
 	if both && l.p.more >= l.p.commands {
 		both = false
 		l.p.limit = true

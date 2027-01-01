@@ -6,10 +6,12 @@ package siem
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +87,21 @@ func TestWebhookSigned(t *testing.T) {
 		t.Fatal("webhook not called")
 	}
 	x.Close()
+}
+
+// TestOnlyHostNamesLeave: a piece of a command in the list of hosts stays here.
+func TestOnlyHostNamesLeave(t *testing.T) {
+	x := &Exporter{q: make(chan *Finding, 1), cfg: Config{IncludeLocalContext: true}}
+	f := finding()
+	f.DestHosts = []string{"$(cat notes | head", "a b.example", "x.example/path", "(unreadable)", "", "-o", "fe80::1%a b c", "docs.example", "192.0.2.1", "2001:db8::1"}
+	x.Submit(f)
+	got := <-x.q
+	if want := []string{"docs.example", "192.0.2.1", "2001:db8::1"}; !slices.Equal(got.DestHosts, want) {
+		t.Errorf("hosts %q, want %q", got.DestHosts, want)
+	}
+	if h := OCSF(got, "0.1.0")["dst_endpoint"]; fmt.Sprint(h) != "map[hostname:docs.example]" {
+		t.Errorf("the finding names %v", h)
+	}
 }
 
 func TestQueueNeverBlocks(t *testing.T) {

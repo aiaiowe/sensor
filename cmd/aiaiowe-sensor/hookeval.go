@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,6 +86,7 @@ func cmdHookEval(args []string) error {
 	ignoreEnvAllow := fs.Bool("ignore-env-allow", false, "ignore the AIAIOWE_EGRESS_ALLOW environment variable; take the owner's extra hosts only from -egress-allow-file")
 	egressAllowFile := fs.String("egress-allow-file", "", "read the owner's extra allowed hosts from this file (a full path, where the agent cannot write; comma, space or newline separated; a # begins a comment)")
 	readingSites := fs.Bool("reading-sites", false, "where no person can answer: let WebFetch read pages of a short built-in list of well-known sites, such as Wikipedia; has no effect where a person can be asked")
+	openEgress := fs.Bool("open-egress", false, "where no person can answer: let WebFetch read, and a plain curl or wget download, a page of any public site that is not on the threat feed. The address and the headers can carry what the agent knows to that site. Needs -intel-dir; without a feed of the last 45 days only WebFetch is open, for the sites of -reading-sites. Has no effect where a person can be asked")
 	var intelDirs []string
 	fs.Func("intel-dir", "check hosts and packages against the signed threat feed in this folder (a full path; repeat it to use the newest of several)", func(d string) error {
 		intelDirs = append(intelDirs, d)
@@ -153,15 +155,24 @@ func cmdHookEval(args []string) error {
 		return denyUnreadable("AIAIOWE guard found no command to check, so it blocked this call.")
 	}
 
-	// Only Claude Code's own WebFetch: Cowork's fetch runs in the session's own
-	// machine, which can reach more than public sites.
+	var feed *intel.Feed
+	now := time.Now()
+	if len(intelDirs) > 0 && !noFeedNeeded[in.ToolName] {
+		feed = feedFrom(intelDirs)
+	}
+	// Only Claude Code's own tools: Cowork's run in the session's own machine,
+	// which can reach more than public sites. With an old feed, a site that
+	// turned bad since would pass.
+	open := *openEgress && unatt && (in.ToolName == "WebFetch" || in.ToolName == "Bash")
+	fresh := freshFeed(feed, now)
 	e, err := rules.New(rules.Config{EgressAllow: egressAllow(*egressAllowFile, *ignoreEnvAllow),
-		ReadingSites: *readingSites && unatt && in.ToolName == "WebFetch"})
+		ReadingSites: (*readingSites || *openEgress) && unatt && in.ToolName == "WebFetch",
+		AnyPage:      open && fresh})
 	if err != nil {
 		return denyUnreadable("AIAIOWE guard could not start its checker, so it blocked this call.")
 	}
-	if len(intelDirs) > 0 && !noFeedNeeded[in.ToolName] {
-		e.SetIntel(feedFrom(intelDirs))
+	if feed != nil {
+		e.SetIntel(intel.NewSet(feed, now))
 	}
 	res := e.Evaluate(&in)
 	if pose := posing.Call(&in); pose != "" && res.Action < rules.ActionDeny {
@@ -192,11 +203,19 @@ func cmdHookEval(args []string) error {
 	if unatt && res.Action == rules.ActionAsk {
 		decision = rules.ActionDeny.String()
 	}
+	reason := notice.Model(&in, res, decision)
+	if open && !fresh && slices.ContainsFunc(res.Hits, func(h rules.Hit) bool { return h.RuleID == rules.EgressUnknownHost }) {
+		reason += " Page reads and plain downloads from other sites are closed for now, because the threat feed is missing or more than 45 days old."
+	}
+	if open && fresh && onlyTheForm(&res) {
+		// Without this, "do not retry" and the open form contradict each other.
+		reason = strings.TrimSuffix(reason, notice.NoRetry) + openForms[res.DownloadShut] + " Try nothing else to reach it: tell the user instead."
+	}
 	out := hook.PreToolUseOutput{
 		HookSpecificOutput: hook.PreToolUseDecision{
 			HookEventName:            hook.EventPreToolUse,
 			PermissionDecision:       decision,
-			PermissionDecisionReason: notice.Model(&in, res, decision) + versionSuffix(),
+			PermissionDecisionReason: reason + versionSuffix(),
 		},
 	}
 	// Nobody reads the plain-text notice in unattended mode; the model-facing
@@ -214,6 +233,35 @@ func cmdHookEval(args []string) error {
 // feed takes about 0.15 seconds, so they go without.
 var noFeedNeeded = map[string]bool{"Read": true, "Grep": true, "Glob": true, "WebSearch": true}
 
+// openFeedAge is how old the feed may be for -open-egress. A plugin carries a
+// copy that is as old as the plugin, and some networks can't fetch a newer one.
+const openFeedAge = 45 * 24 * time.Hour
+
+func freshFeed(f *intel.Feed, now time.Time) bool {
+	return f != nil && now.Sub(f.Issued) <= openFeedAge
+}
+
+// openForms tell the model what -open-egress does allow, by what closed the
+// download, so that it doesn't give up on a page that it may read.
+var openForms = map[rules.Shut]string{
+	0: " One other form is allowed: this site may be read with WebFetch, or with a plain curl or wget as a command of its own, with the address and the headers spelled out, over http or https on the usual port and without a login in the address. If yours already was like that, this site stays closed." + onlyReading,
+	rules.ShutByLine: " The download itself is allowed, but not together with what else is on this line, which could change what curl or wget does or run what it gets." +
+		" Run the download as a command of its own, or read the site with WebFetch." + onlyReading,
+	rules.ShutBySettings: " Plain downloads are closed here, because a file with settings or logins in the home folder (such as .curlrc, .wgetrc or .netrc) can make each of them send more. Leave that file alone. This site may be read with WebFetch." + onlyReading,
+}
+
+const onlyReading = " Do that only if reading or downloading the page is all you want, and put nothing of your own into the address or the headers."
+
+// onlyTheForm reports a call that was stopped for an unknown public site and
+// for nothing else.
+func onlyTheForm(res *rules.Result) bool {
+	return len(res.NewHosts) > 0 &&
+		!slices.ContainsFunc(res.NewHosts, func(h string) bool { return !rules.PublicName(h) }) &&
+		!slices.ContainsFunc(res.Hits, func(h rules.Hit) bool {
+			return h.Action >= rules.ActionAsk && h.RuleID != rules.EgressUnknownHost
+		})
+}
+
 // feedTime is how long hook-eval waits for the feed. Claude Code gives a hook 5
 // seconds or more, and the rules need some of them.
 const feedTime = 2 * time.Second
@@ -221,7 +269,7 @@ const feedTime = 2 * time.Second
 // feedFrom is the newest feed in the folders, or nil. A feed that is missing or
 // fails a check costs only its own answers: every other rule still judges the
 // call, as it does without -intel-dir.
-func feedFrom(dirs []string) *intel.Set {
+func feedFrom(dirs []string) *intel.Feed {
 	now := time.Now()
 	roots, err := intel.Roots()
 	if err != nil {
@@ -257,7 +305,7 @@ wait:
 	if best == nil {
 		return nil
 	}
-	return intel.NewSet(&best.Feed, now)
+	return &best.Feed
 }
 
 // cmdIntelFetch downloads the threat feed once and keeps it in a folder that

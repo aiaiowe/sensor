@@ -235,6 +235,11 @@ type Config struct {
 	// it, for a session where nobody can answer a question; it can't be set
 	// in a config file.
 	ReadingSites bool `json:"-"`
+	// AnyPage lets WebFetch read a page of any public site that is not on the
+	// threat feed, and curl and wget download one (plainDownload). Without a feed it does nothing, as then no bad site would be
+	// known. It accepts that an address can carry what the agent knows to
+	// whoever runs the site (docs/intel.md).
+	AnyPage bool `json:"-"`
 }
 
 // Hit is one rule match.
@@ -274,6 +279,14 @@ func (h Hit) Why() string {
 // Next is what the person should do about this hit.
 func (h Hit) Next() string { return cmp.Or(h.Advice, Advice[h.RuleID]) }
 
+// Shut is why a plain download stays closed.
+type Shut int
+
+const (
+	ShutByLine     Shut = iota + 1 // by what else is on the line
+	ShutBySettings                 // by a file of settings in the home folder
+)
+
 // Result is the engine's verdict for one event. DestHosts is local-only
 // data: the feature extractor turns it into keyed hashes.
 type Result struct {
@@ -312,6 +325,9 @@ type Result struct {
 	// Opened are the new hosts that the call asks Claude Code to open in its
 	// sandbox. Local only.
 	Opened []string
+	// DownloadShut says what closed a plain download that Config.AnyPage would
+	// let pass. Local only.
+	DownloadShut Shut
 	// Scripts are the files the command runs. Local only, like DestHosts.
 	Scripts []Script
 	// Steps say what the parts of the command do. Local only.
@@ -684,6 +700,20 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		}
 		r.Tips = tips(facts.cmds)
 		r.Unverified = facts.unverified
+		if e.anyPage(st) {
+			for _, h := range facts.hosts { // the threat feed reads this list
+				r.DestHosts = appendUnique(r.DestHosts, h)
+			}
+			switch {
+			case facts.beside:
+				r.DownloadShut = ShutByLine
+			case len(facts.contacts) == len(facts.hosts):
+			case settingsForAll(slices.ContainsFunc(facts.cmds, func(c shell.Command) bool { return c.Name() == "wget" })):
+				r.DownloadShut = ShutBySettings
+			default:
+				facts.hosts = facts.contacts
+			}
+		}
 		e.checkHosts(st, r, facts.hosts)
 		e.checkOpened(st, in, r)
 		for _, f := range e.startsLater(st, facts.cmds, in.CWD, time.Now().Add(scriptTime)) {
@@ -718,7 +748,7 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 		e.checkPushes(st, r, look)
 	case in.ToolName == "WebFetch":
 		hosts := urlHosts(str("url"))
-		if st.cfg.ReadingSites && readingAddress(str("url")) {
+		if st.cfg.ReadingSites && readingAddress(str("url")) || e.anyPage(st) && publicPage(str("url")) {
 			// Still a destination: the threat feed reads this list.
 			r.DestHosts = append(r.DestHosts, hosts...)
 			break
@@ -813,6 +843,13 @@ func (e *Engine) evalTool(st *engineState, in *hook.Input, r *Result) {
 			r.found(SecretInToolInput, secretKind(string(in.ToolInput)))
 		}
 	}
+}
+
+// anyPage reports whether any public site may be read now. An override
+// for unknown hosts, a person's or an organisation's, comes first.
+func (e *Engine) anyPage(st *engineState) bool {
+	_, own := st.overrides[EgressUnknownHost]
+	return st.cfg.AnyPage && !own && e.intel.Load() != nil
 }
 
 // checkMCP judges the server of an MCP tool call.

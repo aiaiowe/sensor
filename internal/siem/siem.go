@@ -32,7 +32,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,11 +125,28 @@ func (x *Exporter) Wants(ev *features.Event) bool {
 	return len(ev.RuleIDs) > 0 && ev.RiskScore >= x.cfg.MinScore
 }
 
+var reHostName = regexp.MustCompile(`^[\p{L}\p{N}_]([\p{L}\p{N}._-]{0,251}[\p{L}\p{N}_])?$`)
+
+// hostNames keeps what has the form of a name or an IP address. Where a
+// command could not be read to the end, the sensor's list of hosts can hold a
+// piece of its text, which stays here. A single word of it, such as a file
+// name, has the form of a name too and passes.
+func hostNames(hosts []string) []string {
+	var out []string
+	for _, h := range hosts {
+		if a, err := netip.ParseAddr(h); err == nil && a.Zone() == "" || reHostName.MatchString(h) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // Submit enqueues a finding without blocking.
 func (x *Exporter) Submit(f *Finding) {
 	if !x.cfg.IncludeLocalContext {
 		f.DestHosts, f.Actor = nil, ""
 	}
+	f.DestHosts = hostNames(f.DestHosts)
 	select {
 	case x.q <- f:
 	default:

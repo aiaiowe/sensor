@@ -4,6 +4,7 @@
 package rules
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,7 +24,7 @@ var readingSites = []string{
 	"www.nist.gov", "csrc.nist.gov", "nvd.nist.gov", "nvlpubs.nist.gov", "pages.nist.gov", "www.cve.org", "www.cisa.gov", "owasp.org", "cheatsheetseries.owasp.org",
 	"www.ncsc.gov.uk", "www.gov.uk", "www.legislation.gov.uk", "ico.org.uk", "eur-lex.europa.eu",
 	// Documentation of software.
-	"docs.python.org", "www.python.org", "go.dev", "kubernetes.io", "www.postgresql.org", "docs.docker.com", "nginx.org", "www.openbsd.org", "man.openbsd.org",
+	"docs.python.org", "www.python.org", "go.dev", "kubernetes.io", "www.postgresql.org", "docs.docker.com", "nginx.org", "www.openbsd.org", "man.openbsd.org", "www.openssh.com", "www.x.org",
 	"www.debian.org", "wiki.debian.org", "manpages.debian.org", "docs.aws.amazon.com", "learn.microsoft.com", "cloud.google.com", "docs.cloud.google.com",
 	// Written by many people, on a site that keeps its logs to itself.
 	"stackoverflow.com", "huggingface.co", "dev.to",
@@ -56,4 +57,39 @@ func readingAddress(address string) bool {
 		return false
 	}
 	return slices.Contains(readingSites, h) || slices.Contains(readingSites, "www."+h) || slices.Contains(readingSites, strings.TrimPrefix(h, "www.")) || reWikipedia.MatchString(h)
+}
+
+var (
+	// A name on the public internet: its last part has a letter first, so it
+	// is no number that a reader could take for an IP address.
+	rePublicName = regexp.MustCompile(`^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])$`)
+	// Names that a local network or this machine answers for.
+	reLocalName = regexp.MustCompile(`(?:^|\.)(?:local|localhost|localdomain|internal|intranet|private|corp|home|lan|home\.arpa|svc|cluster|consul|localnet|in-addr\.arpa|ip6\.arpa|test|invalid|onion)$`)
+	// 10-0-0-5.docs.example: some services answer such a name with the address
+	// in it, which can be one of the local network.
+	reAddressName = regexp.MustCompile(`(?i)(?:^|[.-])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?:[.-]|$)|(?:^|\.)[0-9a-f]{8}\.`)
+)
+
+// publicPage reports an address that is nothing but a page of a public site.
+// Whoever runs the site sees the whole address, so this says nothing about
+// what it gives away: Config.AnyPage accepts that.
+func publicPage(address string) bool {
+	if strings.ContainsFunc(address, func(r rune) bool { return r <= ' ' || r == '\\' || r == 0x7f }) {
+		return false // readers differ on these
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.User != nil || u.Opaque != "" {
+		return false
+	}
+	if p := u.Port(); u.Scheme != "https" && u.Scheme != "http" || strings.HasSuffix(u.Host, ":") || p != "" && p != map[string]string{"https": "443", "http": "80"}[u.Scheme] {
+		return false
+	}
+	return PublicName(u.Hostname())
+}
+
+// PublicName reports the name of a site on the public internet, as its
+// spelling tells.
+func PublicName(h string) bool {
+	h = strings.ToLower(h)
+	return len(h) <= 253 && rePublicName.MatchString(h) && !reLocalName.MatchString(h) && !reAddressName.MatchString(h)
 }
